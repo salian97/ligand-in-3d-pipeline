@@ -19,5 +19,5 @@ set -euo pipefail
 module load python/3.11.5 python-build-bundle/2026a
 source ~/projects/def-gksw/Serag/envs/drugbank-in-3d/bin/activate
 
-cd "$(dirname "${BASH_SOURCE[0]}")/.."
+cd "$SLURM_SUBMIT_DIR"  # NOT ${BASH_SOURCE[0]}-based: Slurm executes a COPY of this script from a spool dir, so that would resolve to the wrong place. SLURM_SUBMIT_DIR is set by Slurm to wherever sbatch was invoked from (always the repo root -- bin/submit_pipeline.sh and slurm_utils.submit_sbatch both cd there first).
 python -m drugbank_pipeline.uploader.upload_stage "$@"

@@ -49,24 +49,35 @@ def write_table_dat(
     subdir_names: Optional[List[str]] = None,
 ) -> int:
     """
-    Write table.dat listing one case per YAML-chunk subdirectory, in the
-    same "<case_id> <relative_path>" format
-    MetaFarmIntegration.generate_table_dat_by_subdirectory produces.
+    Write table.dat listing one case per YAML-chunk subdirectory, using
+    absolute paths for the subdirectory column.
 
-    Unlike that framework helper (which always lists every subdirectory
-    under yaml_root), this accepts an explicit subset — used by Stage C to
+    Absolute, not relative, deliberately: the generated single_case.sh
+    (MetaFarmIntegration.create_batch_case_script) calls
+    `boltz predict "$SUBDIR" ...` with no other path prefix, and task.run
+    executes it with cwd = the farm directory (a sibling of yaml_root, not
+    yaml_root itself, and not necessarily anything predictable) — a bare
+    subdirectory name like "0" fails there with "Path '0' does not exist"
+    (found via an actual end-to-end farm run). Passing an already-absolute
+    name back in (as Stage C does for a retry round) is a no-op here:
+    Path.__truediv__ discards the left side when the right is absolute.
+
+    Unlike MetaFarmIntegration.generate_table_dat_by_subdirectory (which
+    always lists every subdirectory under yaml_root and writes paths
+    relative to it), this accepts an explicit subset — used by Stage C to
     build a retry round containing only the still-failing cases.
 
     Returns the number of cases written.
     """
+    yaml_root = Path(yaml_root)
     if subdir_names is None:
-        subdir_names = sorted(p.name for p in Path(yaml_root).iterdir() if p.is_dir())
+        subdir_names = sorted(p.name for p in yaml_root.iterdir() if p.is_dir())
 
     farm_dir = Path(farm_dir)
     farm_dir.mkdir(parents=True, exist_ok=True)
     with open(farm_dir / "table.dat", "w") as f:
         for case_id, name in enumerate(subdir_names, 1):
-            f.write(f"{case_id} {name}\n")
+            f.write(f"{case_id} {yaml_root / name}\n")
     return len(subdir_names)
 
 
