@@ -18,7 +18,7 @@ cif_path at the existing, un-moved consolidated location.
 
 Usage:
     python -m scripts.migrate_legacy_run \\
-        --legacy-run-dir /project/6002707/Serag/envs/boltz/dr-wishart/drugbank-in-3d/03-06-2026-boltz2-run \\
+        --legacy-run-dir /path/to/03-06-2026-boltz2-run \\
         --run-log-xlsx run_output/serag_errors_no_period-run-log.xlsx \\
         --consolidated-dir 03-06-2026-boltz2-consolidated
 """

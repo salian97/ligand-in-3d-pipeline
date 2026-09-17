@@ -1,9 +1,9 @@
 #!/bin/bash
-#SBATCH -A def-gksw
+#SBATCH -A your-slurm-account
 #SBATCH -t 0:10:00
 #SBATCH --cpus-per-task=1
 #SBATCH --mem=2G
-#SBATCH --mail-user=elgamal@ualberta.ca
+#SBATCH --mail-user=you@example.com
 #SBATCH --mail-type=FAIL
 #
 # Stage C: classify a round's outcomes and either submit Stage D or the
@@ -18,10 +18,16 @@
 # Usage: sbatch [overrides] stage_c_orchestrate.sh --run-dir <dir> --round N --max-rounds M
 set -euo pipefail
 
+# NOT ${BASH_SOURCE[0]}-based: Slurm executes a COPY of this script from a
+# spool dir, so that would resolve to the wrong place. SLURM_SUBMIT_DIR is
+# set by Slurm to wherever sbatch was invoked from (always the repo root --
+# bin/submit_pipeline.sh and slurm_utils.submit_sbatch both cd there first).
+cd "$SLURM_SUBMIT_DIR"
+
 # meta-farm is required here (not just at Stage B): this script may build
 # and submit the next retry round's farm via submit.run.
-module load python/3.11.5 gcc rdkit/2024.09.6 python-build-bundle/2026a meta-farm
-source ~/projects/def-gksw/Serag/envs/drugbank-in-3d/bin/activate
+eval "$(python3 -m drugbank_pipeline.print_settings)"
+module load $MODULES
+source "$VENV_PATH/bin/activate"
 
-cd "$SLURM_SUBMIT_DIR"  # NOT ${BASH_SOURCE[0]}-based: Slurm executes a COPY of this script from a spool dir, so that would resolve to the wrong place. SLURM_SUBMIT_DIR is set by Slurm to wherever sbatch was invoked from (always the repo root -- bin/submit_pipeline.sh and slurm_utils.submit_sbatch both cd there first).
 python -m drugbank_pipeline.orchestrate "$@"

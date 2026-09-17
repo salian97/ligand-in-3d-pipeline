@@ -27,7 +27,7 @@ def submit_sbatch(
     perfectly good STATUSES/status.* entries worth analyzing, and afterok
     risks the dependency never being satisfied, silently killing the chain.
 
-    sbatch_overrides: extra sbatch CLI flags (e.g. ["-A", "def-gksw", "-t",
+    sbatch_overrides: extra sbatch CLI flags (e.g. ["-A", "your-account", "-t",
     "0:10:00"]) inserted before the script path. These take precedence over
     whatever static #SBATCH directives are in the script file itself -- see
     drugbank_pipeline.print_settings for why config/cluster_settings.py has

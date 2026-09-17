@@ -2,57 +2,54 @@
 Single editable settings module for this pipeline's cluster-specific values.
 
 Every sbatch template, driver script, and CLI entry point imports from here
-instead of embedding an account name, path, or resource request as a literal
-constant — replacing the pattern in the old 03-06-2026-boltz2-run, where the
-same handful of values were hand-edited independently across single_case.sh,
-job_script.sh, resubmit_script.sh, unzip.sh, and zipResults.sh.
+instead of embedding an account name, path, or resource request as a
+literal constant scattered across multiple scripts.
 
-Edit this file (not the scripts under slurm/ or bin/) to point a new run of
-this pipeline at a different account, resource profile, or storage location.
+Edit this file (not the scripts under slurm/ or bin/) to point a new
+deployment of this pipeline at a different account, resource profile, or
+storage location.
 """
 
 from pathlib import Path
 
 # --- SLURM ---
-SLURM_ACCOUNT = "def-gksw"
-MAIL_USER = "elgamal@ualberta.ca"
+SLURM_ACCOUNT = "your-slurm-account"
+MAIL_USER = "you@example.com"
 MAIL_TYPE = "ALL"
 
 GPU_SPEC = "h100:1"
 CPUS_PER_TASK = 14
 MEM_PER_TASK = "250G"
 # Bumped memory profile used for a single OOM-triggered retry round (Stage C).
-# Value carried over from the original run's resource request; revisit once
-# real OOM cases from this pipeline give better data on what's actually needed.
+# Starting point pending real OOM data from this pipeline's own runs.
 MEM_PER_TASK_OOM_RETRY = "375G"
 
 RUNTIME_STAGE_A = "0:30:00"   # filtering + YAML generation (CPU-only)
-RUNTIME_FARM_JOB = "2:00:00"  # per META-Farm metajob (matches the validated production run)
+RUNTIME_FARM_JOB = "2:00:00"  # per META-Farm metajob
 RUNTIME_STAGE_C = "0:10:00"   # orchestrator: status check + next-round submission, no GPU work itself
 RUNTIME_STAGE_D = "1:00:00"   # consolidation + QA report
 RUNTIME_STAGE_E = "0:30:00"   # upload stage
 
-# Environment modules. python-build-bundle/2026a per project decision
-# (newer, consistent with arabidopsis-aug-2026), confirmed compatible with
-# the wheelhouse's boltz==2.2.1 build (same version the original validated
-# venv used) and with rdkit/2024.09.6 -- see docs/environment.md.
+# Environment modules, confirmed compatible with the Alliance wheelhouse's
+# boltz==2.2.1 build and with rdkit/2024.09.6 -- see docs/environment.md.
 #
-# rdkit MUST be loaded here, before the venv is created/activated: DRAC's
-# wheelhouse "rdkit" wheel is a deliberate dummy that refuses to install
+# rdkit MUST be loaded here, before the venv is created/activated: the
+# wheelhouse's "rdkit" wheel is a deliberate dummy that refuses to install
 # and tells you to load the module instead (see docs/environment.md). An
 # explicit python/3.11.5 is also required in the load line itself (not
-# just pulled in transitively by rdkit) -- virtualenv's own DRAC wrapper
+# just pulled in transitively by rdkit) -- the cluster's virtualenv wrapper
 # refused to create a venv without it explicitly present.
 MODULES = ["python/3.11.5", "gcc", "rdkit/2024.09.6", "python-build-bundle/2026a", "meta-farm"]
 
-VENV_PATH = "~/projects/def-gksw/Serag/envs/drugbank-in-3d"
+VENV_PATH = "~/envs/drugbank-in-3d"
 
 # --- Paths ---
-PROJECT_ROOT = Path("/project/6002707/Serag/envs/boltz/dr-wishart/drugbank-in-3d/drugbank-in-3d")
-# Ephemeral per-run YAML/farm/output trees live on scratch, not /project —
-# they're large, regenerable from the input CSV plus this pipeline's code,
-# and scratch is the right tier for active, non-backed-up working data.
-RUNS_ROOT = Path("/home/elgamal/scratch/drugbank-in-3d-runs")
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+# Ephemeral per-run YAML/farm/output trees live on scratch, not the project
+# filesystem -- they're large, regenerable from the input CSV plus this
+# pipeline's code, and scratch is the right tier for active, non-backed-up
+# working data.
+RUNS_ROOT = Path("~/scratch/drugbank-in-3d-runs").expanduser()
 
 STATE_DIR = PROJECT_ROOT / "state"
 RUN_LEDGER_PATH = STATE_DIR / "run_ledger.csv"
@@ -60,8 +57,7 @@ UPLOAD_REGISTRY_PATH = STATE_DIR / "uploaded_registry.csv"
 
 # --- Filtering (drugbank_pipeline.filtering) ---
 # Conservative starting point pending real GPU-memory data from this
-# pipeline's own runs; arabidopsis-aug-2026's >1000aa cutoff was chosen for a
-# different project/GPU budget and shouldn't be assumed to transfer directly.
+# pipeline's own runs; tune per your GPU budget.
 MAX_PROTEIN_LENGTH = 1000
 
 # --- META-Farm / quota guard (boltz2_framework.meta_farm_integration) ---
