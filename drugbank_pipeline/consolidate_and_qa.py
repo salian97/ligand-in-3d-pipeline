@@ -67,12 +67,20 @@ def merge_across_farms(run_dir: Path) -> Dict[str, dict]:
 def results_by_pair(best_by_case: Dict[str, dict]) -> Dict[str, dict]:
     """Re-key combined results from case (YAML stem) to pair_key(DrugBank ID,
     UniProt ID), dropping any case whose filename doesn't match the expected
-    naming convention (reported separately, not silently lost, by the
-    caller via len(best_by_case) - len(result))."""
+    naming convention -- printed as a warning rather than lost silently,
+    since a case reaching this point already has a real, successful boltz
+    result sitting in it; a naming mismatch here would otherwise make a
+    genuine success vanish from the final report with no indication why."""
     by_pair = {}
     for case, row in best_by_case.items():
         case_id = parse_case_stem(case)
         if case_id is None:
+            print(
+                f"WARNING: case {case!r} has a result but its name doesn't match the "
+                f"expected <n>_<DrugBankID>_<UniProtID>[_P] convention -- excluded from "
+                f"final_results.csv/qa_report.csv. Check the YAML naming/schema.",
+                file=sys.stderr,
+            )
             continue
         by_pair[case_id.pair] = row
     return by_pair
