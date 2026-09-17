@@ -1,0 +1,23 @@
+#!/bin/bash
+#SBATCH -A def-gksw
+#SBATCH -t 0:30:00
+#SBATCH --cpus-per-task=1
+#SBATCH --mem=4G
+#SBATCH --mail-user=elgamal@ualberta.ca
+#SBATCH --mail-type=FAIL,END
+#
+# Stage E: upload newly-consolidated structures to the public server.
+# NOT auto-chained after Stage D -- submit this explicitly (or have the
+# future external trigger submit it) once a run's QA report has been
+# reviewed. Defaults to the dry-run uploader; pass --uploader rest (and set
+# REST_UPLOADER_BASE_URL / REST_UPLOADER_API_KEY) only once the real API
+# key and its docs exist.
+#
+# Usage: sbatch [overrides] stage_e_upload.sh --run-dir <dir> [--uploader dryrun|rest]
+set -euo pipefail
+
+module load python-build-bundle/2026a
+source ~/projects/def-gksw/Serag/envs/boltz/bin/activate
+
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+python -m drugbank_pipeline.uploader.upload_stage "$@"

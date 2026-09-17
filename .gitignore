@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Cross-run registries: plain files under /project (backed up by the
+# filesystem), deliberately not git-tracked -- they change on every
+# pipeline run and tracking them in git would mean a commit per run.
+state/
+
+# Per-run working directories belong on scratch (config.cluster_settings.RUNS_ROOT),
+# never inside the repo -- this just guards against an accidental local override.
+runs/

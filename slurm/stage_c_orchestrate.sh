@@ -1,0 +1,25 @@
+#!/bin/bash
+#SBATCH -A def-gksw
+#SBATCH -t 0:10:00
+#SBATCH --cpus-per-task=1
+#SBATCH --mem=2G
+#SBATCH --mail-user=elgamal@ualberta.ca
+#SBATCH --mail-type=FAIL
+#
+# Stage C: classify a round's outcomes and either submit Stage D or the
+# next retry round. No GPU, minimal resources -- this only reads
+# STATUSES/table.dat and submits further jobs, it does not itself run
+# Boltz. Submitted by drugbank_pipeline.orchestrate itself (self-chaining),
+# with -A/-t/--mail-* passed as explicit sbatch overrides sourced from
+# config/cluster_settings.py -- see drugbank_pipeline/print_settings.py for
+# why the #SBATCH directives above are only fallback defaults, not the
+# actual source of truth.
+#
+# Usage: sbatch [overrides] stage_c_orchestrate.sh --run-dir <dir> --round N --max-rounds M
+set -euo pipefail
+
+module load python-build-bundle/2026a
+source ~/projects/def-gksw/Serag/envs/boltz/bin/activate
+
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+python -m drugbank_pipeline.orchestrate "$@"
