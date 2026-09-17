@@ -4,6 +4,17 @@ numpy
 requests
 openpyxl
 
+# boltz itself is installed separately (see docs/environment.md), but its
+# wheelhouse package does NOT declare cuequivariance_torch (or triton,
+# which cuequivariance_ops_torch needs in turn) as dependencies, even
+# though one of boltz's layers (triangular_mult.py) imports
+# cuequivariance_torch unconditionally -- found by an actual GPU boltz
+# predict run failing with ModuleNotFoundError, twice (once per missing
+# package). Must be installed explicitly alongside boltz.
+cuequivariance_torch
+cuequivariance_ops_torch_cu12
+triton
+
 # NOT rdkit: DRAC's wheelhouse "rdkit" wheel is a deliberate dummy that
 # refuses to install (see docs/environment.md). RDKit is provided by the
 # `rdkit/2024.09.6` environment module instead, which must be loaded
