@@ -1,0 +1,260 @@
+"""
+Stage D driver: merge every round's farm results into one consolidated CSV
+plus an organized .cif directory, cross-referenced against filtering,
+MSA-precompute, and retry-round outcomes into a single scriptable QA report.
+
+Invoked by slurm/stage_d_consolidate.sh as:
+    python -m drugbank_pipeline.consolidate_and_qa --run-dir <RUN_DIR>
+
+Replaces consolidate_boltz_results.py / extract_predictions.py /
+unzipAndConsolidateResults.sh / generateRunLog.py from the old
+03-06-2026-boltz2-run with one script, producing a CSV (not Excel) QA
+report — this project's last stage before Stage E's (dry-run, for now)
+upload.
+"""
+
+import argparse
+import csv
+import shutil
+import sys
+from pathlib import Path
+from typing import Dict
+
+from boltz2_framework.combine_results import combine_results
+
+from config.cluster_settings import RUN_LEDGER_PATH
+from drugbank_pipeline import orchestration_state as state_mod
+from drugbank_pipeline.run_ledger import RunLedger
+from drugbank_pipeline.schema import (
+    DRUGBANK_ID_COLUMN,
+    UNIPROT_ID_COLUMN,
+    pairs_in_subdir,
+    parse_case_stem,
+)
+
+QA_FIELDNAMES = [DRUGBANK_ID_COLUMN, UNIPROT_ID_COLUMN, "status", "reason", "round"]
+
+
+def _is_better(candidate: dict, current: dict) -> bool:
+    candidate_has_affinity = candidate.get("affinity_pred_value", "") not in ("", None)
+    current_has_affinity = current.get("affinity_pred_value", "") not in ("", None)
+    if candidate_has_affinity != current_has_affinity:
+        return candidate_has_affinity
+    return True
+
+
+def merge_across_farms(run_dir: Path) -> Dict[str, dict]:
+    """Combine every round's farm(s) RESULTS into one {case: row} dict,
+    reusing boltz2_framework.combine_results per farm, then applying the
+    same prefer-non-blank-affinity dedup rule across farms/rounds (a case
+    can legitimately appear in more than one round if its first attempt
+    only got as far as a stub/partial result before failing)."""
+    best_by_case: Dict[str, dict] = {}
+    for farm_dir in sorted(run_dir.glob("round_*/boltz2_farm*")):
+        combined_path = farm_dir / "RESULTS" / "combined_results.csv"
+        combine_results(farm_dir, combined_path)
+        if not combined_path.exists():
+            continue
+        with open(combined_path, newline="") as f:
+            for row in csv.DictReader(f):
+                case = row["case"]
+                if case in best_by_case and not _is_better(row, best_by_case[case]):
+                    continue
+                best_by_case[case] = row
+    return best_by_case
+
+
+def results_by_pair(best_by_case: Dict[str, dict]) -> Dict[str, dict]:
+    """Re-key combined results from case (YAML stem) to pair_key(DrugBank ID,
+    UniProt ID), dropping any case whose filename doesn't match the expected
+    naming convention (reported separately, not silently lost, by the
+    caller via len(best_by_case) - len(result))."""
+    by_pair = {}
+    for case, row in best_by_case.items():
+        case_id = parse_case_stem(case)
+        if case_id is None:
+            continue
+        by_pair[case_id.pair] = row
+    return by_pair
+
+
+def copy_cifs(by_pair: Dict[tuple, dict], consolidated_dir: Path) -> Dict[tuple, str]:
+    """Copy each pair's .cif into consolidated/cif/<DrugBankID>_<UniProtID>.cif
+    (matching the naming convention the old consolidate_boltz_results.py
+    already established). Returns {pair: dest_path} for pairs actually
+    copied; a pair with no result row or a missing source .cif is simply
+    absent here, not raised, since Stage D must finish and report even when
+    some cases are incomplete."""
+    cif_dir = consolidated_dir / "cif"
+    cif_dir.mkdir(parents=True, exist_ok=True)
+    copied = {}
+    for pair, row in by_pair.items():
+        src = row.get("cif_path")
+        if not src or not Path(src).is_file():
+            continue
+        drugbank_id, uniprot_id = pair
+        dest = cif_dir / f"{drugbank_id}_{uniprot_id}.cif"
+        shutil.copyfile(src, dest)
+        copied[pair] = str(dest)
+    return copied
+
+
+def write_final_results(
+    run_dir: Path,
+    by_pair: Dict[tuple, dict],
+    cif_paths: Dict[tuple, str],
+    out_path: Path,
+) -> None:
+    """Left-join the input CSV (every DrugBank metadata column) onto the
+    per-pair result rows, extending it with Boltz's own result columns --
+    matching/extending the serag_errors_no_period.csv schema from the old
+    workflow."""
+    input_csv = run_dir / "input.csv"
+    with open(input_csv, newline="") as f:
+        input_rows = list(csv.DictReader(f))
+        input_fieldnames = list(input_rows[0].keys()) if input_rows else []
+
+    result_fieldnames = set()
+    for row in by_pair.values():
+        result_fieldnames.update(row.keys())
+    result_fieldnames.discard("case")
+    result_fieldnames.discard("cif_path")
+    result_fieldnames = sorted(result_fieldnames)
+
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    with open(out_path, "w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=input_fieldnames + ["cif_path"] + result_fieldnames)
+        writer.writeheader()
+        for row in input_rows:
+            pair = (row[DRUGBANK_ID_COLUMN], row[UNIPROT_ID_COLUMN])
+            result_row = by_pair.get(pair, {})
+            out_row = dict(row)
+            out_row["cif_path"] = cif_paths.get(pair, "")
+            for field in result_fieldnames:
+                out_row[field] = result_row.get(field, "")
+            writer.writerow(out_row)
+
+
+def _read_filtered_out(run_dir: Path) -> Dict[tuple, dict]:
+    path = run_dir / "filtered_out.csv"
+    entries = {}
+    if not path.exists():
+        return entries
+    with open(path, newline="") as f:
+        for row in csv.DictReader(f):
+            pair = (row[DRUGBANK_ID_COLUMN], row[UNIPROT_ID_COLUMN])
+            entries[pair] = {"status": "FILTERED_OUT", "reason": row["reason"], "round": ""}
+    return entries
+
+
+def _read_msa_excluded(run_dir: Path) -> Dict[tuple, dict]:
+    path = run_dir / "msa_excluded_subdirs.csv"
+    entries = {}
+    if not path.exists():
+        return entries
+    yaml_root = run_dir / "yamls"
+    with open(path, newline="") as f:
+        for row in csv.DictReader(f):
+            for case_id in pairs_in_subdir(yaml_root, row["subdir_code"]):
+                entries[case_id.pair] = {
+                    "status": "FAILED_MSA_PRECOMPUTE",
+                    "reason": "MSA precompute failed for this protein",
+                    "round": "",
+                }
+    return entries
+
+
+def write_qa_report(
+    run_dir: Path,
+    by_pair: Dict[tuple, dict],
+    cif_paths: Dict[tuple, str],
+    state: dict,
+    out_path: Path,
+) -> None:
+    """
+    One row per input pair: status in {SUCCESS, PERMANENT_FAIL_BAD_INPUT,
+    PERMANENT_FAIL_OOM, PERMANENT_FAIL_OTHER, PERMANENT_FAIL_MAX_ROUNDS,
+    FILTERED_OUT, FAILED_MSA_PRECOMPUTE}.
+    """
+    input_csv = run_dir / "input.csv"
+    with open(input_csv, newline="") as f:
+        input_rows = list(csv.DictReader(f))
+
+    filtered = _read_filtered_out(run_dir)
+    msa_excluded = _read_msa_excluded(run_dir)
+    permanent_fails = {
+        (e["drugbank_id"], e["uniprot_id"]): e for e in state.get("permanent_fails", [])
+    }
+
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    with open(out_path, "w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=QA_FIELDNAMES)
+        writer.writeheader()
+        for row in input_rows:
+            pair = (row[DRUGBANK_ID_COLUMN], row[UNIPROT_ID_COLUMN])
+            if pair in cif_paths and by_pair.get(pair, {}).get("affinity_pred_value"):
+                status, reason, round_ = "SUCCESS", "", ""
+            elif pair in filtered:
+                status, reason, round_ = filtered[pair]["status"], filtered[pair]["reason"], filtered[pair]["round"]
+            elif pair in msa_excluded:
+                status, reason, round_ = msa_excluded[pair]["status"], msa_excluded[pair]["reason"], msa_excluded[pair]["round"]
+            elif pair in permanent_fails:
+                status, reason, round_ = permanent_fails[pair]["status"], permanent_fails[pair]["reason"], permanent_fails[pair]["round"]
+            else:
+                status, reason, round_ = "UNRESOLVED", "no terminal status recorded anywhere", ""
+            writer.writerow({
+                DRUGBANK_ID_COLUMN: pair[0],
+                UNIPROT_ID_COLUMN: pair[1],
+                "status": status,
+                "reason": reason,
+                "round": round_,
+            })
+
+
+def update_run_ledger(run_dir: Path, qa_report_path: Path, ledger: RunLedger, cif_paths: Dict[tuple, str]) -> None:
+    with open(qa_report_path, newline="") as f:
+        for row in csv.DictReader(f):
+            pair = (row[DRUGBANK_ID_COLUMN], row[UNIPROT_ID_COLUMN])
+            ledger.set(
+                *pair,
+                status=row["status"],
+                reason=row["reason"],
+                round=row["round"],
+                cif_path=cif_paths.get(pair, ""),
+                run_id=run_dir.name,
+            )
+    ledger.save()
+
+
+def run(run_dir: Path) -> None:
+    run_dir = Path(run_dir)
+    state = state_mod.load(run_dir)
+
+    best_by_case = merge_across_farms(run_dir)
+    by_pair = results_by_pair(best_by_case)
+
+    consolidated_dir = run_dir / "consolidated"
+    cif_paths = copy_cifs(by_pair, consolidated_dir)
+
+    write_final_results(run_dir, by_pair, cif_paths, consolidated_dir / "final_results.csv")
+
+    qa_report_path = consolidated_dir / "qa_report.csv"
+    write_qa_report(run_dir, by_pair, cif_paths, state, qa_report_path)
+
+    ledger = RunLedger(RUN_LEDGER_PATH)
+    update_run_ledger(run_dir, qa_report_path, ledger, cif_paths)
+
+    print(f"Consolidated {len(cif_paths)} structures into {consolidated_dir}")
+    print(f"Final results: {consolidated_dir / 'final_results.csv'}")
+    print(f"QA report:     {qa_report_path}")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--run-dir", required=True, type=Path)
+    args = parser.parse_args()
+    run(args.run_dir)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

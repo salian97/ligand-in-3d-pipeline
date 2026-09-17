@@ -1,0 +1,6 @@
+pandas
+pyyaml
+rdkit
+numpy
+requests
+openpyxl
