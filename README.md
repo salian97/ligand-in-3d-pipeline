@@ -19,11 +19,9 @@ project's `run_ledger.csv` so they're never redundantly recomputed.
 ## Dependency on boltz2_framework
 
 This project depends on `boltz2_framework` (from the
-`boltz2-parallel-framework` bitbucket repo) as a **git submodule**, not a
-vendored copy -- avoiding the divergence that happened when a different
-project (`arabidopsis-aug-2026`) copy-pasted it instead. See the plan this
-project was built from for the exact submodule setup and version-bump
-commands; in short:
+`boltz2-parallel-framework` repo) as a **git submodule**, not a vendored
+copy, so upstream fixes and improvements can be pulled in with a simple
+version bump instead of a manual re-sync:
 
 ```sh
 git submodule update --init
@@ -66,8 +64,8 @@ predicted pair), and `qa_report.csv` (one row per input pair with a
 `PERMANENT_FAIL_BAD_INPUT`, `PERMANENT_FAIL_OOM`,
 `PERMANENT_FAIL_MAX_ROUNDS`, `FILTERED_OUT`, or `FAILED_MSA_PRECOMPUTE`).
 
-To upload newly-generated structures to the public server once it and a
-real API key exist:
+To upload newly-generated structures to a public server, once a private
+API key is provided:
 
 ```sh
 sbatch slurm/stage_e_upload.sh --run-dir <run_dir> --uploader rest
@@ -103,10 +101,14 @@ to `<run_dir>/would_upload.csv` without contacting anything).
 
 ## Automating this for DrugBank updates
 
-Not yet deployed -- see `external_trigger/README.md` for the contract this
-project already exposes (`bin/submit_pipeline.sh`,
-`bin/query_run_status.sh`) for a future always-on server to drive, once it
-exists and a private upload API key is issued.
+This project exposes a simple contract (`bin/submit_pipeline.sh`,
+`bin/query_run_status.sh`) that an always-on server can drive to watch
+DrugBank for new structures, run this pipeline automatically, and upload
+newly-generated results to a public server -- see `external_trigger/README.md`
+for the full contract. A private API key can be provided to enable real
+uploads (`drugbank_pipeline/uploader/rest.py`); until then, a dry-run
+uploader is used by default so the rest of the pipeline can be exercised
+safely.
 
 ## Layout
 

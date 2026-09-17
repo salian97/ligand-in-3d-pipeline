@@ -1,13 +1,12 @@
-# External trigger contract (not yet deployed)
+# External trigger contract
 
-This directory is scaffolding for a future always-on server — not run on
-this HPC cluster, per this project's design decision — that watches
-DrugBank for newly-deposited or updated structures, runs this pipeline on
-the cluster, and uploads newly-generated structures to a public-facing
-server once a private API key is issued. **That server does not exist
-yet.** Nothing here is deployed or reachable; `remote_trigger_client.py` is
-a stub written against the contract below so whoever builds that server
-later has a concrete starting point.
+This directory defines the interface for an always-on server — separate
+from this HPC cluster, by design — that watches DrugBank for
+newly-deposited or updated structures, runs this pipeline on the cluster,
+and uploads newly-generated structures to a public-facing server using a
+private API key. `remote_trigger_client.py` is a stub written against the
+contract below, giving a concrete starting point for implementing that
+server.
 
 ## Why external, not on the cluster
 
@@ -16,8 +15,8 @@ persistent, daemon-like processes and cron jobs on login nodes. A
 long-running "watch for updates" process belongs on infrastructure that's
 meant to run continuously — a lab-owned server — not on a shared login
 node. That server also needs somewhere reasonable to hold the private
-DrugBank upload API key once it's issued; a shared HPC login node, used by
-many researchers, is not that place either.
+DrugBank upload API key; a shared HPC login node, used by many
+researchers, is not that place either.
 
 ## The contract
 
@@ -66,7 +65,7 @@ Returns:
 (`final_results.csv`, `qa_report.csv`, `cif/`), which the external server
 should `rsync`/`scp` back for its own records and for the upload step.
 
-## What the external server still needs to implement itself
+## What the external server is responsible for
 
 None of this is provided by the cluster side — it belongs entirely to
 whichever server ends up watching DrugBank:
@@ -75,15 +74,14 @@ whichever server ends up watching DrugBank:
   CSV in the schema above (`DrugBankDeltaDetector` in
   `remote_trigger_client.py` is where this would live).
 - **Deciding when to trigger a run** — e.g. on a schedule, or reacting to a
-  DrugBank release notification, once the private API key and its
-  documentation clarify what's actually available.
+  DrugBank release notification.
 - **Uploading newly-generated structures** to the public server using the
-  real API key, once it exists (`DrugBankUploadClient` in
-  `remote_trigger_client.py`, or `drugbank_pipeline.uploader.RestUploader`
-  run from the cluster's login node instead — see that module's docstring
-  for the open question of which of these two ends up being the real
-  production path; both implement the same `Uploader` interface so the
-  decision doesn't require rework either way).
+  private API key (`DrugBankUploadClient` in `remote_trigger_client.py`,
+  or `drugbank_pipeline.uploader.RestUploader` run from the cluster's login
+  node instead — see that module's docstring for the open question of
+  which of these two ends up being the production path; both implement the
+  same `Uploader` interface so the decision doesn't require rework either
+  way).
 - **Its own idempotency bookkeeping** — e.g. not re-detecting/re-submitting
   the same DrugBank entries repeatedly. The cluster side already guards
   against re-computing or re-submitting a pair that reached a terminal
@@ -94,7 +92,8 @@ whichever server ends up watching DrugBank:
 ## Status
 
 Cluster side: implemented (`bin/submit_pipeline.sh`,
-`bin/query_run_status.sh`, and the pipeline they drive).
+`bin/query_run_status.sh`, and the pipeline they drive), and validated
+end-to-end including real GPU structure prediction.
 
-External server: not started. When it is, `remote_trigger_client.py`'s
-`NotImplementedError` stubs are the checklist.
+External server: `remote_trigger_client.py`'s `NotImplementedError` stubs
+are the implementation checklist.
