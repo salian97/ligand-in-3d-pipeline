@@ -18,8 +18,10 @@
 # Usage: sbatch [overrides] stage_c_orchestrate.sh --run-dir <dir> --round N --max-rounds M
 set -euo pipefail
 
-module load python-build-bundle/2026a
-source ~/projects/def-gksw/Serag/envs/boltz/bin/activate
+# meta-farm is required here (not just at Stage B): this script may build
+# and submit the next retry round's farm via submit.run.
+module load python/3.11.5 gcc rdkit/2024.09.6 python-build-bundle/2026a meta-farm
+source ~/projects/def-gksw/Serag/envs/drugbank-in-3d/bin/activate
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 python -m drugbank_pipeline.orchestrate "$@"

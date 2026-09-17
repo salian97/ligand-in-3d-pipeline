@@ -32,13 +32,20 @@ RUNTIME_STAGE_C = "0:10:00"   # orchestrator: status check + next-round submissi
 RUNTIME_STAGE_D = "1:00:00"   # consolidation + QA report
 RUNTIME_STAGE_E = "0:30:00"   # upload stage
 
-# Environment modules. python-build-bundle/2026a per project decision (newer,
-# consistent with arabidopsis-aug-2026); validate against Boltz-2/RDKit/CUDA
-# before relying on it for a real run — see docs/environment.md for the
-# previously-validated python/3.11.5+rdkit/2024.09.6+cuda/12.9 fallback.
-MODULES = ["python-build-bundle/2026a", "meta-farm"]
+# Environment modules. python-build-bundle/2026a per project decision
+# (newer, consistent with arabidopsis-aug-2026), confirmed compatible with
+# the wheelhouse's boltz==2.2.1 build (same version the original validated
+# venv used) and with rdkit/2024.09.6 -- see docs/environment.md.
+#
+# rdkit MUST be loaded here, before the venv is created/activated: DRAC's
+# wheelhouse "rdkit" wheel is a deliberate dummy that refuses to install
+# and tells you to load the module instead (see docs/environment.md). An
+# explicit python/3.11.5 is also required in the load line itself (not
+# just pulled in transitively by rdkit) -- virtualenv's own DRAC wrapper
+# refused to create a venv without it explicitly present.
+MODULES = ["python/3.11.5", "gcc", "rdkit/2024.09.6", "python-build-bundle/2026a", "meta-farm"]
 
-VENV_PATH = "~/projects/def-gksw/Serag/envs/boltz"
+VENV_PATH = "~/projects/def-gksw/Serag/envs/drugbank-in-3d"
 
 # --- Paths ---
 PROJECT_ROOT = Path("/project/6002707/Serag/envs/boltz/dr-wishart/drugbank-in-3d/drugbank-in-3d")

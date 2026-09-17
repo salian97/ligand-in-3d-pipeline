@@ -16,8 +16,8 @@
 # Usage: sbatch [overrides] stage_e_upload.sh --run-dir <dir> [--uploader dryrun|rest]
 set -euo pipefail
 
-module load python-build-bundle/2026a
-source ~/projects/def-gksw/Serag/envs/boltz/bin/activate
+module load python/3.11.5 python-build-bundle/2026a
+source ~/projects/def-gksw/Serag/envs/drugbank-in-3d/bin/activate
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 python -m drugbank_pipeline.uploader.upload_stage "$@"

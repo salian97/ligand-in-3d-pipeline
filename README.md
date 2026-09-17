@@ -27,8 +27,15 @@ commands; in short:
 
 ```sh
 git submodule update --init
-pip install -e ./boltz2_framework
 ```
+
+`boltz2_framework` is not pip-installable (no packaging metadata upstream)
+and, because `boltz2-parallel-framework`'s own repo root already contains a
+package directory of the same name, the real package ends up nested at
+`boltz2_framework/boltz2_framework/`. This is handled automatically by
+`drugbank_pipeline/__init__.py` and `bin/submit_pipeline.sh` — see
+`docs/environment.md` if you hit a `ModuleNotFoundError` for it while
+testing interactively.
 
 ## Environment setup
 

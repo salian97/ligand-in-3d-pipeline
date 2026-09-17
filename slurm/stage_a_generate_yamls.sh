@@ -18,8 +18,8 @@ set -euo pipefail
 RUN_DIR="$1"
 INPUT_CSV="$2"
 
-module load python-build-bundle/2026a
-source ~/projects/def-gksw/Serag/envs/boltz/bin/activate
+module load python/3.11.5 gcc rdkit/2024.09.6 python-build-bundle/2026a
+source ~/projects/def-gksw/Serag/envs/drugbank-in-3d/bin/activate
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 python -m drugbank_pipeline.generate_yamls --run-dir "$RUN_DIR" --input-csv "$INPUT_CSV"

@@ -17,6 +17,13 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO_ROOT"
 
+# The boltz2_framework submodule's own repo root already contains a package
+# subdirectory also named boltz2_framework, so the real package is nested at
+# $REPO_ROOT/boltz2_framework/boltz2_framework -- this is needed for the
+# direct `python -m boltz2_framework.*` calls below (drugbank_pipeline's own
+# __init__.py already does the equivalent for anything imported through it).
+export PYTHONPATH="$REPO_ROOT/boltz2_framework${PYTHONPATH:+:$PYTHONPATH}"
+
 INPUT_CSV=""
 LABEL=""
 MAX_ROUNDS=""
