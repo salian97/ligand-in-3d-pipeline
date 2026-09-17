@@ -1,6 +1,12 @@
 pandas
 pyyaml
-rdkit
 numpy
 requests
 openpyxl
+
+# NOT rdkit: DRAC's wheelhouse "rdkit" wheel is a deliberate dummy that
+# refuses to install (see docs/environment.md). RDKit is provided by the
+# `rdkit/2024.09.6` environment module instead, which must be loaded
+# *before* this venv is created/activated (see config/cluster_settings.py's
+# MODULES list). `pip install -r requirements.txt` alone is not sufficient
+# to set up this project's environment -- see docs/environment.md.
