@@ -20,7 +20,7 @@ import sys
 from pathlib import Path
 from typing import Dict
 
-from boltz2_framework.combine_results import combine_results
+from drugbank_pipeline.framework.combine_results import combine_results
 
 from config.cluster_settings import RUN_LEDGER_PATH
 from drugbank_pipeline import orchestration_state as state_mod
@@ -45,7 +45,7 @@ def _is_better(candidate: dict, current: dict) -> bool:
 
 def merge_across_farms(run_dir: Path) -> Dict[str, dict]:
     """Combine every round's farm(s) RESULTS into one {case: row} dict,
-    reusing boltz2_framework.combine_results per farm, then applying the
+    reusing drugbank_pipeline.framework.combine_results per farm, then applying the
     same prefer-non-blank-affinity dedup rule across farms/rounds (a case
     can legitimately appear in more than one round if its first attempt
     only got as far as a stub/partial result before failing)."""

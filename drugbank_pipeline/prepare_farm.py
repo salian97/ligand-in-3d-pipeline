@@ -25,7 +25,7 @@ import subprocess
 from pathlib import Path
 from typing import Dict, List, Optional
 
-from boltz2_framework.meta_farm_integration import MetaFarmIntegration
+from drugbank_pipeline.framework.meta_farm_integration import MetaFarmIntegration
 
 from config.cluster_settings import (
     CPUS_PER_TASK,
@@ -202,7 +202,7 @@ def _read_msa_failure_uids(run_dir: Path) -> set:
 def gate_msa_failures(run_dir: Path) -> List[str]:
     """
     Return the subdirectory names to EXCLUDE from round 1 because their
-    protein's MSA failed to precompute (boltz2_framework.precompute_msas
+    protein's MSA failed to precompute (drugbank_pipeline.framework.precompute_msas
     already retried each one with backoff before giving up). These cases
     would otherwise silently run with no MSA at all and no
     --use_msa_server fallback (this pipeline runs Mode 2 exclusively), so

@@ -5,7 +5,7 @@ Replaces the old workflow's manual notebook-based failure triage
 (notebooks/2026-06-17-findFailedRuns.ipynb in 03-06-2026-boltz2-run, where a
 human read realtime_boltz_log.csv and typed a free-text Diagnosis for each
 failure) with a fixed, auditable table keyed on the same reason codes
-boltz2_framework.farm_status already produces.
+drugbank_pipeline.framework.farm_status already produces.
 """
 
 from enum import Enum
@@ -45,7 +45,7 @@ def decide(reason: str, *, already_retried_with_bumped_memory: bool = False) -> 
     Look up the retry decision for one case's farm_status reason code.
 
     Args:
-        reason: One of boltz2_framework.farm_status's reason codes.
+        reason: One of drugbank_pipeline.framework.farm_status's reason codes.
         already_retried_with_bumped_memory: True if this case already ran
             once under the OOM bumped-memory profile (see
             drugbank_pipeline.orchestrate's per-round case tracking).
