@@ -128,6 +128,81 @@ class PipelineSmokeTest(unittest.TestCase):
         self.assertEqual(statuses[("DB00002", "P00002")], "FILTERED_OUT")
         self.assertEqual(statuses[("DB00005", "P00005")], "PERMANENT_FAIL_BAD_INPUT")
 
+    def test_retry_round_excludes_already_consolidated_cases(self):
+        """A retry must re-run only the cases still outstanding.
+
+        Re-running a case whose results were already consolidated makes boltz
+        re-process it, put it back in the manifest, and then try the affinity
+        pass against a pre_affinity npz that consolidation deleted -- which
+        kills the whole batch, including the cases that genuinely needed it.
+        """
+        from drugbank_pipeline.orchestrate import (
+            consolidated_stems, materialize_retry_subdir, outstanding_cases,
+        )
+
+        # A batch of three cases, of which the first two finished and were
+        # consolidated before the batch was killed.
+        subdir = self.run_dir / "yamls" / "000"
+        subdir.mkdir(parents=True)
+        stems = ["0_DB00001_P00001_P", "1_DB00002_P00001", "2_DB00003_P00001"]
+        for stem in stems:
+            (subdir / f"{stem}.yaml").write_text("sequences: []\n")
+
+        farm_dir = self.run_dir / "round_1" / "boltz2_farm"
+        (farm_dir / "RESULTS").mkdir(parents=True)
+        with open(farm_dir / "RESULTS" / "results.1_1.csv", "w", newline="") as f:
+            writer = csv.writer(f)
+            writer.writerow(["case", "cif_path", "affinity_pred_value"])
+            for stem in stems[:2]:
+                writer.writerow([stem, "/nowhere/fake.cif", "1.23"])
+
+        done = consolidated_stems({"rounds": [{"farm_dirs": [str(farm_dir)]}]})
+        self.assertEqual(done, set(stems[:2]))
+
+        cases = [{"subdir": str(subdir), "reason": "TIMEOUT_OR_KILLED"}]
+        remaining = outstanding_cases(cases, done)
+        self.assertEqual([p.stem for p in remaining[0]["pending"]], [stems[2]])
+
+        # A batch whose every case is already consolidated has nothing to re-run.
+        self.assertEqual(outstanding_cases(cases, set(stems)), [])
+
+        retry_root = self.run_dir / "round_2" / "retry_yamls"
+        dest = Path(materialize_retry_subdir(str(subdir), retry_root, remaining[0]["pending"]))
+        # Same basename, so boltz_results_<name> and --subdir-name still line up.
+        self.assertEqual(dest.name, subdir.name)
+        self.assertEqual([p.stem for p in dest.glob("*.yaml")], [stems[2]])
+        # The originals stay put; only the copy is pruned.
+        self.assertEqual(len(list(subdir.glob("*.yaml"))), 3)
+
+    def test_qa_report_surfaces_cases_skipped_inside_a_successful_batch(self):
+        """boltz can skip one case and still exit 0 for the batch, so Stage C
+        never sees a failure. Without reading the skip logs the pair would end
+        up as UNRESOLVED with no explanation."""
+        from drugbank_pipeline import orchestration_state as state_mod
+        from drugbank_pipeline.consolidate_and_qa import write_qa_report
+        from drugbank_pipeline.generate_yamls import run as stage_a_run
+
+        stage_a_run(self.run_dir, self.input_csv)
+
+        farm_dir = self.run_dir / "round_1" / "boltz2_farm"
+        (farm_dir / "RESULTS").mkdir(parents=True)
+        (farm_dir / "RESULTS" / "skipped.1_1.log").write_text(
+            "0_DB00001_P00001_P\tno_output_or_parse_error\n"
+        )
+
+        state = state_mod.init(self.run_dir, run_id="test-run", max_rounds=4)
+        state_mod.append_round(self.run_dir, state, round_num=1, farm_dirs=[str(farm_dir)], job_ids=["1"], n_cases=1)
+        state_mod.finalize(self.run_dir, state, final_status="DONE")
+
+        qa_path = self.run_dir / "consolidated" / "qa_report.csv"
+        write_qa_report(self.run_dir, {}, {}, state, qa_path)
+
+        with open(qa_path) as f:
+            rows = {(r["DrugBank ID"], r["UniProt ID"]): r for r in csv.DictReader(f)}
+        row = rows[("DB00001", "P00001")]
+        self.assertEqual(row["status"], "FAILED_PREDICTION")
+        self.assertEqual(row["reason"], "no_output_or_parse_error")
+
     def test_dry_run_uploader_is_idempotent_via_registry(self):
         from drugbank_pipeline.run_ledger import UploadRegistry
         from drugbank_pipeline.uploader.dry_run import DryRunUploader
