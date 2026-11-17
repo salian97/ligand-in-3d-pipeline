@@ -172,6 +172,38 @@ def _read_msa_excluded(run_dir: Path) -> Dict[tuple, dict]:
     return entries
 
 
+def _read_skipped_cases(run_dir: Path) -> Dict[tuple, str]:
+    """
+    Pairs whose individual case produced nothing usable, from every farm's
+    RESULTS/skipped.*.log.
+
+    These are invisible to Stage C, which classifies a whole batch from its
+    exit status: boltz catches a per-sample CUDA out-of-memory itself and
+    skips that one case, and silently skips an input it cannot embed (an
+    unparseable ligand, say), then exits 0 for the batch as a whole. The
+    batch is recorded OK and never retried, so without reading these logs
+    the pair just vanishes into "no terminal status recorded anywhere" at
+    the end of the run.
+
+    A stem appearing here is not necessarily a failure: single_case.sh also
+    logs a case whose structure finished before its affinity pass did, and a
+    later round may well consolidate it. Callers must therefore treat this
+    as a fallback, consulted only for pairs with no result of their own.
+    """
+    skipped: Dict[tuple, str] = {}
+    for farm_dir in sorted(run_dir.glob("round_*/boltz2_farm*")):
+        for log_path in sorted((farm_dir / "RESULTS").glob("skipped.*.log")):
+            for line in log_path.read_text().splitlines():
+                if not line.strip():
+                    continue
+                stem, _, reason = line.partition("\t")
+                case_id = parse_case_stem(stem.strip())
+                if case_id is None:
+                    continue
+                skipped[case_id.pair] = reason.strip() or "no output or parse error"
+    return skipped
+
+
 def write_qa_report(
     run_dir: Path,
     by_pair: Dict[tuple, dict],
@@ -182,7 +214,7 @@ def write_qa_report(
     """
     One row per input pair: status in {SUCCESS, PERMANENT_FAIL_BAD_INPUT,
     PERMANENT_FAIL_OOM, PERMANENT_FAIL_OTHER, PERMANENT_FAIL_MAX_ROUNDS,
-    FILTERED_OUT, FAILED_MSA_PRECOMPUTE}.
+    FILTERED_OUT, FAILED_MSA_PRECOMPUTE, FAILED_PREDICTION}.
     """
     input_csv = run_dir / "input.csv"
     with open(input_csv, newline="") as f:
@@ -190,6 +222,7 @@ def write_qa_report(
 
     filtered = _read_filtered_out(run_dir)
     msa_excluded = _read_msa_excluded(run_dir)
+    skipped = _read_skipped_cases(run_dir)
     permanent_fails = {
         (e["drugbank_id"], e["uniprot_id"]): e for e in state.get("permanent_fails", [])
     }
@@ -208,6 +241,9 @@ def write_qa_report(
                 status, reason, round_ = msa_excluded[pair]["status"], msa_excluded[pair]["reason"], msa_excluded[pair]["round"]
             elif pair in permanent_fails:
                 status, reason, round_ = permanent_fails[pair]["status"], permanent_fails[pair]["reason"], permanent_fails[pair]["round"]
+            elif pair in skipped:
+                # Its batch exited 0, so Stage C never saw a failure here.
+                status, reason, round_ = "FAILED_PREDICTION", skipped[pair], ""
             else:
                 status, reason, round_ = "UNRESOLVED", "no terminal status recorded anywhere", ""
             writer.writerow({
