@@ -8,14 +8,27 @@ literal constant scattered across multiple scripts.
 Edit this file (not the scripts under slurm/ or bin/) to point a new
 deployment of this pipeline at a different account, resource profile, or
 storage location.
+
+The three site-specific values -- account, notification address and venv
+path -- can also be supplied through the environment, which is how this
+deployment sets them:
+
+    export LN3DP_SLURM_ACCOUNT=def-yourpi
+    export LN3DP_MAIL_USER=you@institution.ca
+    export LN3DP_VENV_PATH=~/envs/drugbank-in-3d
+
+That keeps the checked-in defaults as honest placeholders for anyone
+cloning this repository, instead of carrying one site's account name around
+as a permanent local modification that shows up in every `git status`.
 """
 
+import os
 from pathlib import Path
 
 # --- SLURM ---
-SLURM_ACCOUNT = "your-slurm-account"
-MAIL_USER = "you@example.com"
-MAIL_TYPE = "ALL"
+SLURM_ACCOUNT = os.environ.get("LN3DP_SLURM_ACCOUNT", "your-slurm-account")
+MAIL_USER = os.environ.get("LN3DP_MAIL_USER", "you@example.com")
+MAIL_TYPE = os.environ.get("LN3DP_MAIL_TYPE", "ALL")
 
 GPU_SPEC = "h100:1"
 CPUS_PER_TASK = 14
@@ -41,7 +54,7 @@ RUNTIME_STAGE_E = "0:30:00"   # upload stage
 # refused to create a venv without it explicitly present.
 MODULES = ["python/3.11.5", "gcc", "rdkit/2024.09.6", "python-build-bundle/2026a", "meta-farm"]
 
-VENV_PATH = "~/envs/drugbank-in-3d"
+VENV_PATH = os.environ.get("LN3DP_VENV_PATH", "~/envs/drugbank-in-3d")
 
 # --- Paths ---
 PROJECT_ROOT = Path(__file__).resolve().parent.parent

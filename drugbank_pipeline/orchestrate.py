@@ -15,12 +15,14 @@ with the same resources and no round cap).
 """
 
 import argparse
+import shutil
 import sys
 from collections import defaultdict
 from pathlib import Path
 from typing import Dict, List
 
 from drugbank_pipeline.framework import farm_status
+from drugbank_pipeline.framework.cleanup_batch_cache import already_consolidated_stems
 
 from config.cluster_settings import (
     MAIL_TYPE,
@@ -35,7 +37,7 @@ from config.cluster_settings import (
 from config.retry_policy import Decision, decide
 from drugbank_pipeline import orchestration_state as state_mod
 from drugbank_pipeline.prepare_farm import build_farm, submit_farm
-from drugbank_pipeline.schema import pairs_in_subdir
+from drugbank_pipeline.schema import pairs_in_subdir, parse_case_stem
 from drugbank_pipeline.slurm_utils import submit_sbatch
 
 STAGE_D_SCRIPT = PROJECT_ROOT / "slurm" / "stage_d_consolidate.sh"
@@ -62,6 +64,73 @@ def classify_farm(farm_dir: Path, previously_bumped_subdirs: set) -> Dict[str, L
     return dict(buckets)
 
 
+def consolidated_stems(state: dict) -> set:
+    """Every case stem already written to a RESULTS CSV in any round so far.
+
+    Reuses the framework's own definition of "consolidated" (the `case`
+    column of RESULTS/results.*.csv) so this agrees exactly with what the
+    per-batch cleanup sweep considers finished.
+    """
+    stems = set()
+    for round_entry in state["rounds"]:
+        for farm_dir in round_entry["farm_dirs"]:
+            stems |= already_consolidated_stems(Path(farm_dir) / "RESULTS")
+    return stems
+
+
+def pending_yamls(subdir: str, done_stems: set) -> List[Path]:
+    """The YAML files in a chunk subdirectory that have not been consolidated
+    yet. Pure lookup, no side effects, so a round that turns out to be the
+    last one can ask what is outstanding without leaving directories behind."""
+    return [y for y in sorted(Path(subdir).glob("*.yaml")) if y.stem not in done_stems]
+
+
+def materialize_retry_subdir(subdir: str, retry_root: Path, remaining: List[Path]) -> str:
+    """
+    Copy the outstanding cases of a YAML-chunk subdirectory into a fresh
+    directory for the next round to run, and return its path.
+
+    Retrying the original directory does not work. Consolidation deletes a
+    finished case's affinity JSON, its pre_affinity npz and its
+    processed/records entry, but keeps predictions/<stem>/ for the .cif. On
+    a re-run boltz rebuilds its manifest from processed/records (see
+    process_inputs in boltz/main.py), so a finished case with no record is
+    re-processed and lands back in the manifest; filter_inputs_structure
+    then skips its structure because predictions/<stem>/ exists, but
+    filter_inputs_affinity keeps it because its affinity JSON is gone. The
+    affinity pass then opens the deleted pre_affinity npz in load_input
+    (boltz/data/module/inferencev2.py), outside any exception handler, and
+    the whole batch dies -- taking the cases that genuinely still needed
+    running with it, every round, until max_rounds.
+
+    Removing those YAMLs from the input directory cuts the chain at the
+    start: no YAML, no re-processing, no manifest entry, no affinity retry.
+
+    The copy keeps the directory's basename, because single_case.sh derives
+    both --subdir-name and boltz's own boltz_results_<name> output tree from
+    it, so results continue to land where consolidation already looks. The
+    `msa:` references inside each YAML are absolute (patch_msa_references
+    resolves them against an absolute run_dir), so they survive the copy.
+    """
+    dest = Path(retry_root) / Path(subdir).name
+    dest.mkdir(parents=True, exist_ok=True)
+    for yaml_file in remaining:
+        shutil.copy2(yaml_file, dest / yaml_file.name)
+    return str(dest)
+
+
+def outstanding_cases(cases: List[dict], done_stems: set) -> List[dict]:
+    """Drop retry cases with nothing left to run (their batch failed, but only
+    after every case in it had finished and been recorded), and attach the
+    outstanding YAML list to the rest."""
+    outstanding = []
+    for case in cases:
+        remaining = pending_yamls(case["subdir"], done_stems)
+        if remaining:
+            outstanding.append({**case, "pending": remaining})
+    return outstanding
+
+
 def _permanent_fail_entries(
     run_dir: Path,
     cases: List[dict],
@@ -74,12 +143,21 @@ def _permanent_fail_entries(
     entries by reading each subdirectory's YAML filenames back into
     (DrugBank ID, UniProt ID) pairs via schema.parse_case_stem. status is
     chosen per-case from its farm_status reason via status_by_reason,
-    falling back to default_status for any reason not listed there."""
+    falling back to default_status for any reason not listed there.
+
+    A case carrying a "pending" list (one that went through
+    outstanding_cases) reports only those, since a batch can fail after
+    some of its cases have already finished and been consolidated, and
+    those are successes rather than failures of this round."""
     entries = []
     yaml_root = Path(run_dir) / "yamls"
     for case in cases:
         status = status_by_reason.get(case["reason"], default_status)
-        for case_id in pairs_in_subdir(yaml_root, case["subdir"]):
+        if "pending" in case:
+            case_ids = [c for c in (parse_case_stem(y.stem) for y in case["pending"]) if c]
+        else:
+            case_ids = pairs_in_subdir(yaml_root, case["subdir"])
+        for case_id in case_ids:
             entries.append({
                 "pair_key": f"{case_id.drugbank_id}_{case_id.uniprot_id}",
                 "drugbank_id": case_id.drugbank_id,
@@ -108,8 +186,14 @@ def run(run_dir: Path, round_num: int, max_rounds: int) -> None:
     round_entry["counts"] = counts
     state_mod.save(run_dir, state)
 
-    retry_subdirs = [c["subdir"] for c in buckets.get(Decision.RETRY.value, [])]
-    retry_bumped_subdirs = [c["subdir"] for c in buckets.get(Decision.RETRY_BUMPED_MEMORY.value, [])]
+    # A retry only ever re-runs the cases still outstanding -- see
+    # materialize_retry_subdir for why re-running a subdirectory whose
+    # finished cases were already consolidated kills the batch outright.
+    done_stems = consolidated_stems(state)
+    retry_cases = outstanding_cases(buckets.get(Decision.RETRY.value, []), done_stems)
+    retry_bumped_cases = outstanding_cases(
+        buckets.get(Decision.RETRY_BUMPED_MEMORY.value, []), done_stems
+    )
     permanent_fail_cases = buckets.get(Decision.PERMANENT_FAIL.value, [])
 
     if permanent_fail_cases:
@@ -121,7 +205,7 @@ def run(run_dir: Path, round_num: int, max_rounds: int) -> None:
         )
         state_mod.record_permanent_fails(run_dir, state, entries)
 
-    if not retry_subdirs and not retry_bumped_subdirs:
+    if not retry_cases and not retry_bumped_cases:
         final_status = "DONE_WITH_FAILURES" if state["permanent_fails"] else "DONE"
         state_mod.finalize(run_dir, state, final_status=final_status)
         submit_sbatch(
@@ -132,10 +216,7 @@ def run(run_dir: Path, round_num: int, max_rounds: int) -> None:
         return
 
     if round_num >= max_rounds:
-        remaining_cases = (
-            [c for c in buckets.get(Decision.RETRY.value, [])]
-            + [c for c in buckets.get(Decision.RETRY_BUMPED_MEMORY.value, [])]
-        )
+        remaining_cases = retry_cases + retry_bumped_cases
         entries = _permanent_fail_entries(
             run_dir, remaining_cases,
             status_by_reason={},
@@ -149,14 +230,22 @@ def run(run_dir: Path, round_num: int, max_rounds: int) -> None:
             sbatch_overrides=_COMMON_SBATCH_OVERRIDES + ["-t", RUNTIME_STAGE_D],
         )
         print(f"Round {round_num}: max_rounds ({max_rounds}) reached, "
-              f"{len(retry_subdirs) + len(retry_bumped_subdirs)} cases relabeled PERMANENT_FAIL_MAX_ROUNDS.")
+              f"{len(retry_cases) + len(retry_bumped_cases)} cases relabeled PERMANENT_FAIL_MAX_ROUNDS.")
         return
 
     next_round = round_num + 1
+    retry_root = run_dir / f"round_{next_round}" / "retry_yamls"
     next_farm_dirs = []
     next_job_ids = []
     yaml_root = run_dir / "yamls"
     out_dir = run_dir / "boltz_output"
+
+    retry_subdirs = [
+        materialize_retry_subdir(c["subdir"], retry_root, c["pending"]) for c in retry_cases
+    ]
+    retry_bumped_subdirs = [
+        materialize_retry_subdir(c["subdir"], retry_root, c["pending"]) for c in retry_bumped_cases
+    ]
 
     if retry_subdirs:
         farm_dir = run_dir / f"round_{next_round}" / "boltz2_farm_standard"

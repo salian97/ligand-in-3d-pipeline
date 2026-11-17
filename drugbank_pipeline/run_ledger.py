@@ -20,6 +20,12 @@ from drugbank_pipeline.schema import pair_key
 # Terminal statuses a pair can reach in run_ledger.csv. Anything not in this
 # set (e.g. a pair mid-run) is not yet settled and should not be excluded
 # from a new pipeline run by filtering rule #5.
+#
+# FAILED_PREDICTION is deliberately absent. It means boltz skipped that one
+# case inside an otherwise-successful batch, which can be a transient GPU
+# out-of-memory as easily as a permanently unusable input -- the skip log
+# does not say which. Leaving it unsettled means a later run gets to try it
+# again, while the row still records what happened.
 TERMINAL_STATUSES = {
     "SUCCESS",
     "PERMANENT_FAIL_BAD_INPUT",
