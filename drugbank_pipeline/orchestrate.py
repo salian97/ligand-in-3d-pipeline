@@ -1,6 +1,6 @@
 """
 Stage C driver: after a round's farm finishes, classify every case via
-boltz2_framework.farm_status + config.retry_policy, and either submit
+drugbank_pipeline.framework.farm_status + config.retry_policy, and either submit
 Stage D (consolidation) or build and submit the next retry round --
 self-chaining another Stage C invocation as a SLURM dependency.
 
@@ -20,7 +20,7 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Dict, List
 
-from boltz2_framework import farm_status
+from drugbank_pipeline.framework import farm_status
 
 from config.cluster_settings import (
     MAIL_TYPE,

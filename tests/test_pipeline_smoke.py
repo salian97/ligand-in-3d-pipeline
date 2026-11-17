@@ -3,10 +3,8 @@ End-to-end smoke test of Stage A (filter + generate) through Stage D
 (consolidate + QA), using a synthetic CSV and hand-built fake farm
 directories in place of a real Slurm/Boltz run.
 
-Requires the boltz2_framework submodule to be checked out and this
-project's dependencies (see requirements.txt) installed -- run this after
-`git submodule update --init` and `pip install -e ./boltz2_framework`,
-inside this project's venv:
+Requires this project's dependencies (see requirements.txt) installed.
+Run from the repository root, inside this project's venv:
 
     python -m unittest tests.test_pipeline_smoke -v
 """

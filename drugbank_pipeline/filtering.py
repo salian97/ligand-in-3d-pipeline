@@ -18,7 +18,7 @@ from pathlib import Path
 
 from rdkit import Chem
 
-from boltz2_framework.data_processor import DataProcessor
+from drugbank_pipeline.framework.data_processor import DataProcessor
 from drugbank_pipeline.run_ledger import RunLedger
 from drugbank_pipeline.schema import (
     DRUG_SMILES_COLUMN,

@@ -16,24 +16,14 @@ historical run is left untouched as a frozen artifact; see
 `scripts/migrate_legacy_run.py` for how its outcomes were folded into this
 project's `run_ledger.csv` so they're never redundantly recomputed.
 
-## Dependency on boltz2_framework
+## The Boltz-2 framework
 
-This project depends on `boltz2_framework` (from the
-`boltz2-parallel-framework` repo) as a **git submodule**, not a vendored
-copy, so upstream fixes and improvements can be pulled in with a simple
-version bump instead of a manual re-sync:
-
-```sh
-git submodule update --init
-```
-
-`boltz2_framework` is not pip-installable (no packaging metadata upstream)
-and, because `boltz2-parallel-framework`'s own repo root already contains a
-package directory of the same name, the real package ends up nested at
-`boltz2_framework/boltz2_framework/`. This is handled automatically by
-`drugbank_pipeline/__init__.py` and `bin/submit_pipeline.sh` — see
-`docs/environment.md` if you hit a `ModuleNotFoundError` for it while
-testing interactively.
+The YAML generation and META-Farm orchestration layer lives in
+`drugbank_pipeline/framework/`, vendored from the `boltz2-parallel-framework`
+repo at tag v1.1.1. It was previously a git submodule; it is now in-tree so
+that a plain `git clone` yields a working pipeline and an archived release
+contains the whole thing, rather than a commit pointer to a separate
+repository. See `docs/framework.md` for its own documentation.
 
 ## Environment setup
 
@@ -80,8 +70,8 @@ to `<run_dir>/would_upload.csv` without contacting anything).
    CSV (`drugbank_pipeline/filtering.py`: reject sequences containing `.`,
    over-length sequences, RDKit-unparseable SMILES, and pairs already
    settled in `run_ledger.csv`) and generates Boltz-2 YAMLs via
-   `boltz2_framework.yaml_generator`.
-2. MSA precompute + patch (`boltz2_framework.precompute_msas`,
+   `drugbank_pipeline.framework.yaml_generator`.
+2. MSA precompute + patch (`drugbank_pipeline.framework.precompute_msas`,
    `patch_msa_references`) run from the login node, since compute nodes
    have no internet access.
 3. **Stage B** (`drugbank_pipeline/prepare_farm.py`) builds and submits a
@@ -89,7 +79,7 @@ to `<run_dir>/would_upload.csv` without contacting anything).
    failed to precompute (`msa_excluded_subdirs.csv`).
 4. **Stage C** (`drugbank_pipeline/orchestrate.py`) runs once round 1's
    farm finishes: classifies every case via
-   `boltz2_framework.farm_status` + `config/retry_policy.py`, and either
+   `drugbank_pipeline.framework.farm_status` + `config/retry_policy.py`, and either
    submits Stage D or builds and submits the next retry round --
    self-chaining via `sbatch --dependency=afterany:...` up to
    `--max-rounds` times.
@@ -116,11 +106,11 @@ safely.
 config/                  cluster_settings.py (the one file to edit for a
                           different account/resources/paths), retry_policy.py
 drugbank_pipeline/        filtering, schema, run_ledger, Stage A-D drivers, uploader/
+drugbank_pipeline/framework/  vendored Boltz-2 YAML generation + META-Farm layer
 slurm/                    sbatch templates for stages A/C/D/E
 bin/                      submit_pipeline.sh, query_run_status.sh
 external_trigger/         contract + stub client for the future DrugBank-watcher server
-scripts/                  migrate_legacy_run.py (one-time historical-data migration)
-docs/                     environment.md
-tests/                    tests.test_pipeline_smoke (run after the submodule is checked out)
-boltz2_framework/         git submodule
+scripts/                  migrate_legacy_run.py, cleanup_boltz_cache.py
+docs/                     environment.md, framework.md
+tests/                    test_pipeline_smoke, test_framework
 ```
