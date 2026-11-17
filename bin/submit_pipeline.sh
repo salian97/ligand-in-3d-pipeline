@@ -17,13 +17,6 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO_ROOT"
 
-# The boltz2_framework submodule's own repo root already contains a package
-# subdirectory also named boltz2_framework, so the real package is nested at
-# $REPO_ROOT/boltz2_framework/boltz2_framework -- this is needed for the
-# direct `python -m boltz2_framework.*` calls below (drugbank_pipeline's own
-# __init__.py already does the equivalent for anything imported through it).
-export PYTHONPATH="$REPO_ROOT/boltz2_framework${PYTHONPATH:+:$PYTHONPATH}"
-
 INPUT_CSV=""
 LABEL=""
 MAX_ROUNDS=""
@@ -46,7 +39,7 @@ if [[ ! -f "$INPUT_CSV" ]]; then
 fi
 
 # python3 here deliberately, not the venv's python: nothing before the
-# module load below needs boltz2_framework or its dependencies, only the
+# module load below needs the framework or its dependencies, only the
 # stdlib, and the venv/modules aren't loaded yet at this point.
 eval "$(python3 -m drugbank_pipeline.print_settings)"
 MAX_ROUNDS="${MAX_ROUNDS:-$DEFAULT_MAX_ROUNDS}"
@@ -71,10 +64,10 @@ fi
 module load $MODULES
 source "$VENV_PATH/bin/activate"
 
-python -m boltz2_framework.precompute_msas "$RUN_DIR" --workers "$MSA_PRECOMPUTE_WORKERS" --msa-server-url "$MSA_SERVER_URL" || \
+python -m drugbank_pipeline.framework.precompute_msas "$RUN_DIR" --workers "$MSA_PRECOMPUTE_WORKERS" --msa-server-url "$MSA_SERVER_URL" || \
   echo "[submit_pipeline] some proteins' MSA precompute failed -- affected cases will be excluded from round 1 (see $RUN_DIR/msa_excluded_subdirs.csv after Stage B)." >&2
 
-python -m boltz2_framework.patch_msa_references "$RUN_DIR"
+python -m drugbank_pipeline.framework.patch_msa_references "$RUN_DIR"
 
 # --- Stage B: build + submit round 1's farm, initialize orchestration_state.json ---
 STAGE_B_OUTPUT="$(python -m drugbank_pipeline.prepare_farm --run-dir "$RUN_DIR" --max-rounds "$MAX_ROUNDS")"

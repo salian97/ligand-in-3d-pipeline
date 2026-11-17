@@ -1,0 +1,176 @@
+"""
+Data processing for protein-ligand pair CSV files.
+Handles reading, validating, and filtering CSV data.
+"""
+
+import pandas as pd
+import os
+from typing import Any, Callable, List, Optional
+
+
+class DataProcessor:
+    """
+    Processes protein-ligand pair CSV files.
+    Validates data and provides convenient access to sequences and ligand data.
+    """
+    
+    def __init__(self, csv_path: str, required_columns: List[str]):
+        """
+        Initialize data processor.
+        
+        Args:
+            csv_path: Path to CSV file with protein-ligand pairs
+            required_columns: List of required column names
+            
+        Raises:
+            FileNotFoundError: If CSV file doesn't exist
+            ValueError: If required columns are missing
+        """
+        if not os.path.exists(csv_path):
+            raise FileNotFoundError(f"CSV file not found: {csv_path}")
+        
+        self.csv_path = csv_path
+        
+        # Try to read CSV with error handling for malformed files
+        try:
+            self.df = pd.read_csv(csv_path)
+        except (pd.errors.ParserError, pd.errors.DtypeWarning) as e:
+            # Try with additional error handling parameters
+            try:
+                self.df = pd.read_csv(
+                    csv_path,
+                    on_bad_lines='skip',  # Skip problematic rows
+                    engine='python'  # Use Python engine which is more lenient
+                )
+            except Exception as e2:
+                raise ValueError(
+                    f"Failed to parse CSV file '{csv_path}':\n"
+                    f"  Error 1: {e}\n"
+                    f"  Error 2: {e2}\n"
+                    f"  Check CSV format and ensure all quotes are properly closed."
+                )
+        
+        self.required_columns = required_columns
+
+        # Validate required columns
+        missing = set(required_columns) - set(self.df.columns)
+        if missing:
+            raise ValueError(
+                f"Missing required columns in CSV: {missing}\n"
+                f"Available columns: {list(self.df.columns)}"
+            )
+
+        # Populated by drop_where(); one entry per row dropped by any call,
+        # so callers can write a full audit trail (e.g. a filtered_out.csv)
+        # instead of just losing rejected rows silently.
+        self.dropped_log: List[dict] = []
+
+    def filter_rows(self, column_filters: dict) -> 'DataProcessor':
+        """
+        Filter dataframe by column values.
+        
+        Args:
+            column_filters: Dict mapping column names to values/lists of values
+            
+        Returns:
+            Self for method chaining
+        """
+        for column, values in column_filters.items():
+            if column not in self.df.columns:
+                raise ValueError(f"Column '{column}' not found in CSV")
+            
+            if isinstance(values, list):
+                self.df = self.df[self.df[column].isin(values)]
+            else:
+                self.df = self.df[self.df[column] == values]
+        
+        return self
+    
+    def remove_invalid_rows(self, columns: Optional[List[str]] = None) -> 'DataProcessor':
+        """
+        Remove rows with NaN or empty strings in specified columns.
+        
+        Args:
+            columns: Columns to check (default: all required columns)
+            
+        Returns:
+            Self for method chaining
+        """
+        columns = columns or self.required_columns
+        
+        # Remove NaN values
+        self.df = self.df.dropna(subset=columns)
+        
+        # Remove empty strings
+        for column in columns:
+            if self.df[column].dtype == 'object':
+                self.df = self.df[self.df[column].str.strip().astype(bool)]
+        
+        self.df = self.df.reset_index(drop=True)
+        return self
+
+    def drop_where(
+        self,
+        column: str,
+        predicate: Callable[[Any], bool],
+        reason: str,
+    ) -> 'DataProcessor':
+        """
+        Drop rows where predicate(row[column]) is True, logging each dropped
+        row (as a full dict of its original column values, plus the
+        triggering column and reason) to self.dropped_log.
+
+        Unlike filter_rows (exact/isin match) and remove_invalid_rows
+        (NaN/blank check), this supports arbitrary per-value predicates —
+        e.g. a regex check, a length cap, or an RDKit parseability check —
+        with every rejection attributed to a specific, human-readable reason
+        so callers can write a full audit trail instead of silently losing
+        rejected rows.
+
+        Args:
+            column: Column to evaluate the predicate against
+            predicate: Callable taking a single cell value, returning True
+                to drop that row
+            reason: Short, human-readable reason recorded for every row
+                dropped by this call (e.g. "protein sequence contains '.'")
+
+        Returns:
+            Self for method chaining
+        """
+        if column not in self.df.columns:
+            raise ValueError(f"Column '{column}' not found in CSV")
+
+        mask = self.df[column].apply(predicate)
+        for _, row in self.df[mask].iterrows():
+            self.dropped_log.append({
+                'row': row.to_dict(),
+                'column': column,
+                'reason': reason,
+            })
+
+        self.df = self.df[~mask].reset_index(drop=True)
+        return self
+
+    def get_data(self) -> pd.DataFrame:
+        """Get the processed dataframe."""
+        return self.df.copy()
+    
+    def get_grouped_data(self, group_column: str):
+        """
+        Get data grouped by specified column.
+        
+        Args:
+            group_column: Column to group by
+            
+        Yields:
+            (group_key, group_dataframe) tuples
+        """
+        for group_key, group_df in self.df.groupby(group_column):
+            yield group_key, group_df.reset_index(drop=True)
+    
+    def __len__(self) -> int:
+        """Get number of rows in processed data."""
+        return len(self.df)
+    
+    def __repr__(self) -> str:
+        return f"DataProcessor({len(self.df)} rows, columns: {list(self.df.columns)})"
