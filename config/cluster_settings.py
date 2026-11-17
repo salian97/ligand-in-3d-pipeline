@@ -60,12 +60,12 @@ UPLOAD_REGISTRY_PATH = STATE_DIR / "uploaded_registry.csv"
 # pipeline's own runs; tune per your GPU budget.
 MAX_PROTEIN_LENGTH = 1000
 
-# --- META-Farm / quota guard (boltz2_framework.meta_farm_integration) ---
+# --- META-Farm / quota guard (drugbank_pipeline.framework.meta_farm_integration) ---
 QUOTA_GUARD_THRESHOLD_PCT = 97
 
 # --- Orchestration (drugbank_pipeline.orchestrate) ---
 DEFAULT_MAX_ROUNDS = 4
 
-# --- MSA precompute (boltz2_framework.precompute_msas) ---
+# --- MSA precompute (drugbank_pipeline.framework.precompute_msas) ---
 MSA_SERVER_URL = "https://api.colabfold.com"
 MSA_PRECOMPUTE_WORKERS = 8

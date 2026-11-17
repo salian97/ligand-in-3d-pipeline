@@ -54,29 +54,27 @@ all needed by one of boltz's layers but aren't pulled in automatically by
 `pip install boltz`. They're already pinned in `requirements.txt` with the
 reasoning; install them the same way as everything else in that file.
 
-### The boltz2_framework submodule is NOT pip-installable
+### The Boltz-2 framework is vendored, not a submodule
 
-`pip install -e ./boltz2_framework` **does not work** — that repo has no
-`setup.py`/`pyproject.toml`, so pip refuses it outright ("does not appear
-to be a Python project"). Also, since `boltz2-parallel-framework`'s own
-repo root already contains a package subdirectory *also* named
-`boltz2_framework`, and the submodule itself is checked out under that same
-name, the real importable package ends up nested at
-`boltz2_framework/boltz2_framework/` inside this repo.
+The YAML generation and META-Farm layer lives in
+`drugbank_pipeline/framework/`, vendored from the
+`boltz2-parallel-framework` repository at tag v1.1.1. It used to be a git
+submodule, which meant a clone needed `--recursive`, the real package sat
+two directories deep at `boltz2_framework/boltz2_framework/`, and both
+`drugbank_pipeline/__init__.py` and `bin/submit_pipeline.sh` carried
+`sys.path`/`PYTHONPATH` workarounds to make imports resolve. All of that is
+gone: it is now an ordinary subpackage, so running anything from the repo
+root just works.
 
-This is handled for you already, two ways, so you shouldn't need to think
-about it in normal use:
-- `drugbank_pipeline/__init__.py` inserts the submodule's own root onto
-  `sys.path` the moment anything imports `drugbank_pipeline` (which is
-  every entry point in this project).
-- `bin/submit_pipeline.sh` additionally exports `PYTHONPATH` for its two
-  direct `python -m boltz2_framework.*` calls (precompute/patch MSA
-  references), which don't go through `drugbank_pipeline` at all.
+Its modules keep their command-line entry points, now under the new path:
 
-If you're testing something interactively and get
-`ModuleNotFoundError`/`unknown location` for `boltz2_framework`, that's
-this: run `export PYTHONPATH="$PWD/boltz2_framework:$PYTHONPATH"` from the
-repo root first.
+```sh
+python -m drugbank_pipeline.framework.precompute_msas /path/to/run_dir --workers 8
+python -m drugbank_pipeline.framework.patch_msa_references /path/to/run_dir
+python -m drugbank_pipeline.framework.farm_status boltz2_farm/
+```
+
+See `docs/framework.md` for the framework's own documentation.
 
 ## Notes on testing against a real farm
 

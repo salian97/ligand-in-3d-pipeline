@@ -1,7 +1,7 @@
 """
 Column name constants and case-id <-> (DrugBank ID, UniProt ID) parsing.
 
-The 4 required columns match boltz2_framework's own documented canonical
+The 4 required columns match drugbank_pipeline.framework's own documented canonical
 schema exactly (this project's data is in fact what that schema was modeled
 on), so no column renaming is needed when passing this project's CSVs to
 BoltzConfig.
