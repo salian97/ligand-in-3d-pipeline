@@ -42,7 +42,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from config.cluster_settings import RUN_LEDGER_PATH
+from config import cluster_settings
 from ln3d_pipeline.run_ledger import RunLedger
 from ln3d_pipeline.schema import (
     LIGAND_ID_COLUMN,
@@ -121,7 +121,7 @@ def run(legacy_run_dir: Path, run_logs: list, consolidated_dir: str) -> None:
         p for p, (status, _) in outcomes.items() if status == "SUCCESS" and p not in on_disk
     }
 
-    ledger = RunLedger(RUN_LEDGER_PATH)
+    ledger = RunLedger(cluster_settings.RUN_LEDGER_PATH)
     counts = {"SUCCESS": 0, "PERMANENT_FAIL_HISTORICAL": 0}
     n_already_present = 0
 
@@ -156,7 +156,7 @@ def run(legacy_run_dir: Path, run_logs: list, consolidated_dir: str) -> None:
 
     ledger.save()
 
-    print(f"Seeded {RUN_LEDGER_PATH} from {len(outcomes)} attempted pairs:")
+    print(f"Seeded {cluster_settings.RUN_LEDGER_PATH} from {len(outcomes)} attempted pairs:")
     print(f"  SUCCESS                   {counts['SUCCESS']:>6}")
     print(f"  PERMANENT_FAIL_HISTORICAL {counts['PERMANENT_FAIL_HISTORICAL']:>6}")
     print(f"  already present, untouched{n_already_present:>6}")

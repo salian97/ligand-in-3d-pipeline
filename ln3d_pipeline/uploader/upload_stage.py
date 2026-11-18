@@ -20,7 +20,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-from config.cluster_settings import UPLOAD_REGISTRY_PATH
+from config import cluster_settings
 from ln3d_pipeline.run_ledger import UploadRegistry
 from ln3d_pipeline.schema import LIGAND_ID_COLUMN, TARGET_ID_COLUMN
 from ln3d_pipeline.uploader.dry_run import DryRunUploader
@@ -53,7 +53,7 @@ def run(run_dir: Path, uploader_kind: str) -> None:
     final_results_path = run_dir / "consolidated" / "final_results.csv"
     uploaded_log_path = run_dir / "uploaded.csv"
 
-    registry = UploadRegistry(UPLOAD_REGISTRY_PATH)
+    registry = UploadRegistry(cluster_settings.UPLOAD_REGISTRY_PATH)
     uploader = _build_uploader(uploader_kind, run_dir)
 
     if not uploader.healthcheck():
