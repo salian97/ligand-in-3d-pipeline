@@ -30,7 +30,7 @@ from pathlib import Path
 import pandas as pd
 
 from config.cluster_settings import RUN_LEDGER_PATH
-from drugbank_pipeline.run_ledger import RunLedger
+from ln3d_pipeline.run_ledger import RunLedger
 
 
 def run(legacy_run_dir: Path, run_log_xlsx: str, consolidated_dir: str) -> None:
@@ -43,17 +43,17 @@ def run(legacy_run_dir: Path, run_log_xlsx: str, consolidated_dir: str) -> None:
 
     n_success = n_failed = n_already_present = 0
     for _, row in df.iterrows():
-        drugbank_id = str(row["DrugBank ID"]).strip()
-        uniprot_id = str(row["UniProt ID"]).strip()
+        ligand_id = str(row["DrugBank ID"]).strip()
+        target_id = str(row["UniProt ID"]).strip()
 
-        if ledger.get(drugbank_id, uniprot_id) is not None:
+        if ledger.get(ligand_id, target_id) is not None:
             n_already_present += 1
             continue
 
         if str(row["Status"]).strip().upper() == "SUCCESS":
-            cif_path = consolidated_path / f"{drugbank_id}_{uniprot_id}.cif"
+            cif_path = consolidated_path / f"{ligand_id}_{target_id}.cif"
             ledger.set(
-                drugbank_id, uniprot_id,
+                ligand_id, target_id,
                 status="SUCCESS",
                 reason="",
                 round="",
@@ -63,7 +63,7 @@ def run(legacy_run_dir: Path, run_log_xlsx: str, consolidated_dir: str) -> None:
             n_success += 1
         else:
             ledger.set(
-                drugbank_id, uniprot_id,
+                ligand_id, target_id,
                 status="PERMANENT_FAIL_HISTORICAL",
                 reason=str(row.get("Error Details", "")),
                 round="",

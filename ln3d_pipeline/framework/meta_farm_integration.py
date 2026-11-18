@@ -131,7 +131,7 @@ class MetaFarmIntegration:
             <case_id> <exit_status> <reason>
         where <reason> is "OK" on success, or one of OOM / EXCEPTION /
         BAD_INPUT / NO_OUTPUT / UNKNOWN on failure. Use
-        drugbank_pipeline.framework.farm_status to aggregate these into a summary.
+        ln3d_pipeline.framework.farm_status to aggregate these into a summary.
 
         Args:
             output_path: Path to write single_case.sh
@@ -311,7 +311,7 @@ echo $ID $STATUS $REASON >> STATUSES/status.$METAJOB_ID
         exiting 0 for the batch as a whole, per-file success/failure is not
         reflected by the batch's own exit code. So after each batch
         completes, this script loops over every YAML file that was supposed
-        to be in it and runs drugbank_pipeline.framework.consolidate_case_result on
+        to be in it and runs ln3d_pipeline.framework.consolidate_case_result on
         each: that writes one CSV row per successfully-produced structure to
         RESULTS/results.$METAJOB_ID.csv (confidence/plddt/affinity data,
         keeping only the .cif file on disk - see consolidate_case_result.py
@@ -321,7 +321,7 @@ echo $ID $STATUS $REASON >> STATUSES/status.$METAJOB_ID
         RESULTS/skipped.$METAJOB_ID.log rather than silently losing that
         information. Batch-level STATUSES/status.$METAJOB_ID logging (still
         exactly "<case_id> <exit_status> <reason>", read by
-        drugbank_pipeline.framework.farm_status and meta-farm's own resubmit.run/
+        ln3d_pipeline.framework.farm_status and meta-farm's own resubmit.run/
         Status.run) is unaffected by this - it reflects whether the batch
         invocation itself succeeded, not individual per-file outcomes.
 
@@ -338,9 +338,9 @@ echo $ID $STATUS $REASON >> STATUSES/status.$METAJOB_ID
                 internet - see "Handling MSAs" in the README; leave empty if
                 YAMLs already carry precomputed msa: references).
             framework_dir: Directory containing consolidate_case_result.py.
-                Defaults to wherever this drugbank_pipeline.framework package itself is
+                Defaults to wherever this ln3d_pipeline.framework package itself is
                 installed. Invoked by absolute file path (not `python3 -m
-                drugbank_pipeline.framework.consolidate_case_result`) deliberately: a
+                ln3d_pipeline.framework.consolidate_case_result`) deliberately: a
                 real farm job runs from the farm directory with whatever
                 environment job_script.sh set up, which has no reason to
                 include this project on PYTHONPATH, so `-m` resolution would

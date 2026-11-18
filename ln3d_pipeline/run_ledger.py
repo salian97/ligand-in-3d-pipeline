@@ -2,7 +2,7 @@
 Cross-run registries: which (DrugBank ID, UniProt ID) pairs have already been
 attempted (run_ledger.csv) or already uploaded (uploaded_registry.csv).
 
-Both are flat CSVs keyed by pair_key(drugbank_id, uniprot_id), read fully
+Both are flat CSVs keyed by pair_key(ligand_id, target_id), read fully
 into memory and rewritten on save — the pipeline is expected to run at most
 a handful of concurrent pipeline invocations (each an independent SLURM
 dependency chain), and a CSV in the low tens of thousands of rows is trivial
@@ -15,7 +15,12 @@ import csv
 from pathlib import Path
 from typing import Dict, Iterable, Optional
 
-from drugbank_pipeline.schema import pair_key
+from ln3d_pipeline.schema import (
+    LIGAND_ID_COLUMN,
+    TARGET_ID_COLUMN,
+    canonicalize_headings,
+    pair_key,
+)
 
 # Terminal statuses a pair can reach in run_ledger.csv. Anything not in this
 # set (e.g. a pair mid-run) is not yet settled and should not be excluded
@@ -39,7 +44,7 @@ TERMINAL_STATUSES = {
 
 
 class PairRegistry:
-    """A flat, pair-keyed CSV registry: one row per (DrugBank ID, UniProt ID)."""
+    """A flat, pair-keyed CSV registry: one row per (Ligand ID, Target ID)."""
 
     def __init__(self, path: Path, fieldnames: Iterable[str]):
         self.path = Path(path)
@@ -47,28 +52,37 @@ class PairRegistry:
         self._rows: Dict[str, dict] = {}
         if self.path.exists():
             with open(self.path, newline="") as f:
-                for row in csv.DictReader(f):
-                    self._rows[row["pair_key"]] = row
+                reader = csv.DictReader(f)
+                # A registry written by the earlier DrugBank-specific pipeline
+                # has "DrugBank ID"/"UniProt ID" headings. Fold them to the
+                # canonical names on the way in: save() writes only canonical
+                # headings, so without this an older file would silently come
+                # back with both id columns blank.
+                renames = canonicalize_headings(reader.fieldnames or [])
+                for row in reader:
+                    self._rows[row["pair_key"]] = {
+                        renames.get(key, key): value for key, value in row.items()
+                    }
 
-    def get(self, drugbank_id: str, uniprot_id: str) -> Optional[dict]:
-        return self._rows.get(pair_key(drugbank_id, uniprot_id))
+    def get(self, ligand_id: str, target_id: str) -> Optional[dict]:
+        return self._rows.get(pair_key(ligand_id, target_id))
 
-    def set(self, drugbank_id: str, uniprot_id: str, **fields) -> None:
+    def set(self, ligand_id: str, target_id: str, **fields) -> None:
         """Insert or overwrite the row for this pair with the given fields."""
-        key = pair_key(drugbank_id, uniprot_id)
-        row = {"pair_key": key, "DrugBank ID": drugbank_id, "UniProt ID": uniprot_id}
+        key = pair_key(ligand_id, target_id)
+        row = {"pair_key": key, LIGAND_ID_COLUMN: ligand_id, TARGET_ID_COLUMN: target_id}
         row.update({k: fields.get(k, "") for k in self.fieldnames if k not in row})
         row.update(fields)
         self._rows[key] = row
 
     def __contains__(self, pair) -> bool:
-        drugbank_id, uniprot_id = pair
-        return pair_key(drugbank_id, uniprot_id) in self._rows
+        ligand_id, target_id = pair
+        return pair_key(ligand_id, target_id) in self._rows
 
     def save(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        all_fields = ["pair_key", "DrugBank ID", "UniProt ID"] + [
-            f for f in self.fieldnames if f not in ("pair_key", "DrugBank ID", "UniProt ID")
+        all_fields = ["pair_key", LIGAND_ID_COLUMN, TARGET_ID_COLUMN] + [
+            f for f in self.fieldnames if f not in ("pair_key", LIGAND_ID_COLUMN, TARGET_ID_COLUMN)
         ]
         with open(self.path, "w", newline="") as f:
             writer = csv.DictWriter(f, fieldnames=all_fields)
@@ -94,10 +108,10 @@ class RunLedger(PairRegistry):
     def __init__(self, path: Path):
         super().__init__(path, self.FIELDS)
 
-    def is_settled(self, drugbank_id: str, uniprot_id: str) -> bool:
+    def is_settled(self, ligand_id: str, target_id: str) -> bool:
         """True if this pair has already reached a terminal status in a
         previous run (used by filtering rule #5 to skip re-attempting it)."""
-        row = self.get(drugbank_id, uniprot_id)
+        row = self.get(ligand_id, target_id)
         return bool(row) and row.get("status") in TERMINAL_STATUSES
 
 
@@ -115,6 +129,6 @@ class UploadRegistry(PairRegistry):
     def __init__(self, path: Path):
         super().__init__(path, self.FIELDS)
 
-    def is_uploaded(self, drugbank_id: str, uniprot_id: str) -> bool:
-        row = self.get(drugbank_id, uniprot_id)
+    def is_uploaded(self, ligand_id: str, target_id: str) -> bool:
+        row = self.get(ligand_id, target_id)
         return bool(row) and row.get("status") == "SUCCESS"

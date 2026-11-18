@@ -2,7 +2,7 @@
 Stage E driver: upload newly-consolidated structures to the public server.
 
 Invoked by slurm/stage_e_upload.sh as:
-    python -m drugbank_pipeline.uploader.upload_stage --run-dir <RUN_DIR> [--uploader dryrun|rest]
+    python -m ln3d_pipeline.uploader.upload_stage --run-dir <RUN_DIR> [--uploader dryrun|rest]
 
 Reads consolidated/final_results.csv, filters out pairs already present in
 the cross-run uploaded_registry.csv (keyed by (DrugBank ID, UniProt ID), not
@@ -21,9 +21,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from config.cluster_settings import UPLOAD_REGISTRY_PATH
-from drugbank_pipeline.run_ledger import UploadRegistry
-from drugbank_pipeline.schema import DRUGBANK_ID_COLUMN, UNIPROT_ID_COLUMN
-from drugbank_pipeline.uploader.dry_run import DryRunUploader
+from ln3d_pipeline.run_ledger import UploadRegistry
+from ln3d_pipeline.schema import LIGAND_ID_COLUMN, TARGET_ID_COLUMN
+from ln3d_pipeline.uploader.dry_run import DryRunUploader
 
 
 def _build_uploader(kind: str, run_dir: Path):
@@ -35,7 +35,7 @@ def _build_uploader(kind: str, run_dir: Path):
         # external_trigger/README.md); not needed at all for dryrun.
         import os
 
-        from drugbank_pipeline.uploader.rest import RestUploader
+        from ln3d_pipeline.uploader.rest import RestUploader
 
         base_url = os.environ.get("REST_UPLOADER_BASE_URL")
         api_key = os.environ.get("REST_UPLOADER_API_KEY")
@@ -67,25 +67,25 @@ def run(run_dir: Path, uploader_kind: str) -> None:
     with open(final_results_path, newline="") as f, open(uploaded_log_path, "w", newline="") as log_f:
         reader = csv.DictReader(f)
         log_writer = csv.writer(log_f)
-        log_writer.writerow(["DrugBank ID", "UniProt ID", "remote_id", "status", "message"])
+        log_writer.writerow([LIGAND_ID_COLUMN, TARGET_ID_COLUMN, "remote_id", "status", "message"])
 
         for row in reader:
-            drugbank_id, uniprot_id = row[DRUGBANK_ID_COLUMN], row[UNIPROT_ID_COLUMN]
+            ligand_id, target_id = row[LIGAND_ID_COLUMN], row[TARGET_ID_COLUMN]
             cif_path = row.get("cif_path")
 
             if not cif_path:
                 n_skipped_not_success += 1
                 continue
-            if registry.is_uploaded(drugbank_id, uniprot_id):
+            if registry.is_uploaded(ligand_id, target_id):
                 n_skipped_already_uploaded += 1
                 continue
 
             result = uploader.upload(Path(cif_path), row)
             status = "SUCCESS" if result.success else "FAILED"
-            log_writer.writerow([drugbank_id, uniprot_id, result.remote_id or "", status, result.message])
+            log_writer.writerow([ligand_id, target_id, result.remote_id or "", status, result.message])
 
             registry.set(
-                drugbank_id, uniprot_id,
+                ligand_id, target_id,
                 remote_id=result.remote_id or "",
                 uploaded_at=datetime.now(timezone.utc).isoformat(),
                 status=status,

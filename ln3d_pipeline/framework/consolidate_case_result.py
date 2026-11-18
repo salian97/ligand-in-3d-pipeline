@@ -37,7 +37,7 @@ partial output is left in place for debugging or a later retry, and no CSV
 row is written.
 
 Usage:
-    python -m drugbank_pipeline.framework.consolidate_case_result \
+    python -m ln3d_pipeline.framework.consolidate_case_result \
         --out-dir /path/to/shared/out_dir \
         --subdir-name 000000 \
         --stem 0257623_cluster400_..._P \

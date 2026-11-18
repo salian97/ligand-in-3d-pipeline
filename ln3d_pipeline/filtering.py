@@ -18,14 +18,13 @@ from pathlib import Path
 
 from rdkit import Chem
 
-from drugbank_pipeline.framework.data_processor import DataProcessor
-from drugbank_pipeline.run_ledger import RunLedger
-from drugbank_pipeline.schema import (
-    DRUG_SMILES_COLUMN,
-    DRUGBANK_ID_COLUMN,
-    PROTEIN_SEQUENCE_COLUMN,
-    REQUIRED_COLUMNS,
-    UNIPROT_ID_COLUMN,
+from ln3d_pipeline.framework.data_processor import DataProcessor
+from ln3d_pipeline.run_ledger import RunLedger
+from ln3d_pipeline.schema import (
+    LIGAND_SMILES_COLUMN,
+    LIGAND_ID_COLUMN,
+    TARGET_SEQUENCE_COLUMN,
+    TARGET_ID_COLUMN,
 )
 
 
@@ -50,19 +49,19 @@ def apply_filters(
     rule introduced by this project.
     """
     data_processor.drop_where(
-        PROTEIN_SEQUENCE_COLUMN,
+        TARGET_SEQUENCE_COLUMN,
         lambda seq: "." in str(seq),
         "protein sequence contains '.'",
     )
 
     data_processor.drop_where(
-        PROTEIN_SEQUENCE_COLUMN,
+        TARGET_SEQUENCE_COLUMN,
         lambda seq: len(str(seq)) > max_protein_length,
         f"protein sequence longer than {max_protein_length} residues",
     )
 
     data_processor.drop_where(
-        DRUG_SMILES_COLUMN,
+        LIGAND_SMILES_COLUMN,
         _is_invalid_smiles,
         "drug SMILES not parseable by RDKit",
     )
@@ -85,13 +84,13 @@ def _drop_already_settled(data_processor: DataProcessor, run_ledger: RunLedger) 
     """
     df = data_processor.df
     mask = df.apply(
-        lambda row: run_ledger.is_settled(row[DRUGBANK_ID_COLUMN], row[UNIPROT_ID_COLUMN]),
+        lambda row: run_ledger.is_settled(row[LIGAND_ID_COLUMN], row[TARGET_ID_COLUMN]),
         axis=1,
     )
     for _, row in df[mask].iterrows():
         data_processor.dropped_log.append({
             "row": row.to_dict(),
-            "column": f"{DRUGBANK_ID_COLUMN}+{UNIPROT_ID_COLUMN}",
+            "column": f"{LIGAND_ID_COLUMN}+{TARGET_ID_COLUMN}",
             "reason": "pair already settled in run_ledger.csv from a previous run",
         })
     data_processor.df = df[~mask].reset_index(drop=True)
@@ -104,14 +103,14 @@ def write_filtered_out_report(data_processor: DataProcessor, out_path: Path) -> 
     with open(out_path, "w", newline="") as f:
         writer = csv.DictWriter(
             f,
-            fieldnames=[DRUGBANK_ID_COLUMN, UNIPROT_ID_COLUMN, "column", "reason"],
+            fieldnames=[LIGAND_ID_COLUMN, TARGET_ID_COLUMN, "column", "reason"],
         )
         writer.writeheader()
         for entry in data_processor.dropped_log:
             row = entry["row"]
             writer.writerow({
-                DRUGBANK_ID_COLUMN: row.get(DRUGBANK_ID_COLUMN, ""),
-                UNIPROT_ID_COLUMN: row.get(UNIPROT_ID_COLUMN, ""),
+                LIGAND_ID_COLUMN: row.get(LIGAND_ID_COLUMN, ""),
+                TARGET_ID_COLUMN: row.get(TARGET_ID_COLUMN, ""),
                 "column": entry["column"],
                 "reason": entry["reason"],
             })

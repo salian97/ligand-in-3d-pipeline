@@ -23,7 +23,7 @@ from typing import Optional
 
 import requests
 
-from drugbank_pipeline.uploader.base import UploadResult
+from ln3d_pipeline.uploader.base import UploadResult
 
 
 class RestUploader:
