@@ -14,16 +14,16 @@ def test_imports():
     """Test that all modules can be imported."""
     print("Testing imports...")
     try:
-        from drugbank_pipeline.framework import BoltzConfig, BoltzYAMLGenerator, DataProcessor
+        from ln3d_pipeline.framework import BoltzConfig, BoltzYAMLGenerator, DataProcessor
         print("✓ Core classes imported successfully")
         
-        from drugbank_pipeline.framework.yaml_builder import YAMLBuilder
+        from ln3d_pipeline.framework.yaml_builder import YAMLBuilder
         print("✓ YAMLBuilder imported successfully")
         
-        from drugbank_pipeline.framework.msa_handler import MSAHandler
+        from ln3d_pipeline.framework.msa_handler import MSAHandler
         print("✓ MSAHandler imported successfully")
         
-        from drugbank_pipeline.framework.meta_farm_integration import MetaFarmIntegration
+        from ln3d_pipeline.framework.meta_farm_integration import MetaFarmIntegration
         print("✓ MetaFarmIntegration imported successfully")
         
         return True
@@ -36,7 +36,7 @@ def test_config():
     """Test configuration creation and manipulation."""
     print("\nTesting configuration...")
     try:
-        from drugbank_pipeline.framework import BoltzConfig
+        from ln3d_pipeline.framework import BoltzConfig
         
         # Test basic creation
         config = BoltzConfig(input_csv="test.csv")
@@ -62,7 +62,7 @@ def test_yaml_builder():
     """Test YAML builder functionality."""
     print("\nTesting YAML builder...")
     try:
-        from drugbank_pipeline.framework.yaml_builder import YAMLBuilder
+        from ln3d_pipeline.framework.yaml_builder import YAMLBuilder
         
         # Test protein entry
         protein = YAMLBuilder.build_protein_entry("MKVLWAALLVTFLAGCAKAKAV")
@@ -93,7 +93,7 @@ def test_msa_handler():
     """Test MSA handler functionality."""
     print("\nTesting MSA handler...")
     try:
-        from drugbank_pipeline.framework.msa_handler import MSAHandler
+        from ln3d_pipeline.framework.msa_handler import MSAHandler
         
         # Test template validation
         valid_template = "/output/{pilot_head}/msa.csv"

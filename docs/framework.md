@@ -18,7 +18,7 @@ A modular, reusable Python library for generating Boltz-2 input YAML files from 
 ### Basic Usage
 
 ```python
-from drugbank_pipeline.framework import BoltzConfig, BoltzYAMLGenerator
+from ln3d_pipeline.framework import BoltzConfig, BoltzYAMLGenerator
 
 # Create configuration
 config = BoltzConfig(
@@ -54,7 +54,7 @@ Configuration can be created in several ways:
 #### 1. Programmatically
 
 ```python
-from drugbank_pipeline.framework import BoltzConfig
+from ln3d_pipeline.framework import BoltzConfig
 
 config = BoltzConfig(
     input_csv="data.csv",
@@ -68,7 +68,7 @@ config = BoltzConfig(
 #### 2. From JSON File
 
 ```python
-from drugbank_pipeline.framework import BoltzConfig
+from ln3d_pipeline.framework import BoltzConfig
 
 config = BoltzConfig.from_json("config.json")
 ```
@@ -123,7 +123,7 @@ Integration with meta-farm for parallelization.
 ### With MSA Templates
 
 ```python
-from drugbank_pipeline.framework import BoltzConfig, BoltzYAMLGenerator
+from ln3d_pipeline.framework import BoltzConfig, BoltzYAMLGenerator
 
 config = BoltzConfig(
     input_csv="data.csv",
@@ -141,7 +141,7 @@ stats = generator.load_data().filter_data().generate()
 ### Data Filtering
 
 ```python
-from drugbank_pipeline.framework import BoltzConfig, BoltzYAMLGenerator
+from ln3d_pipeline.framework import BoltzConfig, BoltzYAMLGenerator
 
 config = BoltzConfig(input_csv="data.csv", output_dir="output")
 generator = BoltzYAMLGenerator(config)
@@ -156,8 +156,8 @@ generator.generate()
 ### Meta-Farm Integration
 
 ```python
-from drugbank_pipeline.framework import BoltzConfig, BoltzYAMLGenerator
-from drugbank_pipeline.framework.meta_farm_integration import MetaFarmIntegration
+from ln3d_pipeline.framework import BoltzConfig, BoltzYAMLGenerator
+from ln3d_pipeline.framework.meta_farm_integration import MetaFarmIntegration
 
 # Generate YAMLs first
 config = BoltzConfig(input_csv="data.csv", output_dir="output")
@@ -223,13 +223,13 @@ writes alongside it:
 #    (e.g. 539 unique proteins for 257,623 YAML files in one real run).
 #    Run this on the login node (needs internet); safe to re-run/resume,
 #    since already-computed <uniprot_id>.csv files are skipped.
-python -m drugbank_pipeline.framework.precompute_msas /path/to/run_dir --workers 8
+python -m ln3d_pipeline.framework.precompute_msas /path/to/run_dir --workers 8
 
 # 2. Patch every YAML's protein block with msa: <path-to-that-protein's-csv>.
 #    Idempotent — already-patched files are left alone, so safe to re-run
 #    (e.g. after (1) finishes computing MSAs for proteins that were still
 #    pending on an earlier pass).
-python -m drugbank_pipeline.framework.patch_msa_references /path/to/run_dir
+python -m ln3d_pipeline.framework.patch_msa_references /path/to/run_dir
 ```
 
 Then generate `single_case.sh` **without** `--use_msa_server` — every YAML
@@ -303,9 +303,9 @@ is set), or `UNKNOWN`. Each case's combined stdout/stderr is also saved to
 Once a farm has run (or partially run), summarize the outcomes with:
 
 ```bash
-python -m drugbank_pipeline.framework.farm_status boltz2_farm/
-python -m drugbank_pipeline.framework.farm_status boltz2_farm/ --list --failed-only
-python -m drugbank_pipeline.framework.farm_status boltz2_farm/ --csv summary.csv
+python -m ln3d_pipeline.framework.farm_status boltz2_farm/
+python -m ln3d_pipeline.framework.farm_status boltz2_farm/ --list --failed-only
+python -m ln3d_pipeline.framework.farm_status boltz2_farm/ --csv summary.csv
 ```
 
 This cross-references `table.dat` against `STATUSES/status.*` to also flag
@@ -330,7 +330,7 @@ already groups files into one subdirectory per protein (up to
 makes each *case* a whole subdirectory instead of a single file.
 
 ```python
-from drugbank_pipeline.framework.meta_farm_integration import MetaFarmIntegration
+from ln3d_pipeline.framework.meta_farm_integration import MetaFarmIntegration
 
 MetaFarmIntegration.generate_table_dat_by_subdirectory(
     yaml_output_dir=config.get_full_yaml_output_path(),
@@ -408,8 +408,8 @@ Once the farm has finished (or periodically, on one still running), combine
 every metajob's CSV into one final table:
 
 ```bash
-python -m drugbank_pipeline.framework.combine_results boltz2_farm/
-python -m drugbank_pipeline.framework.combine_results boltz2_farm/ --output all_results.csv
+python -m ln3d_pipeline.framework.combine_results boltz2_farm/
+python -m ln3d_pipeline.framework.combine_results boltz2_farm/ --output all_results.csv
 ```
 
 This also combines every `RESULTS/skipped.*.log` into one list of

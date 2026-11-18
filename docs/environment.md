@@ -57,11 +57,11 @@ reasoning; install them the same way as everything else in that file.
 ### The Boltz-2 framework is vendored, not a submodule
 
 The YAML generation and META-Farm layer lives in
-`drugbank_pipeline/framework/`, vendored from the
+`ln3d_pipeline/framework/`, vendored from the
 `boltz2-parallel-framework` repository at tag v1.1.1. It used to be a git
 submodule, which meant a clone needed `--recursive`, the real package sat
 two directories deep at `boltz2_framework/boltz2_framework/`, and both
-`drugbank_pipeline/__init__.py` and `bin/submit_pipeline.sh` carried
+`ln3d_pipeline/__init__.py` and `bin/submit_pipeline.sh` carried
 `sys.path`/`PYTHONPATH` workarounds to make imports resolve. All of that is
 gone: it is now an ordinary subpackage, so running anything from the repo
 root just works.
@@ -69,9 +69,9 @@ root just works.
 Its modules keep their command-line entry points, now under the new path:
 
 ```sh
-python -m drugbank_pipeline.framework.precompute_msas /path/to/run_dir --workers 8
-python -m drugbank_pipeline.framework.patch_msa_references /path/to/run_dir
-python -m drugbank_pipeline.framework.farm_status boltz2_farm/
+python -m ln3d_pipeline.framework.precompute_msas /path/to/run_dir --workers 8
+python -m ln3d_pipeline.framework.patch_msa_references /path/to/run_dir
+python -m ln3d_pipeline.framework.farm_status boltz2_farm/
 ```
 
 See `docs/framework.md` for the framework's own documentation.

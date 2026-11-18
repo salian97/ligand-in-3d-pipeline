@@ -6,7 +6,7 @@ cleanup step could run - typically from a disk-quota error mid-write.
 
 This is the backlog-clearing counterpart to the defensive sweep
 MetaFarmIntegration.create_batch_case_script now runs automatically before
-every new batch attempt (see drugbank_pipeline/framework/cleanup_batch_cache.py for
+every new batch attempt (see ln3d_pipeline/framework/cleanup_batch_cache.py for
 the shared, conservative safety rules both use - in short: any case with
 both a structure and an affinity result gets consolidated into RESULTS/
 before anything of its is deleted, and only lightning_logs/ and msa/ are
@@ -18,7 +18,7 @@ rescued rows.
 
 Run it with -m from the repository root, not by file path: executing a
 script by path puts its own directory (scripts/) at the front of sys.path
-rather than the repository root, so `import drugbank_pipeline` would fail.
+rather than the repository root, so `import ln3d_pipeline` would fail.
 
 Usage:
     python -m scripts.cleanup_boltz_cache --out-dir /path/to/out_dir --results-dir /path/to/farm/RESULTS
@@ -29,8 +29,8 @@ import argparse
 import sys
 from pathlib import Path
 
-from drugbank_pipeline.framework.cleanup_batch_cache import already_consolidated_stems, sweep_batch
-from drugbank_pipeline.framework.cleanup_source_yamls import sweep_source_yamls
+from ln3d_pipeline.framework.cleanup_batch_cache import already_consolidated_stems, sweep_batch
+from ln3d_pipeline.framework.cleanup_source_yamls import sweep_source_yamls
 
 
 def main() -> int:

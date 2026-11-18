@@ -30,7 +30,7 @@ from pathlib import Path
 import pandas as pd
 
 from config.cluster_settings import RUN_LEDGER_PATH
-from drugbank_pipeline.run_ledger import RunLedger
+from ln3d_pipeline.run_ledger import RunLedger
 
 
 def run(legacy_run_dir: Path, run_log_xlsx: str, consolidated_dir: str) -> None:

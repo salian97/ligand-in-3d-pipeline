@@ -26,9 +26,9 @@ without, exactly like combine_results.py - so this doesn't depend on that
 script having been run first, and reflects the current on-disk state.
 
 Usage:
-    python -m drugbank_pipeline.framework.cleanup_source_yamls \\
+    python -m ln3d_pipeline.framework.cleanup_source_yamls \\
         --results-dir /path/to/farm/RESULTS --yaml-dir /path/to/farm/yamls
-    python -m drugbank_pipeline.framework.cleanup_source_yamls ... --execute
+    python -m ln3d_pipeline.framework.cleanup_source_yamls ... --execute
 """
 
 import argparse

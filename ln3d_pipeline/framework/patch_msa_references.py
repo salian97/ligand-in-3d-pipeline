@@ -29,8 +29,8 @@ Safety properties:
   to <run_dir>/msa_patch_failures.log, and counted, and the run continues.
 
 Usage:
-    python -m drugbank_pipeline.framework.patch_msa_references /path/to/run_dir
-    python -m drugbank_pipeline.framework.patch_msa_references /path/to/run_dir --dry-run
+    python -m ln3d_pipeline.framework.patch_msa_references /path/to/run_dir
+    python -m ln3d_pipeline.framework.patch_msa_references /path/to/run_dir --dry-run
 """
 
 import argparse

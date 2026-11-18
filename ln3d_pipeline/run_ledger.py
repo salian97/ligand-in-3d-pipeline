@@ -15,7 +15,7 @@ import csv
 from pathlib import Path
 from typing import Dict, Iterable, Optional
 
-from drugbank_pipeline.schema import pair_key
+from ln3d_pipeline.schema import pair_key
 
 # Terminal statuses a pair can reach in run_ledger.csv. Anything not in this
 # set (e.g. a pair mid-run) is not yet settled and should not be excluded

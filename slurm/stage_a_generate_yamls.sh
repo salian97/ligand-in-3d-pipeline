@@ -28,8 +28,8 @@ INPUT_CSV="$2"
 # bin/submit_pipeline.sh and slurm_utils.submit_sbatch both cd there first).
 cd "$SLURM_SUBMIT_DIR"
 
-eval "$(python3 -m drugbank_pipeline.print_settings)"
+eval "$(python3 -m ln3d_pipeline.print_settings)"
 module load $MODULES
 source "$VENV_PATH/bin/activate"
 
-python -m drugbank_pipeline.generate_yamls --run-dir "$RUN_DIR" --input-csv "$INPUT_CSV"
+python -m ln3d_pipeline.generate_yamls --run-dir "$RUN_DIR" --input-csv "$INPUT_CSV"

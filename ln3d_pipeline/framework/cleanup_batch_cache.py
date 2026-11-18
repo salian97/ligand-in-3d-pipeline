@@ -37,12 +37,12 @@ What it does, conservatively:
   re-doable, so this script never touches it.
 
 Usage:
-    python -m drugbank_pipeline.framework.cleanup_batch_cache \\
+    python -m ln3d_pipeline.framework.cleanup_batch_cache \\
         --out-dir /path/to/shared/out_dir \\
         --subdir-name 000000 \\
         --results-dir /path/to/farm/RESULTS \\
         --write-results-csv /path/to/farm/RESULTS/results.$METAJOB_ID.csv
-    python -m drugbank_pipeline.framework.cleanup_batch_cache ... --dry-run
+    python -m ln3d_pipeline.framework.cleanup_batch_cache ... --dry-run
 """
 
 import argparse
@@ -55,7 +55,7 @@ try:
     from .consolidate_case_result import consolidate_one
 except ImportError:
     # single_case.sh (see MetaFarmIntegration.create_batch_case_script)
-    # invokes this file by absolute path, not `-m drugbank_pipeline.framework....`
+    # invokes this file by absolute path, not `-m ln3d_pipeline.framework....`
     # (a real farm job's environment has no reason to put this project on
     # PYTHONPATH -- see consolidate_case_result.py's own docstring for the
     # full rationale) -- which means the relative import above fails with

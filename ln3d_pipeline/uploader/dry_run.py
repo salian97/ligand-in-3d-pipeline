@@ -8,7 +8,7 @@ import json
 from datetime import datetime, timezone
 from pathlib import Path
 
-from drugbank_pipeline.uploader.base import UploadResult
+from ln3d_pipeline.uploader.base import UploadResult
 
 
 class DryRunUploader:

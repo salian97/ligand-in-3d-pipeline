@@ -9,9 +9,9 @@
 # Stage C: classify a round's outcomes and either submit Stage D or the
 # next retry round. No GPU, minimal resources -- this only reads
 # STATUSES/table.dat and submits further jobs, it does not itself run
-# Boltz. Submitted by drugbank_pipeline.orchestrate itself (self-chaining),
+# Boltz. Submitted by ln3d_pipeline.orchestrate itself (self-chaining),
 # with -A/-t/--mail-* passed as explicit sbatch overrides sourced from
-# config/cluster_settings.py -- see drugbank_pipeline/print_settings.py for
+# config/cluster_settings.py -- see ln3d_pipeline/print_settings.py for
 # why the #SBATCH directives above are only fallback defaults, not the
 # actual source of truth.
 #
@@ -26,8 +26,8 @@ cd "$SLURM_SUBMIT_DIR"
 
 # meta-farm is required here (not just at Stage B): this script may build
 # and submit the next retry round's farm via submit.run.
-eval "$(python3 -m drugbank_pipeline.print_settings)"
+eval "$(python3 -m ln3d_pipeline.print_settings)"
 module load $MODULES
 source "$VENV_PATH/bin/activate"
 
-python -m drugbank_pipeline.orchestrate "$@"
+python -m ln3d_pipeline.orchestrate "$@"

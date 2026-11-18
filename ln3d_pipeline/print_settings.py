@@ -14,7 +14,7 @@ of truth in practice, while the static directives remain valid,
 self-documenting fallbacks for running a script directly.
 
 Usage:
-    eval "$(python -m drugbank_pipeline.print_settings)"
+    eval "$(python -m ln3d_pipeline.print_settings)"
     echo "$SLURM_ACCOUNT $RUNTIME_STAGE_A"
 """
 

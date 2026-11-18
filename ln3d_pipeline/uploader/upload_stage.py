@@ -2,7 +2,7 @@
 Stage E driver: upload newly-consolidated structures to the public server.
 
 Invoked by slurm/stage_e_upload.sh as:
-    python -m drugbank_pipeline.uploader.upload_stage --run-dir <RUN_DIR> [--uploader dryrun|rest]
+    python -m ln3d_pipeline.uploader.upload_stage --run-dir <RUN_DIR> [--uploader dryrun|rest]
 
 Reads consolidated/final_results.csv, filters out pairs already present in
 the cross-run uploaded_registry.csv (keyed by (DrugBank ID, UniProt ID), not
@@ -21,9 +21,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from config.cluster_settings import UPLOAD_REGISTRY_PATH
-from drugbank_pipeline.run_ledger import UploadRegistry
-from drugbank_pipeline.schema import DRUGBANK_ID_COLUMN, UNIPROT_ID_COLUMN
-from drugbank_pipeline.uploader.dry_run import DryRunUploader
+from ln3d_pipeline.run_ledger import UploadRegistry
+from ln3d_pipeline.schema import DRUGBANK_ID_COLUMN, UNIPROT_ID_COLUMN
+from ln3d_pipeline.uploader.dry_run import DryRunUploader
 
 
 def _build_uploader(kind: str, run_dir: Path):
@@ -35,7 +35,7 @@ def _build_uploader(kind: str, run_dir: Path):
         # external_trigger/README.md); not needed at all for dryrun.
         import os
 
-        from drugbank_pipeline.uploader.rest import RestUploader
+        from ln3d_pipeline.uploader.rest import RestUploader
 
         base_url = os.environ.get("REST_UPLOADER_BASE_URL")
         api_key = os.environ.get("REST_UPLOADER_API_KEY")

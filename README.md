@@ -19,7 +19,7 @@ project's `run_ledger.csv` so they're never redundantly recomputed.
 ## The Boltz-2 framework
 
 The YAML generation and META-Farm orchestration layer lives in
-`drugbank_pipeline/framework/`, vendored from the `boltz2-parallel-framework`
+`ln3d_pipeline/framework/`, vendored from the `boltz2-parallel-framework`
 repo at tag v1.1.1. It was previously a git submodule; it is now in-tree so
 that a plain `git clone` yields a working pipeline and an archived release
 contains the whole thing, rather than a commit pointer to a separate
@@ -66,27 +66,27 @@ to `<run_dir>/would_upload.csv` without contacting anything).
 
 ## How a run works
 
-1. **Stage A** (`drugbank_pipeline/generate_yamls.py`) -- filters the input
-   CSV (`drugbank_pipeline/filtering.py`: reject sequences containing `.`,
+1. **Stage A** (`ln3d_pipeline/generate_yamls.py`) -- filters the input
+   CSV (`ln3d_pipeline/filtering.py`: reject sequences containing `.`,
    over-length sequences, RDKit-unparseable SMILES, and pairs already
    settled in `run_ledger.csv`) and generates Boltz-2 YAMLs via
-   `drugbank_pipeline.framework.yaml_generator`.
-2. MSA precompute + patch (`drugbank_pipeline.framework.precompute_msas`,
+   `ln3d_pipeline.framework.yaml_generator`.
+2. MSA precompute + patch (`ln3d_pipeline.framework.precompute_msas`,
    `patch_msa_references`) run from the login node, since compute nodes
    have no internet access.
-3. **Stage B** (`drugbank_pipeline/prepare_farm.py`) builds and submits a
+3. **Stage B** (`ln3d_pipeline/prepare_farm.py`) builds and submits a
    META-Farm batch-mode farm for round 1, excluding any protein whose MSA
    failed to precompute (`msa_excluded_subdirs.csv`).
-4. **Stage C** (`drugbank_pipeline/orchestrate.py`) runs once round 1's
+4. **Stage C** (`ln3d_pipeline/orchestrate.py`) runs once round 1's
    farm finishes: classifies every case via
-   `drugbank_pipeline.framework.farm_status` + `config/retry_policy.py`, and either
+   `ln3d_pipeline.framework.farm_status` + `config/retry_policy.py`, and either
    submits Stage D or builds and submits the next retry round --
    self-chaining via `sbatch --dependency=afterany:...` up to
    `--max-rounds` times.
-5. **Stage D** (`drugbank_pipeline/consolidate_and_qa.py`) merges every
+5. **Stage D** (`ln3d_pipeline/consolidate_and_qa.py`) merges every
    round's results, organizes `.cif` files, writes `final_results.csv` and
    `qa_report.csv`, and updates `run_ledger.csv`.
-6. **Stage E** (`drugbank_pipeline/uploader/upload_stage.py`, invoked
+6. **Stage E** (`ln3d_pipeline/uploader/upload_stage.py`, invoked
    separately, not auto-chained) uploads newly-consolidated structures.
 
 ## Automating this for DrugBank updates
@@ -96,7 +96,7 @@ This project exposes a simple contract (`bin/submit_pipeline.sh`,
 DrugBank for new structures, run this pipeline automatically, and upload
 newly-generated results to a public server -- see `external_trigger/README.md`
 for the full contract. A private API key can be provided to enable real
-uploads (`drugbank_pipeline/uploader/rest.py`); until then, a dry-run
+uploads (`ln3d_pipeline/uploader/rest.py`); until then, a dry-run
 uploader is used by default so the rest of the pipeline can be exercised
 safely.
 
@@ -105,8 +105,8 @@ safely.
 ```
 config/                  cluster_settings.py (the one file to edit for a
                           different account/resources/paths), retry_policy.py
-drugbank_pipeline/        filtering, schema, run_ledger, Stage A-D drivers, uploader/
-drugbank_pipeline/framework/  vendored Boltz-2 YAML generation + META-Farm layer
+ln3d_pipeline/        filtering, schema, run_ledger, Stage A-D drivers, uploader/
+ln3d_pipeline/framework/  vendored Boltz-2 YAML generation + META-Farm layer
 slurm/                    sbatch templates for stages A/C/D/E
 bin/                      submit_pipeline.sh, query_run_status.sh
 external_trigger/         contract + stub client for the future DrugBank-watcher server
