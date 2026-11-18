@@ -1,0 +1,252 @@
+"""
+The canonical input schema: column names, ligand-type routing, and
+case-id <-> (ligand, target) parsing.
+
+One input row describes one ligand paired with one target. The pipeline is
+database-neutral, so the headings name the roles rather than any particular
+source: `Ligand ID` and `Target ID`, not `DrugBank ID` and `UniProt ID`.
+
+Headings are matched case-insensitively and ignoring spaces, underscores
+and hyphens, so `Ligand ID`, `ligand_id` and `LIGAND-ID` are all the same
+column. That matters because JSON and XML cannot comfortably carry spaces
+in keys, and the pipeline accepts both. The legacy DrugBank headings are
+accepted as aliases too, so files written for the earlier DrugBank-specific
+pipeline keep working unchanged.
+"""
+
+import re
+from dataclasses import dataclass
+from enum import Enum
+from pathlib import Path
+from typing import Dict, Iterable, Iterator, Optional
+
+# --- Canonical column names ---
+LIGAND_ID_COLUMN = "Ligand ID"
+LIGAND_NAME_COLUMN = "Ligand Name"
+LIGAND_TYPE_COLUMN = "Ligand Type"
+LIGAND_SMILES_COLUMN = "Ligand SMILES"
+LIGAND_SEQUENCE_COLUMN = "Ligand Sequence"
+LIGAND_CCD_COLUMN = "Ligand CCD"
+LIGAND_INCHI_COLUMN = "Ligand InChI"
+LIGAND_INCHIKEY_COLUMN = "Ligand InChIKey"
+LIGAND_MW_COLUMN = "Ligand Molecular Weight"
+LIGAND_FORMULA_COLUMN = "Ligand Molecular Formula"
+TARGET_ID_COLUMN = "Target ID"
+TARGET_SEQUENCE_COLUMN = "Target Sequence"
+
+# Every row needs a ligand, a target, and enough to identify both. What
+# counts as "enough" for the ligand depends on its type -- see
+# required_ligand_columns.
+REQUIRED_COLUMNS = [
+    LIGAND_ID_COLUMN,
+    TARGET_ID_COLUMN,
+    TARGET_SEQUENCE_COLUMN,
+]
+
+
+class LigandType(str, Enum):
+    """How a ligand should be modelled, which decides its route through the
+    pipeline and how its Boltz-2 input is written."""
+
+    SMALL_MOLECULE = "small_molecule"
+    PROTEIN = "protein"
+    ANTIBODY = "antibody"
+    DNA = "dna"
+    RNA = "rna"
+
+
+#: The ligand representation each type needs; a row must fill at least one.
+LIGAND_REPRESENTATION_COLUMNS: Dict[LigandType, tuple] = {
+    LigandType.SMALL_MOLECULE: (LIGAND_SMILES_COLUMN, LIGAND_CCD_COLUMN, LIGAND_INCHI_COLUMN),
+    LigandType.PROTEIN: (LIGAND_SEQUENCE_COLUMN,),
+    LigandType.ANTIBODY: (LIGAND_SEQUENCE_COLUMN,),
+    LigandType.DNA: (LIGAND_SEQUENCE_COLUMN,),
+    LigandType.RNA: (LIGAND_SEQUENCE_COLUMN,),
+}
+
+
+def _fold(name: str) -> str:
+    """Fold a heading to its comparison form: lowercase, alphanumeric only."""
+    return re.sub(r"[^a-z0-9]", "", str(name).lower())
+
+
+_CANONICAL = [
+    LIGAND_ID_COLUMN, LIGAND_NAME_COLUMN, LIGAND_TYPE_COLUMN, LIGAND_SMILES_COLUMN,
+    LIGAND_SEQUENCE_COLUMN, LIGAND_CCD_COLUMN, LIGAND_INCHI_COLUMN, LIGAND_INCHIKEY_COLUMN,
+    LIGAND_MW_COLUMN, LIGAND_FORMULA_COLUMN, TARGET_ID_COLUMN, TARGET_SEQUENCE_COLUMN,
+]
+
+#: Folded heading -> canonical heading. Includes each canonical name itself,
+#: the DrugBank-era names this pipeline used before it was generalised, and
+#: the obvious synonyms a curator might reach for.
+COLUMN_ALIASES: Dict[str, str] = {_fold(c): c for c in _CANONICAL}
+COLUMN_ALIASES.update({
+    _fold(alias): canonical
+    for alias, canonical in {
+        # Legacy DrugBank-specific headings.
+        "DrugBank ID": LIGAND_ID_COLUMN,
+        "Drug SMILES": LIGAND_SMILES_COLUMN,
+        "Drug Name": LIGAND_NAME_COLUMN,
+        "UniProt ID": TARGET_ID_COLUMN,
+        "Protein Sequence": TARGET_SEQUENCE_COLUMN,
+        # Synonyms from other sources.
+        "GenBank ID": TARGET_ID_COLUMN,
+        "SMILES": LIGAND_SMILES_COLUMN,
+        "InChI": LIGAND_INCHI_COLUMN,
+        "InChIKey": LIGAND_INCHIKEY_COLUMN,
+        "Molecular Weight": LIGAND_MW_COLUMN,
+        "Molecular Formula": LIGAND_FORMULA_COLUMN,
+        "CCD": LIGAND_CCD_COLUMN,
+    }.items()
+})
+
+
+def canonical_heading(name: str) -> Optional[str]:
+    """The canonical form of one input heading, or None if unrecognised.
+
+    Unrecognised headings are not an error: a source database carries its own
+    extra metadata, which the pipeline passes through to the results untouched.
+    """
+    return COLUMN_ALIASES.get(_fold(name))
+
+
+def canonicalize_headings(names: Iterable[str]) -> Dict[str, str]:
+    """{original heading: canonical heading} for the headings we recognise."""
+    mapping = {}
+    for name in names:
+        canonical = canonical_heading(name)
+        if canonical is not None:
+            mapping[name] = canonical
+    return mapping
+
+
+def _looks_like_nucleic_acid(sequence: str) -> Optional[LigandType]:
+    """DNA/RNA if the sequence uses only nucleotide letters, else None.
+
+    Deliberately strict: a short protein sequence of alanine, cysteine,
+    glycine and threonine would otherwise be mistaken for DNA, so a sequence
+    must be long enough for the coincidence to be implausible.
+    """
+    letters = set(str(sequence).strip().upper())
+    if not letters or len(str(sequence).strip()) < 12:
+        return None
+    if letters <= set("ACGTN"):
+        return LigandType.DNA
+    if letters <= set("ACGUN"):
+        return LigandType.RNA
+    return None
+
+
+def infer_ligand_type(row: dict) -> LigandType:
+    """
+    Decide how to model a row's ligand.
+
+    An explicit `Ligand Type` always wins; inference only fills the gap when
+    the column is absent or blank, so a curator can always override it.
+
+    Inference reads which representation the row actually carries: a SMILES,
+    InChI or CCD code means a small molecule, and a sequence means a
+    macromolecule, with DNA and RNA told apart from protein by their
+    alphabet. What inference cannot do is recognise an antibody -- an
+    antibody and an ordinary protein drug look identical here, yet they route
+    to different tools -- so antibodies must say so explicitly.
+    """
+    declared = str(row.get(LIGAND_TYPE_COLUMN, "") or "").strip()
+    if declared:
+        folded = _fold(declared)
+        for ligand_type in LigandType:
+            if _fold(ligand_type.value) == folded:
+                return ligand_type
+        raise ValueError(
+            f"Unknown {LIGAND_TYPE_COLUMN} {declared!r}. "
+            f"Expected one of: {', '.join(t.value for t in LigandType)}."
+        )
+
+    for column in (LIGAND_SMILES_COLUMN, LIGAND_CCD_COLUMN, LIGAND_INCHI_COLUMN):
+        if str(row.get(column, "") or "").strip():
+            return LigandType.SMALL_MOLECULE
+
+    sequence = str(row.get(LIGAND_SEQUENCE_COLUMN, "") or "").strip()
+    if sequence:
+        return _looks_like_nucleic_acid(sequence) or LigandType.PROTEIN
+
+    raise ValueError(
+        f"Cannot tell what kind of ligand this row describes: it has no "
+        f"{LIGAND_TYPE_COLUMN}, and none of "
+        f"{LIGAND_SMILES_COLUMN}/{LIGAND_CCD_COLUMN}/{LIGAND_INCHI_COLUMN}/"
+        f"{LIGAND_SEQUENCE_COLUMN} is filled in."
+    )
+
+
+def required_ligand_columns(ligand_type: LigandType) -> tuple:
+    """The representation columns a row of this type must fill at least one of."""
+    return LIGAND_REPRESENTATION_COLUMNS[ligand_type]
+
+
+# Case filename stem, e.g. "0009_DB00421_O00555" or "0009_DB00421_O00555_P"
+# (pilot). Identifiers may not contain underscores, since the stem uses them
+# as its field separator -- the input parser rejects such ids rather than
+# writing filenames that cannot be read back.
+_CASE_STEM_RE = re.compile(
+    r"^(?P<file_number>\d+)"
+    r"_(?P<ligand_id>[A-Za-z0-9][A-Za-z0-9.\-]*)"
+    r"_(?P<target_id>[A-Za-z0-9][A-Za-z0-9.\-]*?)"
+    r"(?P<pilot>_P)?$"
+)
+
+#: Characters that would make an identifier unreadable in a case filename.
+ID_FORBIDDEN_RE = re.compile(r"[^A-Za-z0-9.\-]")
+
+
+@dataclass(frozen=True)
+class CaseId:
+    file_number: str
+    ligand_id: str
+    target_id: str
+    is_pilot: bool
+
+    @property
+    def pair(self) -> tuple:
+        """The (Ligand ID, Target ID) join key used throughout the pipeline."""
+        return (self.ligand_id, self.target_id)
+
+
+def parse_case_stem(stem: str) -> Optional[CaseId]:
+    """
+    Parse a YAML filename stem (no directory, no .yaml extension) back into
+    its (Ligand ID, Target ID) pair.
+
+    Returns None if the stem doesn't match the expected naming convention,
+    rather than raising — callers (e.g. Stage D's consolidation) should treat
+    an unparseable case as its own reportable anomaly, not a crash.
+    """
+    match = _CASE_STEM_RE.match(stem)
+    if not match:
+        return None
+    return CaseId(
+        file_number=match.group("file_number"),
+        ligand_id=match.group("ligand_id"),
+        target_id=match.group("target_id"),
+        is_pilot=match.group("pilot") is not None,
+    )
+
+
+def pairs_in_subdir(yaml_root: Path, subdir: str) -> Iterator[CaseId]:
+    """Parse every YAML filename in <yaml_root>/<subdir> back into a CaseId.
+    Used wherever a whole subdirectory (one META-Farm batch case) needs to
+    be attributed back to its underlying (Ligand ID, Target ID) pairs —
+    e.g. reporting every pair in a permanently-failed or MSA-excluded
+    subdirectory in the final QA report."""
+    subdir_path = Path(yaml_root) / subdir
+    if not subdir_path.is_dir():
+        return
+    for yaml_file in subdir_path.glob("*.yaml"):
+        case_id = parse_case_stem(yaml_file.stem)
+        if case_id is not None:
+            yield case_id
+
+
+def pair_key(ligand_id: str, target_id: str) -> str:
+    """Stable string key for a (Ligand ID, Target ID) pair, used as the
+    row key in run_ledger.csv / uploaded_registry.csv."""
+    return f"{ligand_id}_{target_id}"

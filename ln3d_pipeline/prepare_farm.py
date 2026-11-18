@@ -25,7 +25,7 @@ import subprocess
 from pathlib import Path
 from typing import Dict, List, Optional
 
-from drugbank_pipeline.framework.meta_farm_integration import MetaFarmIntegration
+from ln3d_pipeline.framework.meta_farm_integration import MetaFarmIntegration
 
 from config.cluster_settings import (
     CPUS_PER_TASK,
@@ -180,11 +180,11 @@ def submit_farm(farm_dir: Path, n_cases: int) -> List[str]:
 
 
 def _read_subdirectory_key(run_dir: Path) -> Dict[str, str]:
-    """subdir_code -> uniprot_id, from BoltzYAMLGenerator's subdirectory_key.csv."""
+    """subdir_code -> target_id, from BoltzYAMLGenerator's subdirectory_key.csv."""
     mapping = {}
     with open(Path(run_dir) / "subdirectory_key.csv", newline="") as f:
         for row in csv.DictReader(f):
-            mapping[row["subdir_code"]] = row["uniprot_id"]
+            mapping[row["subdir_code"]] = row["target_id"]
     return mapping
 
 
@@ -202,13 +202,13 @@ def _read_msa_failure_uids(run_dir: Path) -> set:
 def gate_msa_failures(run_dir: Path) -> List[str]:
     """
     Return the subdirectory names to EXCLUDE from round 1 because their
-    protein's MSA failed to precompute (drugbank_pipeline.framework.precompute_msas
+    protein's MSA failed to precompute (ln3d_pipeline.framework.precompute_msas
     already retried each one with backoff before giving up). These cases
     would otherwise silently run with no MSA at all and no
     --use_msa_server fallback (this pipeline runs Mode 2 exclusively), so
     they're excluded up front rather than submitted to fail unpredictably.
 
-    Writes run_dir/msa_excluded_subdirs.csv (subdir_code, uniprot_id) so
+    Writes run_dir/msa_excluded_subdirs.csv (subdir_code, target_id) so
     Stage D can attribute these to a FAILED_MSA_PRECOMPUTE status per pair.
     """
     run_dir = Path(run_dir)
@@ -218,7 +218,7 @@ def gate_msa_failures(run_dir: Path) -> List[str]:
 
     with open(run_dir / "msa_excluded_subdirs.csv", "w", newline="") as f:
         writer = csv.writer(f)
-        writer.writerow(["subdir_code", "uniprot_id"])
+        writer.writerow(["subdir_code", "target_id"])
         for subdir in excluded:
             writer.writerow([subdir, subdir_to_uniprot[subdir]])
     return excluded
@@ -232,9 +232,9 @@ def main() -> None:
     against run_dir (both from the login node, since compute nodes have no
     internet):
 
-        python -m drugbank_pipeline.prepare_farm --run-dir <RUN_DIR> --max-rounds <N>
+        python -m ln3d_pipeline.prepare_farm --run-dir <RUN_DIR> --max-rounds <N>
     """
-    from drugbank_pipeline import orchestration_state as state_mod
+    from ln3d_pipeline import orchestration_state as state_mod
 
     parser = argparse.ArgumentParser(description=main.__doc__)
     parser.add_argument("--run-dir", required=True, type=Path)

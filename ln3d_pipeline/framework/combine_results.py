@@ -21,8 +21,8 @@ that gets resolved, by preferring a row with a non-blank affinity_pred_value
 over one without, for any case that appears more than once.
 
 Usage:
-    python -m drugbank_pipeline.framework.combine_results /path/to/farm_dir
-    python -m drugbank_pipeline.framework.combine_results /path/to/farm_dir --output all_results.csv
+    python -m ln3d_pipeline.framework.combine_results /path/to/farm_dir
+    python -m ln3d_pipeline.framework.combine_results /path/to/farm_dir --output all_results.csv
 """
 
 import argparse

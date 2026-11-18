@@ -3,8 +3,8 @@ Patch every YAML case in a run directory to reference its protein's
 precomputed MSA (see precompute_msas.py), so boltz predict no longer needs
 --use_msa_server (and can therefore run on compute nodes with no internet).
 
-For each subdir_code -> uniprot_id mapping in subdirectory_key.csv, inserts
-    msa: <msa_dir>/<uniprot_id>.csv
+For each subdir_code -> target_id mapping in subdirectory_key.csv, inserts
+    msa: <msa_dir>/<target_id>.csv
 right after the "sequence:" line of the protein block in every YAML file in
 that subdirectory.
 
@@ -16,7 +16,7 @@ Safety properties:
   field but no per-protein MSA.
 - Ambiguity-safe: a file with more than one protein entry (a multi-chain
   complex of different proteins) is skipped rather than guessed at, since
-  subdirectory_key.csv only records one uniprot_id per subdirectory.
+  subdirectory_key.csv only records one target_id per subdirectory.
 - Sequence-verified by default: before patching, the file's own protein
   sequence is compared against the representative sequence recorded for
   that subdirectory's protein (the same one precompute_msas.py used). A
@@ -29,8 +29,8 @@ Safety properties:
   to <run_dir>/msa_patch_failures.log, and counted, and the run continues.
 
 Usage:
-    python -m drugbank_pipeline.framework.patch_msa_references /path/to/run_dir
-    python -m drugbank_pipeline.framework.patch_msa_references /path/to/run_dir --dry-run
+    python -m ln3d_pipeline.framework.patch_msa_references /path/to/run_dir
+    python -m ln3d_pipeline.framework.patch_msa_references /path/to/run_dir --dry-run
 """
 
 import argparse
@@ -48,7 +48,7 @@ def load_subdir_to_protein(subdirectory_key_csv: Path) -> Dict[str, str]:
     mapping = {}
     with open(subdirectory_key_csv) as f:
         for row in csv.DictReader(f):
-            mapping[row["subdir_code"]] = row["uniprot_id"]
+            mapping[row["subdir_code"]] = row["target_id"]
     return mapping
 
 
@@ -127,7 +127,7 @@ def patch_yaml_file(yaml_path: Path, msa_path: Path, expected_sequence: Optional
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("run_dir", help="Run directory containing yamls/ and subdirectory_key.csv")
-    parser.add_argument("--msa-dir", default=None, help="Directory of <uniprot_id>.csv MSA files (default: <run_dir>/msa_cache)")
+    parser.add_argument("--msa-dir", default=None, help="Directory of <target_id>.csv MSA files (default: <run_dir>/msa_cache)")
     parser.add_argument("--dry-run", action="store_true", help="Report what would be patched without writing anything")
     parser.add_argument(
         "--skip-sequence-check",
@@ -147,12 +147,12 @@ def main() -> int:
     problem_files = []
 
     with open(fail_log, "a") as logf:
-        for subdir_code, uniprot_id in subdir_to_protein.items():
+        for subdir_code, target_id in subdir_to_protein.items():
             subdir = yaml_dir / subdir_code
             if not subdir.is_dir():
                 continue
 
-            msa_path = msa_dir / f"{uniprot_id}.csv"
+            msa_path = msa_dir / f"{target_id}.csv"
             if not msa_path.exists():
                 n = len(_yaml_files(subdir))
                 counts["missing_msa"] = counts.get("missing_msa", 0) + n

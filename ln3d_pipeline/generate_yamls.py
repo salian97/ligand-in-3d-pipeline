@@ -2,10 +2,10 @@
 Stage A driver: filter the input CSV and generate Boltz-2 YAML inputs.
 
 Invoked by slurm/stage_a_generate_yamls.sh as:
-    python -m drugbank_pipeline.generate_yamls --run-dir <RUN_DIR> --input-csv <csv>
+    python -m ln3d_pipeline.generate_yamls --run-dir <RUN_DIR> --input-csv <csv>
 
 Runs as a CPU-only compute job (no GPU, no MSA computation — MSAs are
-patched in afterward by drugbank_pipeline.framework.precompute_msas /
+patched in afterward by ln3d_pipeline.framework.precompute_msas /
 patch_msa_references, run separately from the login node since compute
 nodes have no internet). On success, writes <RUN_DIR>/stage_a.SUCCESS so
 bin/submit_pipeline.sh (which submits this stage with `sbatch --wait`) knows
@@ -14,21 +14,23 @@ it's safe to proceed to MSA precompute.
 
 import argparse
 import json
-import shutil
 import sys
 from pathlib import Path
 
-from drugbank_pipeline.framework.config import BoltzConfig
-from drugbank_pipeline.framework.yaml_generator import BoltzYAMLGenerator
+import pandas as pd
+
+from ln3d_pipeline.framework.config import BoltzConfig
+from ln3d_pipeline.framework.yaml_generator import BoltzYAMLGenerator
 
 from config.cluster_settings import MAX_PROTEIN_LENGTH, RUN_LEDGER_PATH
-from drugbank_pipeline.filtering import apply_filters, write_filtered_out_report
-from drugbank_pipeline.run_ledger import RunLedger
-from drugbank_pipeline.schema import (
-    DRUG_SMILES_COLUMN,
-    DRUGBANK_ID_COLUMN,
-    PROTEIN_SEQUENCE_COLUMN,
-    UNIPROT_ID_COLUMN,
+from ln3d_pipeline.filtering import apply_filters, write_filtered_out_report
+from ln3d_pipeline.run_ledger import RunLedger
+from ln3d_pipeline.schema import (
+    LIGAND_SMILES_COLUMN,
+    LIGAND_ID_COLUMN,
+    TARGET_SEQUENCE_COLUMN,
+    TARGET_ID_COLUMN,
+    canonicalize_headings,
 )
 
 
@@ -36,18 +38,26 @@ def run(run_dir: Path, input_csv: Path) -> dict:
     run_dir = Path(run_dir)
     run_dir.mkdir(parents=True, exist_ok=True)
 
+    # Normalise the headings once, here, so everything downstream -- filtering,
+    # YAML generation, the final results join -- reads one canonical spelling.
+    # A file written for the earlier DrugBank-specific pipeline, or with
+    # underscores instead of spaces, is accepted and rewritten; headings we do
+    # not recognise are carried through untouched as source metadata.
+    # (Phase 4 replaces this read with a format-dispatching loader; the rest of
+    # the pipeline will not need to change when it does.)
+    frame = pd.read_csv(input_csv)
+    frame = frame.rename(columns=canonicalize_headings(frame.columns))
     local_csv = run_dir / "input.csv"
-    if Path(input_csv).resolve() != local_csv.resolve():
-        shutil.copyfile(input_csv, local_csv)
+    frame.to_csv(local_csv, index=False)
 
     config = BoltzConfig(
         input_csv=str(local_csv),
         output_dir=str(run_dir),
         yaml_output_dir="yamls",
-        protein_id_column=UNIPROT_ID_COLUMN,
-        protein_seq_column=PROTEIN_SEQUENCE_COLUMN,
-        ligand_id_column=DRUGBANK_ID_COLUMN,
-        ligand_smiles_column=DRUG_SMILES_COLUMN,
+        protein_id_column=TARGET_ID_COLUMN,
+        protein_seq_column=TARGET_SEQUENCE_COLUMN,
+        ligand_id_column=LIGAND_ID_COLUMN,
+        ligand_smiles_column=LIGAND_SMILES_COLUMN,
         enable_msa=False,  # MSAs are patched in later by patch_msa_references.py
         verbose=True,
     )
