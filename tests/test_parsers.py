@@ -1,0 +1,310 @@
+"""
+Tests for ln3d_pipeline.parsers: that every supported input format lands on
+one canonical frame, and that a malformed database fails with an error that
+says what is wrong.
+
+Run from the repository root, inside this project's venv:
+
+    python -m unittest tests.test_parsers -v
+"""
+
+import json
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from xml.etree import ElementTree as ET
+
+import pandas as pd
+
+from ln3d_pipeline.parsers import InputFormatError, load_table
+
+# One small database, written below into every supported format. Record 2 is
+# deliberately ragged -- it is a protein ligand, so it has a sequence and no
+# SMILES -- because JSON and XML order their columns by first appearance and
+# that is exactly what the canonical ordering has to iron out.
+RECORDS = [
+    {
+        "Ligand ID": "LIG001",
+        "Ligand Name": "acetylsalicylic acid",
+        "Ligand SMILES": "CC(=O)Oc1ccccc1C(=O)O",
+        "Target ID": "P23219",
+        "Target Sequence": "MLARALLLCAVLALSHTANPCCSHPCQNRGVCMSVGFDQYKCDCTRTGFYGENCSTPEFLT",
+        "Source Database": "PubChem",
+    },
+    {
+        "Ligand ID": "LIG002",
+        "Ligand Name": "insulin A chain",
+        "Ligand Type": "protein",
+        "Ligand Sequence": "GIVEQCCTSICSLYQLENYCN",
+        "Target ID": "P06213",
+        "Target Sequence": "HLYPGEVCPGMDIRNNLTRLHELENCSVIEGHLQILLMFKTRPEDFRDLSFPKLIMITDYL",
+        "Source Database": "UniProt",
+    },
+    {
+        "Ligand ID": "LIG003",
+        "Ligand Name": "heme",
+        "Ligand CCD": "HEM",
+        "Target ID": "P69905",
+        "Target Sequence": "MVLSPADKTNVKAAWGKVGAHAGEYGAEALERMFLSFPTTKTYFPHFDLSHGSAQVKGHGKKV",
+        "Source Database": "PDB",
+    },
+]
+
+#: XML tags cannot contain spaces, so this is how the same data is spelled there.
+XML_HEADING = {key: key.replace(" ", "_") for record in RECORDS for key in record}
+
+
+def write_all_formats(directory: Path) -> dict:
+    """Write RECORDS into every supported format; return {suffix: path}."""
+    frame = pd.DataFrame(RECORDS)
+    paths = {}
+
+    paths[".csv"] = directory / "db.csv"
+    frame.to_csv(paths[".csv"], index=False)
+
+    paths[".tsv"] = directory / "db.tsv"
+    frame.to_csv(paths[".tsv"], sep="\t", index=False)
+
+    paths[".xlsx"] = directory / "db.xlsx"
+    frame.to_excel(paths[".xlsx"], index=False)
+
+    paths[".json"] = directory / "db.json"
+    paths[".json"].write_text(json.dumps({"records": RECORDS}, indent=2))
+
+    root = ET.Element("database")
+    for record in RECORDS:
+        element = ET.SubElement(root, "record")
+        for key, value in record.items():
+            ET.SubElement(element, XML_HEADING[key]).text = value
+    paths[".xml"] = directory / "db.xml"
+    ET.ElementTree(root).write(paths[".xml"], encoding="utf-8", xml_declaration=True)
+
+    return paths
+
+
+class ParserEquivalenceTest(unittest.TestCase):
+    def setUp(self):
+        self._tmp = TemporaryDirectory()
+        self.work = Path(self._tmp.name)
+        self.paths = write_all_formats(self.work)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_every_format_produces_the_identical_canonical_frame(self):
+        """The headline guarantee: the source format must not change the data."""
+        frames = {suffix: load_table(path) for suffix, path in self.paths.items()}
+        reference = frames[".csv"]
+
+        self.assertEqual(len(reference), 3)
+        for suffix, frame in frames.items():
+            with self.subTest(format=suffix):
+                pd.testing.assert_frame_equal(frame, reference)
+
+    def test_columns_are_in_canonical_order_whatever_the_source_order(self):
+        # Ligand Type and Ligand Sequence first appear in record 2, and
+        # Ligand CCD only in record 3, so JSON and XML would otherwise order
+        # them quite differently from the CSV.
+        columns = list(load_table(self.paths[".xml"]).columns)
+        self.assertEqual(
+            columns[:4], ["Ligand ID", "Ligand Name", "Ligand Type", "Ligand SMILES"]
+        )
+        # Headings the schema does not know are kept, after the canonical ones.
+        self.assertEqual(columns[-1], "Source Database")
+
+    def test_a_ragged_record_leaves_empty_strings_not_nan(self):
+        frame = load_table(self.paths[".json"])
+        self.assertEqual(frame.loc[0, "Ligand Sequence"], "")
+        self.assertEqual(frame.loc[1, "Ligand SMILES"], "")
+        self.assertFalse(frame.isna().to_numpy().any())
+
+
+class HeadingFoldingTest(unittest.TestCase):
+    def setUp(self):
+        self._tmp = TemporaryDirectory()
+        self.work = Path(self._tmp.name)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_legacy_and_separator_variant_headings_all_fold(self):
+        path = self.work / "db.csv"
+        path.write_text(
+            "DrugBank ID,drug_smiles,UNIPROT-ID,Protein Sequence\n"
+            "DB00001,CC(=O)O,P23219,MLARALLL\n"
+        )
+        frame = load_table(path)
+        self.assertEqual(
+            list(frame.columns),
+            ["Ligand ID", "Ligand SMILES", "Target ID", "Target Sequence"],
+        )
+        self.assertEqual(frame.loc[0, "Ligand ID"], "DB00001")
+
+    def test_nested_json_objects_flatten_onto_canonical_columns(self):
+        path = self.work / "db.json"
+        path.write_text(json.dumps([
+            {
+                "ligand": {"id": "LIG001", "smiles": "CC(=O)O"},
+                "target": {"id": "P23219", "sequence": "MLARALLL"},
+            }
+        ]))
+        # json_normalize produces "ligand.id", which folds to "Ligand ID"
+        # because the schema ignores separators.
+        frame = load_table(path)
+        self.assertEqual(frame.loc[0, "Ligand ID"], "LIG001")
+        self.assertEqual(frame.loc[0, "Target Sequence"], "MLARALLL")
+
+    def test_identifiers_that_look_like_missing_values_are_kept(self):
+        """`NA` is a real identifier and `01234` is not the number 1234."""
+        path = self.work / "db.csv"
+        path.write_text(
+            "Ligand ID,Ligand SMILES,Target ID,Target Sequence\n"
+            "01234,CC(=O)O,NA,MLARALLL\n"
+        )
+        frame = load_table(path)
+        self.assertEqual(frame.loc[0, "Ligand ID"], "01234")
+        self.assertEqual(frame.loc[0, "Target ID"], "NA")
+
+    def test_surrounding_whitespace_is_stripped_but_case_is_not(self):
+        path = self.work / "db.csv"
+        path.write_text(
+            "Ligand ID,Ligand SMILES,Target ID,Target Sequence\n"
+            "  LIG001  ,  CC(=O)O ,P23219,  MLARallL \n"
+        )
+        frame = load_table(path)
+        self.assertEqual(frame.loc[0, "Ligand ID"], "LIG001")
+        self.assertEqual(frame.loc[0, "Ligand SMILES"], "CC(=O)O")
+        self.assertEqual(frame.loc[0, "Target Sequence"], "MLARallL")
+
+
+class ExtraHeadingTest(unittest.TestCase):
+    """Headings the schema does not recognise are metadata, not errors."""
+
+    def setUp(self):
+        self._tmp = TemporaryDirectory()
+        self.work = Path(self._tmp.name)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_underscores_in_extra_headings_read_as_spaces(self):
+        # XML tags cannot contain a space, so this is not a curator's choice.
+        path = self.work / "db.csv"
+        path.write_text(
+            "Ligand ID,Ligand SMILES,Target ID,Target Sequence,Assay_Type,IC50\n"
+            "LIG001,CC(=O)O,P23219,MLARALLL,binding,42\n"
+        )
+        frame = load_table(path)
+        self.assertIn("Assay Type", frame.columns)
+        # ...but case is left alone: an extra heading is presentation.
+        self.assertIn("IC50", frame.columns)
+        self.assertEqual(frame.loc[0, "Assay Type"], "binding")
+
+    def test_extra_headings_that_collide_once_normalised_are_rejected(self):
+        path = self.work / "db.csv"
+        path.write_text(
+            "Ligand ID,Ligand SMILES,Target ID,Target Sequence,Assay_Type,Assay Type\n"
+            "LIG001,CC(=O)O,P23219,MLARALLL,binding,functional\n"
+        )
+        with self.assertRaises(InputFormatError) as caught:
+            load_table(path)
+        self.assertIn("Assay Type", str(caught.exception))
+
+
+class MalformedInputTest(unittest.TestCase):
+    def setUp(self):
+        self._tmp = TemporaryDirectory()
+        self.work = Path(self._tmp.name)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_missing_required_columns_are_named_alongside_what_was_found(self):
+        path = self.work / "db.csv"
+        path.write_text("Ligand ID,Ligand SMILES\nLIG001,CC(=O)O\n")
+        with self.assertRaises(InputFormatError) as caught:
+            load_table(path)
+        message = str(caught.exception)
+        self.assertIn("Target ID", message)
+        self.assertIn("Target Sequence", message)
+        self.assertIn("Columns found", message)
+        self.assertIn("Ligand SMILES", message)
+
+    def test_declared_type_without_its_representation_column_is_rejected(self):
+        path = self.work / "db.csv"
+        path.write_text(
+            "Ligand ID,Ligand Type,Ligand SMILES,Target ID,Target Sequence\n"
+            "LIG001,protein,CC(=O)O,P23219,MLARALLL\n"
+        )
+        with self.assertRaises(InputFormatError) as caught:
+            load_table(path)
+        self.assertIn("Ligand Sequence", str(caught.exception))
+
+    def test_unknown_ligand_type_is_rejected_with_the_valid_ones(self):
+        path = self.work / "db.csv"
+        path.write_text(
+            "Ligand ID,Ligand Type,Ligand SMILES,Target ID,Target Sequence\n"
+            "LIG001,peptoid,CC(=O)O,P23219,MLARALLL\n"
+        )
+        with self.assertRaises(InputFormatError) as caught:
+            load_table(path)
+        message = str(caught.exception)
+        self.assertIn("peptoid", message)
+        self.assertIn("small_molecule", message)
+
+    def test_unsupported_suffix_lists_what_is_supported(self):
+        path = self.work / "db.parquet"
+        path.write_bytes(b"not really a parquet file")
+        with self.assertRaises(InputFormatError) as caught:
+            load_table(path)
+        message = str(caught.exception)
+        self.assertIn(".parquet", message)
+        self.assertIn(".xml", message)
+
+    def test_ambiguous_json_says_which_lists_it_found(self):
+        path = self.work / "db.json"
+        path.write_text(json.dumps({"records": [{"a": 1}], "notes": ["x"]}))
+        with self.assertRaises(InputFormatError) as caught:
+            load_table(path)
+        message = str(caught.exception)
+        self.assertIn("records", message)
+        self.assertIn("notes", message)
+
+    def test_a_missing_file_is_a_file_not_found_not_a_format_error(self):
+        with self.assertRaises(FileNotFoundError):
+            load_table(self.work / "nope.csv")
+
+
+class StageAIntegrationTest(unittest.TestCase):
+    """The parser is only useful if Stage A actually goes through it."""
+
+    def setUp(self):
+        self._tmp = TemporaryDirectory()
+        self.work = Path(self._tmp.name)
+        import config.cluster_settings as cs
+        self._cs = cs
+        self._orig = (cs.STATE_DIR, cs.RUN_LEDGER_PATH, cs.MAX_PROTEIN_LENGTH)
+        cs.STATE_DIR = self.work / "state"
+        cs.RUN_LEDGER_PATH = cs.STATE_DIR / "run_ledger.csv"
+        cs.MAX_PROTEIN_LENGTH = 500
+
+    def tearDown(self):
+        (self._cs.STATE_DIR, self._cs.RUN_LEDGER_PATH,
+         self._cs.MAX_PROTEIN_LENGTH) = self._orig
+        self._tmp.cleanup()
+
+    def test_stage_a_accepts_an_xml_database_and_writes_a_canonical_input_csv(self):
+        from ln3d_pipeline.generate_yamls import run as stage_a_run
+
+        paths = write_all_formats(self.work)
+        run_dir = self.work / "run-from-xml"
+        stage_a_run(run_dir, paths[".xml"])
+
+        written = pd.read_csv(run_dir / "input.csv", dtype=str, keep_default_na=False)
+        self.assertEqual(list(written.columns)[0], "Ligand ID")
+        self.assertIn("Source Database", written.columns)
+        self.assertEqual(sorted(written["Ligand ID"]), ["LIG001", "LIG002", "LIG003"])
+
+
+if __name__ == "__main__":
+    unittest.main()

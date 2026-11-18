@@ -2,8 +2,10 @@
 
 Automated Boltz-2 protein-ligand structure and binding-affinity prediction
 pipeline for DrugBank-vs-UniProt pairs, on Digital Research Alliance of
-Canada's Nibi cluster. Supply a raw CSV of `(UniProt ID, Protein Sequence,
-DrugBank ID, Drug SMILES)` rows; the pipeline filters it, generates Boltz-2
+Canada's Nibi cluster. Supply a ligand/target database as CSV, TSV, JSON,
+XML or Excel, with at least `Ligand ID`, `Target ID` and `Target Sequence`
+columns; the pipeline reads whichever format it is into one canonical
+table (`ln3d_pipeline/parsers.py`), filters it, generates Boltz-2
 YAML inputs, runs them through META-Farm, retries reason-code-classified
 failures automatically (bounded by a round cap), and produces a
 consolidated results CSV, an organized `.cif` directory, and a QA report --
@@ -35,8 +37,15 @@ read that doc before a real run).
 ## Running a pipeline
 
 ```sh
-bin/submit_pipeline.sh path/to/input.csv --label my-run [--max-rounds 4]
+bin/submit_pipeline.sh path/to/database.csv --label my-run [--max-rounds 4]
 ```
+
+The database may be `.csv`, `.tsv`, `.json`, `.xml`, `.xlsx` or `.xlsm`.
+Headings are matched ignoring case, spaces, underscores and hyphens, so
+`Ligand ID`, `ligand_id` and `LIGAND-ID` are the same column, and the
+DrugBank-era headings (`DrugBank ID`, `Drug SMILES`, `UniProt ID`,
+`Protein Sequence`) are still accepted. Columns the schema does not
+recognise are carried through to the results as source metadata.
 
 Prints `{"run_id", "run_dir", "round_1_job_ids", "state_file"}` and returns
 immediately (after a short, blocking filtering stage) -- everything else
@@ -66,8 +75,10 @@ to `<run_dir>/would_upload.csv` without contacting anything).
 
 ## How a run works
 
-1. **Stage A** (`ln3d_pipeline/generate_yamls.py`) -- filters the input
-   CSV (`ln3d_pipeline/filtering.py`: reject sequences containing `.`,
+1. **Stage A** (`ln3d_pipeline/generate_yamls.py`) -- reads the input
+   database into the canonical `<run_dir>/input.csv`
+   (`ln3d_pipeline/parsers.py`), filters it
+   (`ln3d_pipeline/filtering.py`: reject sequences containing `.`,
    over-length sequences, RDKit-unparseable SMILES, and pairs already
    settled in `run_ledger.csv`) and generates Boltz-2 YAMLs via
    `ln3d_pipeline.framework.yaml_generator`.

@@ -65,12 +65,12 @@ LIGAND_REPRESENTATION_COLUMNS: Dict[LigandType, tuple] = {
 }
 
 
-def _fold(name: str) -> str:
+def fold_heading(name: str) -> str:
     """Fold a heading to its comparison form: lowercase, alphanumeric only."""
     return re.sub(r"[^a-z0-9]", "", str(name).lower())
 
 
-_CANONICAL = [
+CANONICAL_COLUMNS = [
     LIGAND_ID_COLUMN, LIGAND_NAME_COLUMN, LIGAND_TYPE_COLUMN, LIGAND_SMILES_COLUMN,
     LIGAND_SEQUENCE_COLUMN, LIGAND_CCD_COLUMN, LIGAND_INCHI_COLUMN, LIGAND_INCHIKEY_COLUMN,
     LIGAND_MW_COLUMN, LIGAND_FORMULA_COLUMN, TARGET_ID_COLUMN, TARGET_SEQUENCE_COLUMN,
@@ -79,9 +79,9 @@ _CANONICAL = [
 #: Folded heading -> canonical heading. Includes each canonical name itself,
 #: the DrugBank-era names this pipeline used before it was generalised, and
 #: the obvious synonyms a curator might reach for.
-COLUMN_ALIASES: Dict[str, str] = {_fold(c): c for c in _CANONICAL}
+COLUMN_ALIASES: Dict[str, str] = {fold_heading(c): c for c in CANONICAL_COLUMNS}
 COLUMN_ALIASES.update({
-    _fold(alias): canonical
+    fold_heading(alias): canonical
     for alias, canonical in {
         # Legacy DrugBank-specific headings.
         "DrugBank ID": LIGAND_ID_COLUMN,
@@ -107,7 +107,7 @@ def canonical_heading(name: str) -> Optional[str]:
     Unrecognised headings are not an error: a source database carries its own
     extra metadata, which the pipeline passes through to the results untouched.
     """
-    return COLUMN_ALIASES.get(_fold(name))
+    return COLUMN_ALIASES.get(fold_heading(name))
 
 
 def canonicalize_headings(names: Iterable[str]) -> Dict[str, str]:
@@ -153,9 +153,9 @@ def infer_ligand_type(row: dict) -> LigandType:
     """
     declared = str(row.get(LIGAND_TYPE_COLUMN, "") or "").strip()
     if declared:
-        folded = _fold(declared)
+        folded = fold_heading(declared)
         for ligand_type in LigandType:
-            if _fold(ligand_type.value) == folded:
+            if fold_heading(ligand_type.value) == folded:
                 return ligand_type
         raise ValueError(
             f"Unknown {LIGAND_TYPE_COLUMN} {declared!r}. "

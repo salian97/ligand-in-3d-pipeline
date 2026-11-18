@@ -1,8 +1,12 @@
 """
-Stage A driver: filter the input CSV and generate Boltz-2 YAML inputs.
+Stage A driver: read the input database, filter it, and generate Boltz-2 YAML inputs.
 
 Invoked by slurm/stage_a_generate_yamls.sh as:
-    python -m ln3d_pipeline.generate_yamls --run-dir <RUN_DIR> --input-csv <csv>
+    python -m ln3d_pipeline.generate_yamls --run-dir <RUN_DIR> --input-db <file>
+
+The input database may be CSV, TSV, JSON, XML or Excel; ln3d_pipeline.parsers
+normalises whichever it is into the canonical <RUN_DIR>/input.csv that every
+later stage reads.
 
 Runs as a CPU-only compute job (no GPU, no MSA computation — MSAs are
 patched in afterward by ln3d_pipeline.framework.precompute_msas /
@@ -17,36 +21,31 @@ import json
 import sys
 from pathlib import Path
 
-import pandas as pd
-
 from ln3d_pipeline.framework.config import BoltzConfig
 from ln3d_pipeline.framework.yaml_generator import BoltzYAMLGenerator
 
-from config.cluster_settings import MAX_PROTEIN_LENGTH, RUN_LEDGER_PATH
+from config import cluster_settings
 from ln3d_pipeline.filtering import apply_filters, write_filtered_out_report
+from ln3d_pipeline.parsers import load_table
 from ln3d_pipeline.run_ledger import RunLedger
 from ln3d_pipeline.schema import (
-    LIGAND_SMILES_COLUMN,
     LIGAND_ID_COLUMN,
-    TARGET_SEQUENCE_COLUMN,
+    LIGAND_SMILES_COLUMN,
     TARGET_ID_COLUMN,
-    canonicalize_headings,
+    TARGET_SEQUENCE_COLUMN,
 )
 
 
-def run(run_dir: Path, input_csv: Path) -> dict:
+def run(run_dir: Path, input_db: Path) -> dict:
     run_dir = Path(run_dir)
     run_dir.mkdir(parents=True, exist_ok=True)
 
-    # Normalise the headings once, here, so everything downstream -- filtering,
-    # YAML generation, the final results join -- reads one canonical spelling.
-    # A file written for the earlier DrugBank-specific pipeline, or with
-    # underscores instead of spaces, is accepted and rewritten; headings we do
-    # not recognise are carried through untouched as source metadata.
-    # (Phase 4 replaces this read with a format-dispatching loader; the rest of
-    # the pipeline will not need to change when it does.)
-    frame = pd.read_csv(input_csv)
-    frame = frame.rename(columns=canonicalize_headings(frame.columns))
+    # The one place a source database is read. load_table picks a reader by
+    # suffix and folds the headings to the canonical schema, so everything
+    # downstream -- filtering, YAML generation, the final results join -- reads
+    # one spelling from one format, and none of it knows or cares that the
+    # input might have been XML.
+    frame = load_table(input_db)
     local_csv = run_dir / "input.csv"
     frame.to_csv(local_csv, index=False)
 
@@ -62,12 +61,12 @@ def run(run_dir: Path, input_csv: Path) -> dict:
         verbose=True,
     )
 
-    run_ledger = RunLedger(RUN_LEDGER_PATH)
+    run_ledger = RunLedger(cluster_settings.RUN_LEDGER_PATH)
 
     generator = BoltzYAMLGenerator(config).load_data().filter_data()
     apply_filters(
         generator.data_processor,
-        max_protein_length=MAX_PROTEIN_LENGTH,
+        max_protein_length=cluster_settings.MAX_PROTEIN_LENGTH,
         run_ledger=run_ledger,
     )
     write_filtered_out_report(generator.data_processor, run_dir / "filtered_out.csv")
@@ -83,10 +82,16 @@ def run(run_dir: Path, input_csv: Path) -> dict:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--run-dir", required=True, type=Path)
-    parser.add_argument("--input-csv", required=True, type=Path)
+    # --input-csv is the name this flag had while CSV was the only format it
+    # accepted; kept working so existing command lines and job scripts do not
+    # break, but --input-db is what it means.
+    parser.add_argument(
+        "--input-db", "--input-csv", required=True, type=Path, dest="input_db",
+        help="Ligand/target database: .csv, .tsv, .json, .xml or .xlsx",
+    )
     args = parser.parse_args()
 
-    stats = run(args.run_dir, args.input_csv)
+    stats = run(args.run_dir, args.input_db)
     print(json.dumps(stats, indent=2, default=str))
 
 
