@@ -22,7 +22,7 @@ from typing import Dict
 
 from ln3d_pipeline.framework.combine_results import combine_results
 
-from config.cluster_settings import RUN_LEDGER_PATH
+from config import cluster_settings
 from ln3d_pipeline import orchestration_state as state_mod
 from ln3d_pipeline.run_ledger import RunLedger
 from ln3d_pipeline.schema import (
@@ -285,7 +285,7 @@ def run(run_dir: Path) -> None:
     qa_report_path = consolidated_dir / "qa_report.csv"
     write_qa_report(run_dir, by_pair, cif_paths, state, qa_report_path)
 
-    ledger = RunLedger(RUN_LEDGER_PATH)
+    ledger = RunLedger(cluster_settings.RUN_LEDGER_PATH)
     update_run_ledger(run_dir, qa_report_path, ledger, cif_paths)
 
     print(f"Consolidated {len(cif_paths)} structures into {consolidated_dir}")
