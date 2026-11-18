@@ -20,6 +20,19 @@ deployment sets them:
 That keeps the checked-in defaults as honest placeholders for anyone
 cloning this repository, instead of carrying one site's account name around
 as a permanent local modification that shows up in every `git status`.
+
+Import this module, not the names inside it:
+
+    from config import cluster_settings
+    ledger = RunLedger(cluster_settings.RUN_LEDGER_PATH)   # read when used
+
+`from config.cluster_settings import RUN_LEDGER_PATH` copies the value into
+the importing module at import time, so anything that later overrides it --
+a test redirecting state to a temporary directory, or a future caller
+reconfiguring between runs -- is silently ignored by whichever module
+imported first. The sbatch-template settings in orchestrate.py and
+prepare_farm.py are the exception: they are deployment values read once to
+build a job script, and nothing overrides them in process.
 """
 
 import os
