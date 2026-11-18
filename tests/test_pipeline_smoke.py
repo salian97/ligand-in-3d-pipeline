@@ -65,6 +65,61 @@ class PipelineSmokeTest(unittest.TestCase):
         self.assertTrue(any("longer than" in r for r in reasons))
         self.assertTrue(any("RDKit" in r for r in reasons))
 
+    def test_legacy_drugbank_headings_are_accepted(self):
+        """The fixture CSV deliberately uses the old DrugBank-era headings, so
+        this asserts a file written for the previous pipeline still runs and
+        is rewritten under the canonical names."""
+        from ln3d_pipeline.generate_yamls import run as stage_a_run
+        from ln3d_pipeline.schema import canonical_heading
+
+        stage_a_run(self.run_dir, self.input_csv)
+
+        with open(self.run_dir / "input.csv") as f:
+            headings = next(csv.reader(f))
+        self.assertEqual(
+            headings, ["Target ID", "Target Sequence", "Ligand ID", "Ligand SMILES"]
+        )
+
+        # Spelling of a heading should not matter: case, spaces, underscores
+        # and hyphens all fold away, which is what lets JSON and XML inputs
+        # use keys that cannot contain spaces.
+        for spelling in ("Ligand ID", "ligand_id", "LIGAND-ID", "DrugBank ID"):
+            self.assertEqual(canonical_heading(spelling), "Ligand ID")
+        self.assertIsNone(canonical_heading("Some Source Specific Column"))
+
+    def test_ligand_type_is_inferred_but_can_be_overridden(self):
+        from ln3d_pipeline.schema import LigandType, infer_ligand_type
+
+        self.assertEqual(
+            infer_ligand_type({"Ligand SMILES": "CCO"}), LigandType.SMALL_MOLECULE
+        )
+        self.assertEqual(
+            infer_ligand_type({"Ligand Sequence": "MKVLWAALLVTFLAGCAKA"}), LigandType.PROTEIN
+        )
+        self.assertEqual(
+            infer_ligand_type({"Ligand Sequence": "ACGTACGTACGTACGT"}), LigandType.DNA
+        )
+        self.assertEqual(
+            infer_ligand_type({"Ligand Sequence": "ACGUACGUACGUACGU"}), LigandType.RNA
+        )
+        # An antibody is indistinguishable from a protein drug by inspection,
+        # and routes to a different tool, so it has to be declared.
+        self.assertEqual(
+            infer_ligand_type(
+                {"Ligand Type": "antibody", "Ligand Sequence": "MKVLWAALLVTFLAGCAKA"}
+            ),
+            LigandType.ANTIBODY,
+        )
+        # An explicit type wins over what inference would have guessed.
+        self.assertEqual(
+            infer_ligand_type({"Ligand Type": "protein", "Ligand SMILES": "CCO"}),
+            LigandType.PROTEIN,
+        )
+        with self.assertRaises(ValueError):
+            infer_ligand_type({"Ligand Type": "nonsense", "Ligand SMILES": "CCO"})
+        with self.assertRaises(ValueError):
+            infer_ligand_type({"Ligand ID": "DB00001"})
+
     def test_schema_round_trips_generated_filenames(self):
         from ln3d_pipeline.generate_yamls import run as stage_a_run
         from ln3d_pipeline.schema import parse_case_stem
@@ -110,7 +165,7 @@ class PipelineSmokeTest(unittest.TestCase):
         state = state_mod.init(self.run_dir, run_id="test-run", max_rounds=4)
         state_mod.append_round(self.run_dir, state, round_num=1, farm_dirs=[str(farm_dir)], job_ids=["1"], n_cases=2)
         state_mod.record_permanent_fails(self.run_dir, state, [{
-            "pair_key": "DB00005_P00005", "drugbank_id": "DB00005", "uniprot_id": "P00005",
+            "pair_key": "DB00005_P00005", "ligand_id": "DB00005", "target_id": "P00005",
             "status": "PERMANENT_FAIL_BAD_INPUT", "reason": "BAD_INPUT", "round": 1,
         }])
         state_mod.finalize(self.run_dir, state, final_status="DONE_WITH_FAILURES")
@@ -123,7 +178,7 @@ class PipelineSmokeTest(unittest.TestCase):
         write_qa_report(self.run_dir, by_pair, cif_paths, state, self.run_dir / "consolidated" / "qa_report.csv")
 
         with open(self.run_dir / "consolidated" / "qa_report.csv") as f:
-            statuses = {(r["DrugBank ID"], r["UniProt ID"]): r["status"] for r in csv.DictReader(f)}
+            statuses = {(r["Ligand ID"], r["Target ID"]): r["status"] for r in csv.DictReader(f)}
         self.assertEqual(statuses[("DB00001", "P00001")], "SUCCESS")
         self.assertEqual(statuses[("DB00002", "P00002")], "FILTERED_OUT")
         self.assertEqual(statuses[("DB00005", "P00005")], "PERMANENT_FAIL_BAD_INPUT")
@@ -198,10 +253,30 @@ class PipelineSmokeTest(unittest.TestCase):
         write_qa_report(self.run_dir, {}, {}, state, qa_path)
 
         with open(qa_path) as f:
-            rows = {(r["DrugBank ID"], r["UniProt ID"]): r for r in csv.DictReader(f)}
+            rows = {(r["Ligand ID"], r["Target ID"]): r for r in csv.DictReader(f)}
         row = rows[("DB00001", "P00001")]
         self.assertEqual(row["status"], "FAILED_PREDICTION")
         self.assertEqual(row["reason"], "no_output_or_parse_error")
+
+    def test_ledger_written_by_the_old_pipeline_is_migrated_not_blanked(self):
+        """save() writes only canonical headings, so a registry carrying the
+        DrugBank-era ones must be folded on load -- otherwise both id columns
+        come back empty the first time an older ledger is written out."""
+        from ln3d_pipeline.run_ledger import RunLedger
+
+        path = self.work / "legacy_ledger.csv"
+        path.write_text(
+            "pair_key,DrugBank ID,UniProt ID,status,reason,round,cif_path,run_id\n"
+            "DB1_P1,DB1,P1,SUCCESS,,,/tmp/x.cif,oldrun\n"
+        )
+
+        RunLedger(path).save()
+
+        with open(path) as f:
+            row = next(csv.DictReader(f))
+        self.assertEqual(row["Ligand ID"], "DB1")
+        self.assertEqual(row["Target ID"], "P1")
+        self.assertTrue(RunLedger(path).is_settled("DB1", "P1"))
 
     def test_dry_run_uploader_is_idempotent_via_registry(self):
         from ln3d_pipeline.run_ledger import UploadRegistry
@@ -209,7 +284,7 @@ class PipelineSmokeTest(unittest.TestCase):
 
         uploader = DryRunUploader(self.work / "would_upload.csv")
         self.assertTrue(uploader.healthcheck())
-        result = uploader.upload(self.work / "fake.cif", {"DrugBank ID": "DB1", "UniProt ID": "P1"})
+        result = uploader.upload(self.work / "fake.cif", {"Ligand ID": "DB1", "Target ID": "P1"})
         self.assertTrue(result.success)
 
         registry = UploadRegistry(self.work / "uploaded_registry.csv")

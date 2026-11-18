@@ -8,6 +8,7 @@ import json
 from datetime import datetime, timezone
 from pathlib import Path
 
+from ln3d_pipeline.schema import LIGAND_ID_COLUMN, TARGET_ID_COLUMN
 from ln3d_pipeline.uploader.base import UploadResult
 
 
@@ -33,6 +34,6 @@ class DryRunUploader:
                 self._wrote_header = True
             writer.writerow(row)
 
-        drugbank_id = metadata.get("DrugBank ID", "?")
-        uniprot_id = metadata.get("UniProt ID", "?")
-        return UploadResult(success=True, remote_id=f"DRYRUN-{drugbank_id}-{uniprot_id}")
+        ligand_id = metadata.get(LIGAND_ID_COLUMN, "?")
+        target_id = metadata.get(TARGET_ID_COLUMN, "?")
+        return UploadResult(success=True, remote_id=f"DRYRUN-{ligand_id}-{target_id}")

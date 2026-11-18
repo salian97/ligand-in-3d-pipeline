@@ -13,7 +13,7 @@ Schema:
   "terminal": bool,
   "final_status": str | null,   # "DONE" | "DONE_WITH_FAILURES" | "MAX_ROUNDS_REACHED"
   "permanent_fails": [          # accumulated across every round, never cleared
-    {"pair_key": str, "drugbank_id": str, "uniprot_id": str,
+    {"pair_key": str, "ligand_id": str, "target_id": str,
      "status": str, "reason": str, "round": int}
   ],
   "rounds": [
@@ -78,7 +78,7 @@ def append_round(
 
 
 def record_permanent_fails(run_dir: Path, state: dict, entries: list) -> dict:
-    """entries: list of dicts with pair_key, drugbank_id, uniprot_id, status, reason, round."""
+    """entries: list of dicts with pair_key, ligand_id, target_id, status, reason, round."""
     state["permanent_fails"].extend(entries)
     save(run_dir, state)
     return state

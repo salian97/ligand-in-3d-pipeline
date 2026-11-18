@@ -26,13 +26,13 @@ from config.cluster_settings import RUN_LEDGER_PATH
 from ln3d_pipeline import orchestration_state as state_mod
 from ln3d_pipeline.run_ledger import RunLedger
 from ln3d_pipeline.schema import (
-    DRUGBANK_ID_COLUMN,
-    UNIPROT_ID_COLUMN,
+    LIGAND_ID_COLUMN,
+    TARGET_ID_COLUMN,
     pairs_in_subdir,
     parse_case_stem,
 )
 
-QA_FIELDNAMES = [DRUGBANK_ID_COLUMN, UNIPROT_ID_COLUMN, "status", "reason", "round"]
+QA_FIELDNAMES = [LIGAND_ID_COLUMN, TARGET_ID_COLUMN, "status", "reason", "round"]
 
 
 def _is_better(candidate: dict, current: dict) -> bool:
@@ -100,8 +100,8 @@ def copy_cifs(by_pair: Dict[tuple, dict], consolidated_dir: Path) -> Dict[tuple,
         src = row.get("cif_path")
         if not src or not Path(src).is_file():
             continue
-        drugbank_id, uniprot_id = pair
-        dest = cif_dir / f"{drugbank_id}_{uniprot_id}.cif"
+        ligand_id, target_id = pair
+        dest = cif_dir / f"{ligand_id}_{target_id}.cif"
         shutil.copyfile(src, dest)
         copied[pair] = str(dest)
     return copied
@@ -134,7 +134,7 @@ def write_final_results(
         writer = csv.DictWriter(f, fieldnames=input_fieldnames + ["cif_path"] + result_fieldnames)
         writer.writeheader()
         for row in input_rows:
-            pair = (row[DRUGBANK_ID_COLUMN], row[UNIPROT_ID_COLUMN])
+            pair = (row[LIGAND_ID_COLUMN], row[TARGET_ID_COLUMN])
             result_row = by_pair.get(pair, {})
             out_row = dict(row)
             out_row["cif_path"] = cif_paths.get(pair, "")
@@ -150,7 +150,7 @@ def _read_filtered_out(run_dir: Path) -> Dict[tuple, dict]:
         return entries
     with open(path, newline="") as f:
         for row in csv.DictReader(f):
-            pair = (row[DRUGBANK_ID_COLUMN], row[UNIPROT_ID_COLUMN])
+            pair = (row[LIGAND_ID_COLUMN], row[TARGET_ID_COLUMN])
             entries[pair] = {"status": "FILTERED_OUT", "reason": row["reason"], "round": ""}
     return entries
 
@@ -224,7 +224,7 @@ def write_qa_report(
     msa_excluded = _read_msa_excluded(run_dir)
     skipped = _read_skipped_cases(run_dir)
     permanent_fails = {
-        (e["drugbank_id"], e["uniprot_id"]): e for e in state.get("permanent_fails", [])
+        (e["ligand_id"], e["target_id"]): e for e in state.get("permanent_fails", [])
     }
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -232,7 +232,7 @@ def write_qa_report(
         writer = csv.DictWriter(f, fieldnames=QA_FIELDNAMES)
         writer.writeheader()
         for row in input_rows:
-            pair = (row[DRUGBANK_ID_COLUMN], row[UNIPROT_ID_COLUMN])
+            pair = (row[LIGAND_ID_COLUMN], row[TARGET_ID_COLUMN])
             if pair in cif_paths and by_pair.get(pair, {}).get("affinity_pred_value"):
                 status, reason, round_ = "SUCCESS", "", ""
             elif pair in filtered:
@@ -247,8 +247,8 @@ def write_qa_report(
             else:
                 status, reason, round_ = "UNRESOLVED", "no terminal status recorded anywhere", ""
             writer.writerow({
-                DRUGBANK_ID_COLUMN: pair[0],
-                UNIPROT_ID_COLUMN: pair[1],
+                LIGAND_ID_COLUMN: pair[0],
+                TARGET_ID_COLUMN: pair[1],
                 "status": status,
                 "reason": reason,
                 "round": round_,
@@ -258,7 +258,7 @@ def write_qa_report(
 def update_run_ledger(run_dir: Path, qa_report_path: Path, ledger: RunLedger, cif_paths: Dict[tuple, str]) -> None:
     with open(qa_report_path, newline="") as f:
         for row in csv.DictReader(f):
-            pair = (row[DRUGBANK_ID_COLUMN], row[UNIPROT_ID_COLUMN])
+            pair = (row[LIGAND_ID_COLUMN], row[TARGET_ID_COLUMN])
             ledger.set(
                 *pair,
                 status=row["status"],

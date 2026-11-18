@@ -159,9 +159,9 @@ def _permanent_fail_entries(
             case_ids = pairs_in_subdir(yaml_root, case["subdir"])
         for case_id in case_ids:
             entries.append({
-                "pair_key": f"{case_id.drugbank_id}_{case_id.uniprot_id}",
-                "drugbank_id": case_id.drugbank_id,
-                "uniprot_id": case_id.uniprot_id,
+                "pair_key": f"{case_id.ligand_id}_{case_id.target_id}",
+                "ligand_id": case_id.ligand_id,
+                "target_id": case_id.target_id,
                 "status": status,
                 "reason": case["reason"],
                 "round": round_num,
