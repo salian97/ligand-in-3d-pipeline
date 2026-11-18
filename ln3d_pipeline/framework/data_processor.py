@@ -88,24 +88,36 @@ class DataProcessor:
     
     def remove_invalid_rows(self, columns: Optional[List[str]] = None) -> 'DataProcessor':
         """
-        Remove rows with NaN or empty strings in specified columns.
-        
+        Remove rows with NaN or empty strings in specified columns, recording
+        each one in dropped_log.
+
+        Dropping was previously silent, so a database whose rows carry a
+        ligand representation this build cannot use -- a CCD code or a
+        sequence rather than a SMILES -- lost those rows between the input
+        file and the YAMLs with nothing to say where they went. The rows are
+        still dropped; they are now accounted for, and reaching
+        filtered_out.csv is what makes "12 rows in, 4 YAMLs out" explicable.
+
         Args:
             columns: Columns to check (default: all required columns)
-            
+
         Returns:
             Self for method chaining
         """
         columns = columns or self.required_columns
-        
-        # Remove NaN values
-        self.df = self.df.dropna(subset=columns)
-        
-        # Remove empty strings
+
         for column in columns:
+            blank = self.df[column].isna()
             if self.df[column].dtype == 'object':
-                self.df = self.df[self.df[column].str.strip().astype(bool)]
-        
+                blank = blank | ~self.df[column].fillna('').astype(str).str.strip().astype(bool)
+            for _, row in self.df[blank].iterrows():
+                self.dropped_log.append({
+                    "row": row.to_dict(),
+                    "column": column,
+                    "reason": f"required column '{column}' is empty",
+                })
+            self.df = self.df[~blank]
+
         self.df = self.df.reset_index(drop=True)
         return self
 
