@@ -180,11 +180,11 @@ def submit_farm(farm_dir: Path, n_cases: int) -> List[str]:
 
 
 def _read_subdirectory_key(run_dir: Path) -> Dict[str, str]:
-    """subdir_code -> uniprot_id, from BoltzYAMLGenerator's subdirectory_key.csv."""
+    """subdir_code -> target_id, from BoltzYAMLGenerator's subdirectory_key.csv."""
     mapping = {}
     with open(Path(run_dir) / "subdirectory_key.csv", newline="") as f:
         for row in csv.DictReader(f):
-            mapping[row["subdir_code"]] = row["uniprot_id"]
+            mapping[row["subdir_code"]] = row["target_id"]
     return mapping
 
 
@@ -208,7 +208,7 @@ def gate_msa_failures(run_dir: Path) -> List[str]:
     --use_msa_server fallback (this pipeline runs Mode 2 exclusively), so
     they're excluded up front rather than submitted to fail unpredictably.
 
-    Writes run_dir/msa_excluded_subdirs.csv (subdir_code, uniprot_id) so
+    Writes run_dir/msa_excluded_subdirs.csv (subdir_code, target_id) so
     Stage D can attribute these to a FAILED_MSA_PRECOMPUTE status per pair.
     """
     run_dir = Path(run_dir)
@@ -218,7 +218,7 @@ def gate_msa_failures(run_dir: Path) -> List[str]:
 
     with open(run_dir / "msa_excluded_subdirs.csv", "w", newline="") as f:
         writer = csv.writer(f)
-        writer.writerow(["subdir_code", "uniprot_id"])
+        writer.writerow(["subdir_code", "target_id"])
         for subdir in excluded:
             writer.writerow([subdir, subdir_to_uniprot[subdir]])
     return excluded

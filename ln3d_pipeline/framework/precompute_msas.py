@@ -6,7 +6,7 @@ subdirectory_key.csv, written alongside the yamls/ directory), so the number
 of distinct proteins needing an MSA is far smaller than the number of YAML
 files (one MSA covers every ligand paired with that protein). This script
 computes each protein's MSA once via boltz's own MSA-server client and
-writes it to a shared cache directory as <uniprot_id>.csv, which downstream
+writes it to a shared cache directory as <target_id>.csv, which downstream
 YAML patching (see patch_msa_references) then points every matching case at.
 
 Must be run somewhere with internet access (a login node, not a compute
@@ -29,11 +29,11 @@ import yaml as pyyaml
 
 
 def load_unique_proteins(subdirectory_key_csv: Path) -> Dict[str, str]:
-    """Return {uniprot_id: one representative subdir_code} from subdirectory_key.csv."""
+    """Return {target_id: one representative subdir_code} from subdirectory_key.csv."""
     reps: Dict[str, str] = {}
     with open(subdirectory_key_csv) as f:
         for row in csv.DictReader(f):
-            uid = row["uniprot_id"]
+            uid = row["target_id"]
             if uid not in reps:
                 reps[uid] = row["subdir_code"]
     return reps
@@ -98,7 +98,7 @@ def process_one(
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("run_dir", help="Run directory containing yamls/ and subdirectory_key.csv")
-    parser.add_argument("--msa-dir", default=None, help="Where to write <uniprot_id>.csv MSA files (default: <run_dir>/msa_cache)")
+    parser.add_argument("--msa-dir", default=None, help="Where to write <target_id>.csv MSA files (default: <run_dir>/msa_cache)")
     parser.add_argument("--workers", type=int, default=8, help="Concurrent MSA-server requests (default: 8)")
     parser.add_argument("--retries", type=int, default=3, help="Retries per protein on failure (default: 3)")
     parser.add_argument("--msa-server-url", default="https://api.colabfold.com")

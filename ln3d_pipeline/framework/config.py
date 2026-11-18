@@ -27,10 +27,10 @@ class BoltzConfig:
         pilot_suffix: Suffix for pilot YAML files (first in each chunk)
         regular_suffix: Suffix for regular YAML files (not first in chunk)
         msa_template: Template path for MSA output on cluster (use {pilot_head} placeholder)
-        precomputed_msa_dir: Directory of <uniprot_id>.csv MSA files (see
+        precomputed_msa_dir: Directory of <target_id>.csv MSA files (see
             ln3d_pipeline.framework.precompute_msas). When set, every YAML for a
             protein whose MSA already exists there (pilot and regular files
-            alike) gets `msa: <precomputed_msa_dir>/<uniprot_id>.csv` written
+            alike) gets `msa: <precomputed_msa_dir>/<target_id>.csv` written
             in at generation time, and msa_template/pilot-MSA logic is
             skipped for that protein. Proteins with no precomputed MSA yet
             fall back to the existing msa_template behavior (or no msa: at
@@ -49,11 +49,13 @@ class BoltzConfig:
     chunk_size: int = 100
     cap: float = float('inf')
     
-    # CSV column names
-    protein_id_column: str = "UniProt ID"
-    protein_seq_column: str = "Protein Sequence"
-    ligand_id_column: str = "DrugBank ID"
-    ligand_smiles_column: str = "Drug SMILES"
+    # CSV column names (ln3d_pipeline.schema's canonical headings; the driver
+    # passes these explicitly, so these defaults only matter to direct users
+    # of the framework)
+    protein_id_column: str = "Target ID"
+    protein_seq_column: str = "Target Sequence"
+    ligand_id_column: str = "Ligand ID"
+    ligand_smiles_column: str = "Ligand SMILES"
     
     # File naming
     pilot_suffix: str = "_P.yaml"

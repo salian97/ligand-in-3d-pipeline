@@ -114,7 +114,7 @@ class BoltzYAMLGenerator:
             print(f"Generating Boltz YAML files...")
 
         # Group by protein ID
-        for uniprot_id, group in self.data_processor.get_grouped_data(
+        for target_id, group in self.data_processor.get_grouped_data(
             self.config.protein_id_column
         ):
             if global_file_count >= self.config.cap:
@@ -125,7 +125,7 @@ class BoltzYAMLGenerator:
             # scheme, since the MSA is already fully computed before generation.
             precomputed_msa_path = None
             if self.config.precomputed_msa_dir:
-                candidate = os.path.join(self.config.precomputed_msa_dir, f"{uniprot_id}.csv")
+                candidate = os.path.join(self.config.precomputed_msa_dir, f"{target_id}.csv")
                 if os.path.isfile(candidate):
                     precomputed_msa_path = candidate
                     proteins_with_precomputed_msa += 1
@@ -147,7 +147,7 @@ class BoltzYAMLGenerator:
                 # Record subdirectory mapping
                 self.subdirectory_key.append({
                     'subdir_code': folder_name,
-                    'uniprot_id': uniprot_id
+                    'target_id': target_id
                 })
                 
                 chunk_end = min(chunk_start + self.config.chunk_size, num_ligands)
@@ -169,7 +169,7 @@ class BoltzYAMLGenerator:
                     # Construct filename
                     file_id = str(global_file_count).zfill(padding_width)
                     suffix = self.config.pilot_suffix if is_first_in_chunk else self.config.regular_suffix
-                    filename = f"{file_id}_{ligand_id}_{uniprot_id}{suffix}"
+                    filename = f"{file_id}_{ligand_id}_{target_id}{suffix}"
                     
                     if is_first_in_chunk:
                         pilot_head = os.path.splitext(filename)[0]
