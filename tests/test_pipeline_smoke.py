@@ -69,6 +69,11 @@ class PipelineSmokeTest(unittest.TestCase):
         """The fixture CSV deliberately uses the old DrugBank-era headings, so
         this asserts a file written for the previous pipeline still runs and
         is rewritten under the canonical names."""
+        # Note the fixture's source order is UniProt ID, Protein Sequence,
+        # DrugBank ID, Drug SMILES -- target before ligand. input.csv comes
+        # back ligand-first, because the parser imposes the schema's order
+        # rather than the source's; that is what makes the same database
+        # produce the same input.csv whichever format it arrived in.
         from ln3d_pipeline.generate_yamls import run as stage_a_run
         from ln3d_pipeline.schema import canonical_heading
 
@@ -77,7 +82,7 @@ class PipelineSmokeTest(unittest.TestCase):
         with open(self.run_dir / "input.csv") as f:
             headings = next(csv.reader(f))
         self.assertEqual(
-            headings, ["Target ID", "Target Sequence", "Ligand ID", "Ligand SMILES"]
+            headings, ["Ligand ID", "Ligand SMILES", "Target ID", "Target Sequence"]
         )
 
         # Spelling of a heading should not matter: case, spaces, underscores
