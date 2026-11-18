@@ -38,9 +38,12 @@ import pandas as pd
 
 from ln3d_pipeline.schema import (
     CANONICAL_COLUMNS,
+    ID_FORBIDDEN_RE,
+    LIGAND_ID_COLUMN,
     LIGAND_REPRESENTATION_COLUMNS,
     LIGAND_TYPE_COLUMN,
     REQUIRED_COLUMNS,
+    TARGET_ID_COLUMN,
     LigandType,
     canonicalize_headings,
     fold_heading,
@@ -256,6 +259,24 @@ def _validate(frame: pd.DataFrame, path: Path) -> None:
                     f"{LIGAND_TYPE_COLUMN} {match.value!r} is used, but none of its "
                     f"representation columns are present: {', '.join(needed)}"
                 )
+
+    # Every case is written to disk as <n>_<ligand>_<target>[_P].yaml and read
+    # back by schema.parse_case_stem, so an identifier containing an
+    # underscore -- the separator -- or anything else outside [A-Za-z0-9.-]
+    # produces a filename that cannot be parsed back into its pair. Caught
+    # here, at the only door into the pipeline, rather than thousands of
+    # unattributable results later.
+    for column in (LIGAND_ID_COLUMN, TARGET_ID_COLUMN):
+        if column not in frame.columns:
+            continue
+        offenders = sorted({v for v in frame[column] if v and ID_FORBIDDEN_RE.search(v)})
+        if offenders:
+            shown = ", ".join(repr(v) for v in offenders[:5])
+            more = f" (and {len(offenders) - 5} more)" if len(offenders) > 5 else ""
+            problems.append(
+                f"{column} may only contain letters, digits, '.' and '-', because it "
+                f"becomes part of a case filename. Rejected: {shown}{more}"
+            )
 
     if problems:
         raise InputFormatError(

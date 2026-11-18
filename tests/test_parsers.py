@@ -252,6 +252,29 @@ class MalformedInputTest(unittest.TestCase):
         self.assertIn("peptoid", message)
         self.assertIn("small_molecule", message)
 
+    def test_identifiers_that_cannot_round_trip_a_filename_are_rejected(self):
+        """Case files are <n>_<ligand>_<target>.yaml, so an underscore in an
+        identifier makes the name unparseable and the result unattributable."""
+        path = self.work / "db.csv"
+        path.write_text(
+            "Ligand ID,Ligand SMILES,Target ID,Target Sequence\n"
+            "LIG_001,CC(=O)O,P23219,MLARALLL\n"
+            "LIG:002,CC(=O)O,P23219,MLARALLL\n"
+        )
+        with self.assertRaises(InputFormatError) as caught:
+            load_table(path)
+        message = str(caught.exception)
+        self.assertIn("LIG_001", message)
+        self.assertIn("LIG:002", message)
+
+    def test_dots_and_hyphens_in_identifiers_are_allowed(self):
+        path = self.work / "db.csv"
+        path.write_text(
+            "Ligand ID,Ligand SMILES,Target ID,Target Sequence\n"
+            "CCD-HEM,CC(=O)O,P23219.2,MLARALLL\n"
+        )
+        self.assertEqual(load_table(path).loc[0, "Ligand ID"], "CCD-HEM")
+
     def test_unsupported_suffix_lists_what_is_supported(self):
         path = self.work / "db.parquet"
         path.write_bytes(b"not really a parquet file")
@@ -273,6 +296,36 @@ class MalformedInputTest(unittest.TestCase):
     def test_a_missing_file_is_a_file_not_found_not_a_format_error(self):
         with self.assertRaises(FileNotFoundError):
             load_table(self.work / "nope.csv")
+
+
+class ShippedExamplesTest(unittest.TestCase):
+    """The four example files are one database written four ways. Editing one
+    and forgetting the others would make them quietly disagree, which is the
+    opposite of what they are published to demonstrate."""
+
+    EXAMPLES = Path(__file__).resolve().parent.parent / "examples" / "mini_databases"
+
+    def test_the_shipped_examples_are_all_the_same_database(self):
+        paths = sorted(self.EXAMPLES.glob("example_database.*"))
+        self.assertEqual(
+            [p.suffix for p in paths], [".csv", ".json", ".tsv", ".xml"],
+            "an example format is missing",
+        )
+        frames = {p.suffix: load_table(p) for p in paths}
+        reference = frames[".csv"]
+        self.assertEqual(len(reference), 12)
+        for suffix, frame in frames.items():
+            with self.subTest(format=suffix):
+                pd.testing.assert_frame_equal(frame, reference)
+
+    def test_the_examples_cover_every_ligand_type(self):
+        from ln3d_pipeline.schema import LigandType
+
+        frame = load_table(self.EXAMPLES / "example_database.csv")
+        self.assertEqual(
+            set(frame["Ligand Type"]), {t.value for t in LigandType},
+            "the examples should demonstrate every ligand type the schema supports",
+        )
 
 
 class StageAIntegrationTest(unittest.TestCase):
