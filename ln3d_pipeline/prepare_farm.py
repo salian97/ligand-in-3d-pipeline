@@ -25,7 +25,7 @@ import subprocess
 from pathlib import Path
 from typing import Dict, List, Optional
 
-from drugbank_pipeline.framework.meta_farm_integration import MetaFarmIntegration
+from ln3d_pipeline.framework.meta_farm_integration import MetaFarmIntegration
 
 from config.cluster_settings import (
     CPUS_PER_TASK,
@@ -202,7 +202,7 @@ def _read_msa_failure_uids(run_dir: Path) -> set:
 def gate_msa_failures(run_dir: Path) -> List[str]:
     """
     Return the subdirectory names to EXCLUDE from round 1 because their
-    protein's MSA failed to precompute (drugbank_pipeline.framework.precompute_msas
+    protein's MSA failed to precompute (ln3d_pipeline.framework.precompute_msas
     already retried each one with backoff before giving up). These cases
     would otherwise silently run with no MSA at all and no
     --use_msa_server fallback (this pipeline runs Mode 2 exclusively), so
@@ -232,9 +232,9 @@ def main() -> None:
     against run_dir (both from the login node, since compute nodes have no
     internet):
 
-        python -m drugbank_pipeline.prepare_farm --run-dir <RUN_DIR> --max-rounds <N>
+        python -m ln3d_pipeline.prepare_farm --run-dir <RUN_DIR> --max-rounds <N>
     """
-    from drugbank_pipeline import orchestration_state as state_mod
+    from ln3d_pipeline import orchestration_state as state_mod
 
     parser = argparse.ArgumentParser(description=main.__doc__)
     parser.add_argument("--run-dir", required=True, type=Path)

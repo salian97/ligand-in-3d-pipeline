@@ -51,7 +51,7 @@ class PipelineSmokeTest(unittest.TestCase):
         self._tmp.cleanup()
 
     def test_stage_a_filters_and_generates(self):
-        from drugbank_pipeline.generate_yamls import run as stage_a_run
+        from ln3d_pipeline.generate_yamls import run as stage_a_run
 
         stats = stage_a_run(self.run_dir, self.input_csv)
 
@@ -66,8 +66,8 @@ class PipelineSmokeTest(unittest.TestCase):
         self.assertTrue(any("RDKit" in r for r in reasons))
 
     def test_schema_round_trips_generated_filenames(self):
-        from drugbank_pipeline.generate_yamls import run as stage_a_run
-        from drugbank_pipeline.schema import parse_case_stem
+        from ln3d_pipeline.generate_yamls import run as stage_a_run
+        from ln3d_pipeline.schema import parse_case_stem
 
         stage_a_run(self.run_dir, self.input_csv)
         yaml_root = self.run_dir / "yamls"
@@ -90,11 +90,11 @@ class PipelineSmokeTest(unittest.TestCase):
             decide("NOT_A_REAL_REASON")
 
     def test_stage_d_consolidates_and_reports_qa(self):
-        from drugbank_pipeline import orchestration_state as state_mod
-        from drugbank_pipeline.consolidate_and_qa import (
+        from ln3d_pipeline import orchestration_state as state_mod
+        from ln3d_pipeline.consolidate_and_qa import (
             copy_cifs, merge_across_farms, results_by_pair, write_final_results, write_qa_report,
         )
-        from drugbank_pipeline.generate_yamls import run as stage_a_run
+        from ln3d_pipeline.generate_yamls import run as stage_a_run
 
         stage_a_run(self.run_dir, self.input_csv)
 
@@ -136,7 +136,7 @@ class PipelineSmokeTest(unittest.TestCase):
         pass against a pre_affinity npz that consolidation deleted -- which
         kills the whole batch, including the cases that genuinely needed it.
         """
-        from drugbank_pipeline.orchestrate import (
+        from ln3d_pipeline.orchestrate import (
             consolidated_stems, materialize_retry_subdir, outstanding_cases,
         )
 
@@ -178,9 +178,9 @@ class PipelineSmokeTest(unittest.TestCase):
         """boltz can skip one case and still exit 0 for the batch, so Stage C
         never sees a failure. Without reading the skip logs the pair would end
         up as UNRESOLVED with no explanation."""
-        from drugbank_pipeline import orchestration_state as state_mod
-        from drugbank_pipeline.consolidate_and_qa import write_qa_report
-        from drugbank_pipeline.generate_yamls import run as stage_a_run
+        from ln3d_pipeline import orchestration_state as state_mod
+        from ln3d_pipeline.consolidate_and_qa import write_qa_report
+        from ln3d_pipeline.generate_yamls import run as stage_a_run
 
         stage_a_run(self.run_dir, self.input_csv)
 
@@ -204,8 +204,8 @@ class PipelineSmokeTest(unittest.TestCase):
         self.assertEqual(row["reason"], "no_output_or_parse_error")
 
     def test_dry_run_uploader_is_idempotent_via_registry(self):
-        from drugbank_pipeline.run_ledger import UploadRegistry
-        from drugbank_pipeline.uploader.dry_run import DryRunUploader
+        from ln3d_pipeline.run_ledger import UploadRegistry
+        from ln3d_pipeline.uploader.dry_run import DryRunUploader
 
         uploader = DryRunUploader(self.work / "would_upload.csv")
         self.assertTrue(uploader.healthcheck())

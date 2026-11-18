@@ -8,7 +8,7 @@
 #
 # Stage D: merge every round's farm results into consolidated/final_results.csv,
 # consolidated/cif/, and consolidated/qa_report.csv, and update run_ledger.csv.
-# CPU-only, no GPU. Submitted by drugbank_pipeline.orchestrate once no cases
+# CPU-only, no GPU. Submitted by ln3d_pipeline.orchestrate once no cases
 # remain to retry (or max_rounds is reached); see stage_c_orchestrate.sh's
 # header for why the #SBATCH directives above are only fallback defaults.
 #
@@ -21,8 +21,8 @@ set -euo pipefail
 # bin/submit_pipeline.sh and slurm_utils.submit_sbatch both cd there first).
 cd "$SLURM_SUBMIT_DIR"
 
-eval "$(python3 -m drugbank_pipeline.print_settings)"
+eval "$(python3 -m ln3d_pipeline.print_settings)"
 module load $MODULES
 source "$VENV_PATH/bin/activate"
 
-python -m drugbank_pipeline.consolidate_and_qa "$@"
+python -m ln3d_pipeline.consolidate_and_qa "$@"

@@ -41,7 +41,7 @@ fi
 # python3 here deliberately, not the venv's python: nothing before the
 # module load below needs the framework or its dependencies, only the
 # stdlib, and the venv/modules aren't loaded yet at this point.
-eval "$(python3 -m drugbank_pipeline.print_settings)"
+eval "$(python3 -m ln3d_pipeline.print_settings)"
 MAX_ROUNDS="${MAX_ROUNDS:-$DEFAULT_MAX_ROUNDS}"
 
 RUN_ID="${LABEL}-$(date +%Y%m%d-%H%M%S)"
@@ -64,13 +64,13 @@ fi
 module load $MODULES
 source "$VENV_PATH/bin/activate"
 
-python -m drugbank_pipeline.framework.precompute_msas "$RUN_DIR" --workers "$MSA_PRECOMPUTE_WORKERS" --msa-server-url "$MSA_SERVER_URL" || \
+python -m ln3d_pipeline.framework.precompute_msas "$RUN_DIR" --workers "$MSA_PRECOMPUTE_WORKERS" --msa-server-url "$MSA_SERVER_URL" || \
   echo "[submit_pipeline] some proteins' MSA precompute failed -- affected cases will be excluded from round 1 (see $RUN_DIR/msa_excluded_subdirs.csv after Stage B)." >&2
 
-python -m drugbank_pipeline.framework.patch_msa_references "$RUN_DIR"
+python -m ln3d_pipeline.framework.patch_msa_references "$RUN_DIR"
 
 # --- Stage B: build + submit round 1's farm, initialize orchestration_state.json ---
-STAGE_B_OUTPUT="$(python -m drugbank_pipeline.prepare_farm --run-dir "$RUN_DIR" --max-rounds "$MAX_ROUNDS")"
+STAGE_B_OUTPUT="$(python -m ln3d_pipeline.prepare_farm --run-dir "$RUN_DIR" --max-rounds "$MAX_ROUNDS")"
 echo "[submit_pipeline] $STAGE_B_OUTPUT" >&2
 
 ROUND_1_JOB_IDS="$(python -c "import json,sys; print(' '.join(json.loads(sys.argv[1])['job_ids']))" "$STAGE_B_OUTPUT")"

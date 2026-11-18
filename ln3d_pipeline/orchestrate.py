@@ -1,11 +1,11 @@
 """
 Stage C driver: after a round's farm finishes, classify every case via
-drugbank_pipeline.framework.farm_status + config.retry_policy, and either submit
+ln3d_pipeline.framework.farm_status + config.retry_policy, and either submit
 Stage D (consolidation) or build and submit the next retry round --
 self-chaining another Stage C invocation as a SLURM dependency.
 
 Invoked by slurm/stage_c_orchestrate.sh as:
-    python -m drugbank_pipeline.orchestrate --run-dir <RUN_DIR> --round N --max-rounds M
+    python -m ln3d_pipeline.orchestrate --run-dir <RUN_DIR> --round N --max-rounds M
 
 This is the piece that replaces the old workflow's manual, notebook-driven
 resubmission loop (~6 hand-run rounds in 03-06-2026-boltz2-run) with an
@@ -21,8 +21,8 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Dict, List
 
-from drugbank_pipeline.framework import farm_status
-from drugbank_pipeline.framework.cleanup_batch_cache import already_consolidated_stems
+from ln3d_pipeline.framework import farm_status
+from ln3d_pipeline.framework.cleanup_batch_cache import already_consolidated_stems
 
 from config.cluster_settings import (
     MAIL_TYPE,
@@ -35,10 +35,10 @@ from config.cluster_settings import (
     SLURM_ACCOUNT,
 )
 from config.retry_policy import Decision, decide
-from drugbank_pipeline import orchestration_state as state_mod
-from drugbank_pipeline.prepare_farm import build_farm, submit_farm
-from drugbank_pipeline.schema import pairs_in_subdir, parse_case_stem
-from drugbank_pipeline.slurm_utils import submit_sbatch
+from ln3d_pipeline import orchestration_state as state_mod
+from ln3d_pipeline.prepare_farm import build_farm, submit_farm
+from ln3d_pipeline.schema import pairs_in_subdir, parse_case_stem
+from ln3d_pipeline.slurm_utils import submit_sbatch
 
 STAGE_D_SCRIPT = PROJECT_ROOT / "slurm" / "stage_d_consolidate.sh"
 STAGE_C_SCRIPT = PROJECT_ROOT / "slurm" / "stage_c_orchestrate.sh"

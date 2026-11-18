@@ -28,14 +28,14 @@ class BoltzConfig:
         regular_suffix: Suffix for regular YAML files (not first in chunk)
         msa_template: Template path for MSA output on cluster (use {pilot_head} placeholder)
         precomputed_msa_dir: Directory of <uniprot_id>.csv MSA files (see
-            drugbank_pipeline.framework.precompute_msas). When set, every YAML for a
+            ln3d_pipeline.framework.precompute_msas). When set, every YAML for a
             protein whose MSA already exists there (pilot and regular files
             alike) gets `msa: <precomputed_msa_dir>/<uniprot_id>.csv` written
             in at generation time, and msa_template/pilot-MSA logic is
             skipped for that protein. Proteins with no precomputed MSA yet
             fall back to the existing msa_template behavior (or no msa: at
             all) and can be caught up later with
-            drugbank_pipeline.framework.patch_msa_references. Takes precedence over
+            ln3d_pipeline.framework.patch_msa_references. Takes precedence over
             msa_template on a per-protein basis, not globally.
         protein_chain_id: Chain ID for protein in YAML (default: "A")
         ligand_chain_id: Chain ID for ligand in YAML (default: "B")

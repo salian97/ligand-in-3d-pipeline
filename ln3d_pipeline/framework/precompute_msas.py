@@ -13,7 +13,7 @@ Must be run somewhere with internet access (a login node, not a compute
 node), since it calls out to the MSA server directly.
 
 Usage:
-    python -m drugbank_pipeline.framework.precompute_msas /path/to/run_dir --workers 8
+    python -m ln3d_pipeline.framework.precompute_msas /path/to/run_dir --workers 8
 """
 
 import argparse

@@ -22,8 +22,8 @@ set -euo pipefail
 # bin/submit_pipeline.sh and slurm_utils.submit_sbatch both cd there first).
 cd "$SLURM_SUBMIT_DIR"
 
-eval "$(python3 -m drugbank_pipeline.print_settings)"
+eval "$(python3 -m ln3d_pipeline.print_settings)"
 module load $MODULES
 source "$VENV_PATH/bin/activate"
 
-python -m drugbank_pipeline.uploader.upload_stage "$@"
+python -m ln3d_pipeline.uploader.upload_stage "$@"

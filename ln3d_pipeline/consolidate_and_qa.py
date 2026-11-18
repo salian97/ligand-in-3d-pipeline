@@ -4,7 +4,7 @@ plus an organized .cif directory, cross-referenced against filtering,
 MSA-precompute, and retry-round outcomes into a single scriptable QA report.
 
 Invoked by slurm/stage_d_consolidate.sh as:
-    python -m drugbank_pipeline.consolidate_and_qa --run-dir <RUN_DIR>
+    python -m ln3d_pipeline.consolidate_and_qa --run-dir <RUN_DIR>
 
 Replaces consolidate_boltz_results.py / extract_predictions.py /
 unzipAndConsolidateResults.sh / generateRunLog.py from the old
@@ -20,12 +20,12 @@ import sys
 from pathlib import Path
 from typing import Dict
 
-from drugbank_pipeline.framework.combine_results import combine_results
+from ln3d_pipeline.framework.combine_results import combine_results
 
 from config.cluster_settings import RUN_LEDGER_PATH
-from drugbank_pipeline import orchestration_state as state_mod
-from drugbank_pipeline.run_ledger import RunLedger
-from drugbank_pipeline.schema import (
+from ln3d_pipeline import orchestration_state as state_mod
+from ln3d_pipeline.run_ledger import RunLedger
+from ln3d_pipeline.schema import (
     DRUGBANK_ID_COLUMN,
     UNIPROT_ID_COLUMN,
     pairs_in_subdir,
@@ -45,7 +45,7 @@ def _is_better(candidate: dict, current: dict) -> bool:
 
 def merge_across_farms(run_dir: Path) -> Dict[str, dict]:
     """Combine every round's farm(s) RESULTS into one {case: row} dict,
-    reusing drugbank_pipeline.framework.combine_results per farm, then applying the
+    reusing ln3d_pipeline.framework.combine_results per farm, then applying the
     same prefer-non-blank-affinity dedup rule across farms/rounds (a case
     can legitimately appear in more than one round if its first attempt
     only got as far as a stub/partial result before failing)."""

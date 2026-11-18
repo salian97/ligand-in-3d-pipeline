@@ -2,10 +2,10 @@
 Stage A driver: filter the input CSV and generate Boltz-2 YAML inputs.
 
 Invoked by slurm/stage_a_generate_yamls.sh as:
-    python -m drugbank_pipeline.generate_yamls --run-dir <RUN_DIR> --input-csv <csv>
+    python -m ln3d_pipeline.generate_yamls --run-dir <RUN_DIR> --input-csv <csv>
 
 Runs as a CPU-only compute job (no GPU, no MSA computation — MSAs are
-patched in afterward by drugbank_pipeline.framework.precompute_msas /
+patched in afterward by ln3d_pipeline.framework.precompute_msas /
 patch_msa_references, run separately from the login node since compute
 nodes have no internet). On success, writes <RUN_DIR>/stage_a.SUCCESS so
 bin/submit_pipeline.sh (which submits this stage with `sbatch --wait`) knows
@@ -18,13 +18,13 @@ import shutil
 import sys
 from pathlib import Path
 
-from drugbank_pipeline.framework.config import BoltzConfig
-from drugbank_pipeline.framework.yaml_generator import BoltzYAMLGenerator
+from ln3d_pipeline.framework.config import BoltzConfig
+from ln3d_pipeline.framework.yaml_generator import BoltzYAMLGenerator
 
 from config.cluster_settings import MAX_PROTEIN_LENGTH, RUN_LEDGER_PATH
-from drugbank_pipeline.filtering import apply_filters, write_filtered_out_report
-from drugbank_pipeline.run_ledger import RunLedger
-from drugbank_pipeline.schema import (
+from ln3d_pipeline.filtering import apply_filters, write_filtered_out_report
+from ln3d_pipeline.run_ledger import RunLedger
+from ln3d_pipeline.schema import (
     DRUG_SMILES_COLUMN,
     DRUGBANK_ID_COLUMN,
     PROTEIN_SEQUENCE_COLUMN,

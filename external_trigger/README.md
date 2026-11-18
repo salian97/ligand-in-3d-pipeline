@@ -32,7 +32,7 @@ bin/submit_pipeline.sh <path-to-delta-csv> --label <name> [--max-rounds N]
 
 `<path-to-delta-csv>` must already be on the cluster (pushed there first,
 e.g. via `scp`/`rsync`) and match the 4-column schema in
-`drugbank_pipeline/schema.py` (`UniProt ID`, `Protein Sequence`,
+`ln3d_pipeline/schema.py` (`UniProt ID`, `Protein Sequence`,
 `DrugBank ID`, `Drug SMILES`, plus any extra DrugBank metadata columns,
 which are carried through untouched into the final results).
 
@@ -77,7 +77,7 @@ whichever server ends up watching DrugBank:
   DrugBank release notification.
 - **Uploading newly-generated structures** to the public server using the
   private API key (`DrugBankUploadClient` in `remote_trigger_client.py`,
-  or `drugbank_pipeline.uploader.RestUploader` run from the cluster's login
+  or `ln3d_pipeline.uploader.RestUploader` run from the cluster's login
   node instead — see that module's docstring for the open question of
   which of these two ends up being the production path; both implement the
   same `Uploader` interface so the decision doesn't require rework either
@@ -86,7 +86,7 @@ whichever server ends up watching DrugBank:
   the same DrugBank entries repeatedly. The cluster side already guards
   against re-computing or re-submitting a pair that reached a terminal
   status in a previous run (`run_ledger.csv`, filtering rule 5 in
-  `drugbank_pipeline/filtering.py`), but a well-behaved external detector
+  `ln3d_pipeline/filtering.py`), but a well-behaved external detector
   shouldn't rely on that as its only line of defense.
 
 ## Status

@@ -68,17 +68,17 @@ STATE_DIR = PROJECT_ROOT / "state"
 RUN_LEDGER_PATH = STATE_DIR / "run_ledger.csv"
 UPLOAD_REGISTRY_PATH = STATE_DIR / "uploaded_registry.csv"
 
-# --- Filtering (drugbank_pipeline.filtering) ---
+# --- Filtering (ln3d_pipeline.filtering) ---
 # Conservative starting point pending real GPU-memory data from this
 # pipeline's own runs; tune per your GPU budget.
 MAX_PROTEIN_LENGTH = 1000
 
-# --- META-Farm / quota guard (drugbank_pipeline.framework.meta_farm_integration) ---
+# --- META-Farm / quota guard (ln3d_pipeline.framework.meta_farm_integration) ---
 QUOTA_GUARD_THRESHOLD_PCT = 97
 
-# --- Orchestration (drugbank_pipeline.orchestrate) ---
+# --- Orchestration (ln3d_pipeline.orchestrate) ---
 DEFAULT_MAX_ROUNDS = 4
 
-# --- MSA precompute (drugbank_pipeline.framework.precompute_msas) ---
+# --- MSA precompute (ln3d_pipeline.framework.precompute_msas) ---
 MSA_SERVER_URL = "https://api.colabfold.com"
 MSA_PRECOMPUTE_WORKERS = 8

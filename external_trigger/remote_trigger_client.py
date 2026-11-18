@@ -34,7 +34,7 @@ class ClusterConnection:
         """
         scp/rsync a locally-detected delta CSV (new/updated DrugBank
         entries, in this pipeline's 4-required-column schema — see
-        drugbank_pipeline.schema) to the cluster.
+        ln3d_pipeline.schema) to the cluster.
 
         Returns the remote path the CSV was written to, for use as
         submit_pipeline's <csv> argument.
@@ -78,7 +78,7 @@ class ClusterConnection:
 class DrugBankDeltaDetector:
     """
     Poll DrugBank for newly-deposited or updated structures and emit a delta
-    CSV matching drugbank_pipeline.schema.REQUIRED_COLUMNS.
+    CSV matching ln3d_pipeline.schema.REQUIRED_COLUMNS.
 
     TODO once DrugBank API access/docs exist: implement detect_new_entries.
     Likely needs to track a "last seen" release/version marker persisted
@@ -94,9 +94,9 @@ class DrugBankDeltaDetector:
 
 class DrugBankUploadClient:
     """
-    The real, off-cluster counterpart of drugbank_pipeline.uploader.RestUploader
+    The real, off-cluster counterpart of ln3d_pipeline.uploader.RestUploader
     -- implements the same Uploader protocol (see
-    drugbank_pipeline/uploader/base.py) so upload logic isn't duplicated
+    ln3d_pipeline/uploader/base.py) so upload logic isn't duplicated
     between "upload from the cluster's login node" and "upload from the
     external server after pulling results back". Which of those two ends up
     being the real production path is an open decision (see this project's

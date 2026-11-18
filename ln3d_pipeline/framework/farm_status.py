@@ -6,9 +6,9 @@ MetaFarmIntegration and populated by single_case.sh) and reports, per case,
 whether it succeeded, failed (and why), or never ran.
 
 Usage:
-    python -m drugbank_pipeline.framework.farm_status boltz2_farm/
-    python -m drugbank_pipeline.framework.farm_status boltz2_farm/ --list --failed-only
-    python -m drugbank_pipeline.framework.farm_status boltz2_farm/ --csv summary.csv
+    python -m ln3d_pipeline.framework.farm_status boltz2_farm/
+    python -m ln3d_pipeline.framework.farm_status boltz2_farm/ --list --failed-only
+    python -m ln3d_pipeline.framework.farm_status boltz2_farm/ --csv summary.csv
 """
 
 import argparse

@@ -1,11 +1,11 @@
 """
-Reason-code -> retry decision table for Stage C (drugbank_pipeline.orchestrate).
+Reason-code -> retry decision table for Stage C (ln3d_pipeline.orchestrate).
 
 Replaces the old workflow's manual notebook-based failure triage
 (notebooks/2026-06-17-findFailedRuns.ipynb in 03-06-2026-boltz2-run, where a
 human read realtime_boltz_log.csv and typed a free-text Diagnosis for each
 failure) with a fixed, auditable table keyed on the same reason codes
-drugbank_pipeline.framework.farm_status already produces.
+ln3d_pipeline.framework.farm_status already produces.
 """
 
 from enum import Enum
@@ -45,10 +45,10 @@ def decide(reason: str, *, already_retried_with_bumped_memory: bool = False) -> 
     Look up the retry decision for one case's farm_status reason code.
 
     Args:
-        reason: One of drugbank_pipeline.framework.farm_status's reason codes.
+        reason: One of ln3d_pipeline.framework.farm_status's reason codes.
         already_retried_with_bumped_memory: True if this case already ran
             once under the OOM bumped-memory profile (see
-            drugbank_pipeline.orchestrate's per-round case tracking).
+            ln3d_pipeline.orchestrate's per-round case tracking).
 
     Returns:
         The Decision to apply this round.
