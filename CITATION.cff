@@ -1,0 +1,40 @@
+# Citation metadata, read by GitHub to render a "Cite this repository" box
+# and by Zenodo to pre-fill a deposition's authors and title.
+#
+# Three fields need revisiting before the public release (Phase 8):
+#   * authors      -- co-authors beyond the two below have not been settled;
+#                     add them, with ORCIDs, once the manuscript's author
+#                     list is final.
+#   * version /    -- bump to whatever is tagged, and set the date to the
+#     date-released   day that tag is pushed.
+#   * doi          -- add the Zenodo concept DOI once minted. It is the DOI
+#                     that always resolves to the newest version.
+cff-version: 1.2.0
+message: "If you use this software, please cite it as below."
+title: "Ligand-in-3D Pipeline (Ln3DP)"
+abstract: >-
+  An automated pipeline for predicting three-dimensional ligand-target
+  complex structures and binding affinities at database scale. It reads a
+  ligand-target database in CSV, TSV, JSON, XML or Excel, normalises it to a
+  single canonical schema, generates Boltz-2 inputs for small-molecule,
+  protein-protein, antibody, protein-DNA and protein-RNA complexes, and runs
+  them unattended on an HPC cluster through META-Farm, with automatic
+  reason-coded retries and a consolidated results and QA report.
+type: software
+authors:
+  - family-names: Elgamal
+    given-names: Serag
+    affiliation: University of Alberta
+  - family-names: Wishart
+    given-names: David S.
+    affiliation: University of Alberta
+repository-code: "https://github.com/salian97/ligand-in-3d-pipeline"
+license: MIT
+version: 2.0.0
+date-released: 2026-11-30
+keywords:
+  - structural bioinformatics
+  - protein-ligand complexes
+  - binding affinity prediction
+  - Boltz-2
+  - high-performance computing
