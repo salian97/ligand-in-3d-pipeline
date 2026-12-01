@@ -15,7 +15,13 @@ RESULTS/results.*.csv row:
     check that this is a genuine structure file, not an empty or truncated one
   - affinity_pred_value AND affinity_probability_binary must both be present
     and non-blank in the row (affinity is a second, separate boltz pass -
-    see consolidate_case_result.py - so this confirms it actually ran)
+    see consolidate_case_result.py - so this confirms it actually ran), but
+    ONLY for a case that asked for affinity in the first place. The source
+    YAML is the authority on that: yaml_builder writes a `properties:` block
+    only where Boltz accepts an affinity binder, which is a single
+    small-molecule ligand chain. A protein, antibody, DNA or RNA ligand
+    completes with no affinity at all, and demanding one used to mean their
+    source YAMLs were never cleaned up.
 Only if every check passes is <yaml_root>/<subdir>/<case>.yaml removed, where
 <subdir> is parsed from the row's own cif_path
 (.../boltz_results_<subdir>/predictions/<case>/...), not guessed.
@@ -36,6 +42,9 @@ import csv
 import re
 import sys
 from pathlib import Path
+from typing import Optional
+
+import yaml
 
 _BATCH_SUBDIR_RE = re.compile(r"boltz_results_([^/]+)/predictions/")
 
@@ -64,7 +73,25 @@ def _best_row_per_case(results_dir: Path) -> dict:
     return best
 
 
-def verify_case_complete_for_deletion(cif_path: Path, row: dict) -> tuple:
+def _yaml_requests_affinity(yaml_path: Path) -> Optional[bool]:
+    """Whether this case ever asked for an affinity prediction.
+
+    None means the YAML could not be read, which callers must treat as "do
+    not delete" rather than as "no affinity expected" -- this module's whole
+    posture is that an unanswerable question is a refusal.
+    """
+    try:
+        data = yaml.safe_load(yaml_path.read_text())
+    except (OSError, yaml.YAMLError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    return bool(data.get("properties"))
+
+
+def verify_case_complete_for_deletion(
+    cif_path: Path, row: dict, yaml_path: Optional[Path] = None
+) -> tuple:
     """Independently re-confirms a case is genuinely done. Returns (ok, reason).
 
     Deliberately re-checks the filesystem rather than trusting the CSV alone:
@@ -87,10 +114,21 @@ def verify_case_complete_for_deletion(cif_path: Path, row: dict) -> tuple:
         return False, f"cannot read cif: {e}"
     if not head.lstrip().startswith(b"data_"):
         return False, "cif does not start with 'data_' - does not look like a real mmCIF file"
-    if row.get("affinity_pred_value", "") in ("", None):
-        return False, "affinity_pred_value missing/blank"
-    if row.get("affinity_probability_binary", "") in ("", None):
-        return False, "affinity_probability_binary missing/blank"
+    # Affinity is required only of a case that requested it. Without the
+    # source YAML we cannot tell, so we keep the old, stricter rule: refusing
+    # to delete is always the safe error here.
+    wants_affinity = True
+    if yaml_path is not None:
+        requested = _yaml_requests_affinity(Path(yaml_path))
+        if requested is None:
+            return False, "cannot read source yaml to tell whether affinity was requested"
+        wants_affinity = requested
+
+    if wants_affinity:
+        if row.get("affinity_pred_value", "") in ("", None):
+            return False, "affinity_pred_value missing/blank"
+        if row.get("affinity_probability_binary", "") in ("", None):
+            return False, "affinity_probability_binary missing/blank"
     return True, "ok"
 
 
@@ -103,12 +141,10 @@ def sweep_source_yamls(results_dir, yaml_root, dry_run: bool = True) -> dict:
 
     for case, row in best.items():
         cif_path = Path(row.get("cif_path", ""))
-        ok, reason = verify_case_complete_for_deletion(cif_path, row)
-        if not ok:
-            stats["failed_verification"] += 1
-            sys.stderr.write(f"cleanup_source_yamls: skipping {case}: {reason}\n")
-            continue
 
+        # The YAML is resolved before verification, not after, because
+        # verification now consults it to decide whether affinity was ever
+        # expected for this case.
         m = _BATCH_SUBDIR_RE.search(str(cif_path))
         if not m:
             stats["unparseable_path"] += 1
@@ -119,6 +155,12 @@ def sweep_source_yamls(results_dir, yaml_root, dry_run: bool = True) -> dict:
         yaml_path = yaml_root / subdir / f"{case}.yaml"
         if not yaml_path.is_file():
             stats["already_gone"] += 1
+            continue
+
+        ok, reason = verify_case_complete_for_deletion(cif_path, row, yaml_path)
+        if not ok:
+            stats["failed_verification"] += 1
+            sys.stderr.write(f"cleanup_source_yamls: skipping {case}: {reason}\n")
             continue
 
         try:

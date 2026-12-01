@@ -365,6 +365,135 @@ class PipelineSmokeTest(unittest.TestCase):
         self.assertEqual(row["Target ID"], "P1")
         self.assertTrue(RunLedger(path).is_settled("DB1", "P1"))
 
+class LigandTypeStageDMatrixTest(unittest.TestCase):
+    """Every ligand type, carried all the way to qa_report.csv.
+
+    This class exists because of a specific escape. Phase 5 taught the
+    pipeline to model five ligand classes and fixed consolidate_one so a case
+    that never produces affinity still consolidates -- but Stage D kept a
+    second, independent affinity assumption, and every successful
+    protein/antibody/DNA/RNA case was reported as UNRESOLVED and never
+    uploaded.
+
+    It survived 76 tests because the suite had the same shape as the mistake:
+    the multi-entity tests all stop at Stage A, and every Stage D test used a
+    small-molecule fixture that *has* an affinity value, so the gate never
+    fired. Each half was covered; the crossing was not.
+
+    So the unit of testing here is deliberately the crossing itself -- ligand
+    type x pipeline stage -- and the empty cells are visible rather than
+    implicit.
+    """
+
+    LIGANDS = [
+        ("SM1", "small_molecule", "CC(=O)Oc1ccccc1C(=O)O", ""),
+        ("PROT1", "protein", "", "GIVEQCCTSICSLYQLENYCN"),
+        ("AB1", "antibody", "", "QVQLVESGGGLVQPGGSLRLSCAAS"),
+        ("DNA1", "dna", "", "ATGCATGCATGC"),
+        ("RNA1", "rna", "", "AUGCAUGCAUGC"),
+    ]
+    TARGET_SEQUENCE = "MKVLWAALLVTFLAGCAKAKAVLVPVLYLLVCAAGL"
+
+    def setUp(self):
+        self._tmp = TemporaryDirectory()
+        self.work = Path(self._tmp.name)
+        self._saved = (cs.STATE_DIR, cs.RUN_LEDGER_PATH, cs.MAX_PROTEIN_LENGTH,
+                       cs.GENERATE_CONFORMERS)
+        cs.STATE_DIR = self.work / "state"
+        cs.RUN_LEDGER_PATH = cs.STATE_DIR / "run_ledger.csv"
+        cs.MAX_PROTEIN_LENGTH = 500
+        cs.GENERATE_CONFORMERS = False  # irrelevant here, and slow
+
+        self.run_dir = self.work / "matrix-run"
+        self.input_csv = self.work / "matrix.csv"
+        with open(self.input_csv, "w", newline="") as f:
+            writer = csv.writer(f)
+            writer.writerow(["Ligand ID", "Ligand Type", "Ligand SMILES",
+                             "Ligand Sequence", "Target ID", "Target Sequence"])
+            for i, (lid, ltype, smiles, sequence) in enumerate(self.LIGANDS, start=1):
+                writer.writerow([lid, ltype, smiles, sequence,
+                                 f"P{i:05d}", self.TARGET_SEQUENCE])
+
+    def tearDown(self):
+        (cs.STATE_DIR, cs.RUN_LEDGER_PATH, cs.MAX_PROTEIN_LENGTH,
+         cs.GENERATE_CONFORMERS) = self._saved
+        self._tmp.cleanup()
+
+    def _run_stage_a_then_fake_the_farm(self):
+        """Stage A for real, then a farm whose results look exactly like a
+        successful run: a CIF for every case, and an affinity value only for
+        the small molecule, because that is the only one Boltz gives one."""
+        from ln3d_pipeline.generate_yamls import run as stage_a_run
+        from ln3d_pipeline.schema import parse_case_stem
+
+        stage_a_run(self.run_dir, self.input_csv, generate_conformers=False)
+
+        fake_cif = self.work / "fake.cif"
+        fake_cif.write_text("data_fake\n")
+
+        farm_dir = self.run_dir / "round_1" / "boltz2_farm"
+        (farm_dir / "RESULTS").mkdir(parents=True)
+
+        types = {lid: ltype for lid, ltype, _, _ in self.LIGANDS}
+        stems = sorted(p.stem for p in (self.run_dir / "yamls").rglob("*.yaml"))
+        self.assertEqual(len(stems), len(self.LIGANDS),
+                         "Stage A should generate one case per ligand type")
+
+        with open(farm_dir / "RESULTS" / "results.1_1.csv", "w", newline="") as f:
+            writer = csv.writer(f)
+            writer.writerow(["case", "cif_path", "affinity_pred_value"])
+            for stem in stems:
+                case_id = parse_case_stem(stem)
+                self.assertIsNotNone(case_id, f"unparseable stem {stem}")
+                ligand_id = case_id.pair[0]
+                affinity = "1.23" if types[ligand_id] == "small_molecule" else ""
+                writer.writerow([stem, str(fake_cif), affinity])
+        return farm_dir
+
+    def test_every_ligand_type_reaches_success_in_the_qa_report(self):
+        from ln3d_pipeline import orchestration_state as state_mod
+        from ln3d_pipeline.consolidate_and_qa import (
+            copy_cifs, merge_across_farms, results_by_pair, write_qa_report,
+        )
+
+        farm_dir = self._run_stage_a_then_fake_the_farm()
+        state = state_mod.init(self.run_dir, run_id="matrix-run", max_rounds=4)
+        state_mod.append_round(self.run_dir, state, round_num=1,
+                               farm_dirs=[str(farm_dir)], job_ids=["1"],
+                               n_cases=len(self.LIGANDS))
+        state_mod.finalize(self.run_dir, state, final_status="DONE")
+
+        by_pair = results_by_pair(merge_across_farms(self.run_dir))
+        cif_paths = copy_cifs(by_pair, self.run_dir / "consolidated")
+        qa_path = self.run_dir / "consolidated" / "qa_report.csv"
+        write_qa_report(self.run_dir, by_pair, cif_paths, state, qa_path)
+
+        with open(qa_path) as f:
+            statuses = {r["Ligand ID"]: r["status"] for r in csv.DictReader(f)}
+
+        for ligand_id, ligand_type, _, _ in self.LIGANDS:
+            with self.subTest(ligand_type=ligand_type):
+                self.assertEqual(
+                    statuses.get(ligand_id), "SUCCESS",
+                    f"a {ligand_type} case with a structure on disk must be "
+                    f"SUCCESS; affinity is not something Boltz produces for it",
+                )
+
+    def test_a_structure_is_copied_for_every_ligand_type(self):
+        """The companion half: UNRESOLVED would also have meant Stage E never
+        uploaded these, so confirm the CIF really is collected."""
+        from ln3d_pipeline.consolidate_and_qa import (
+            copy_cifs, merge_across_farms, results_by_pair,
+        )
+
+        self._run_stage_a_then_fake_the_farm()
+        by_pair = results_by_pair(merge_across_farms(self.run_dir))
+        cif_paths = copy_cifs(by_pair, self.run_dir / "consolidated")
+
+        collected = {ligand_id for ligand_id, _ in cif_paths}
+        self.assertEqual(collected, {lid for lid, _, _, _ in self.LIGANDS})
+
+
     def test_dry_run_uploader_is_idempotent_via_registry(self):
         from ln3d_pipeline.run_ledger import UploadRegistry
         from ln3d_pipeline.uploader.dry_run import DryRunUploader

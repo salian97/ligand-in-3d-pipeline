@@ -1,14 +1,18 @@
 # Citation metadata, read by GitHub to render a "Cite this repository" box
 # and by Zenodo to pre-fill a deposition's authors and title.
 #
-# Three fields need revisiting before the public release (Phase 8):
-#   * authors      -- co-authors beyond the two below have not been settled;
-#                     add them, with ORCIDs, once the manuscript's author
-#                     list is final.
+# The author list follows the manuscript (Afkhami et al., in preparation for
+# Journal of Cheminformatics) in its order. Note that the manuscript's CRediT
+# statement assigns the "Software" role to four of these authors only --
+# Afkhami, Elgamal, Salian and Oler -- so a narrower list is defensible if
+# this record is meant to credit the code rather than the study.
+#
+# Two fields still need revisiting before the public release (Phase 8):
 #   * version /    -- bump to whatever is tagged, and set the date to the
 #     date-released   day that tag is pushed.
 #   * doi          -- add the Zenodo concept DOI once minted. It is the DOI
 #                     that always resolves to the newest version.
+# ORCIDs are omitted rather than guessed; add them as they are confirmed.
 cff-version: 1.2.0
 message: "If you use this software, please cite it as below."
 title: "Ligand-in-3D Pipeline (Ln3DP)"
@@ -22,9 +26,30 @@ abstract: >-
   reason-coded retries and a consolidated results and QA report.
 type: software
 authors:
+  - family-names: Afkhami
+    given-names: Fatima
+    affiliation: University of Alberta
+  - family-names: Kovur
+    given-names: Prashanthi
+    affiliation: University of Alberta
+  - family-names: Kovur
+    given-names: Krishna M.
+    affiliation: University of Alberta
+  - family-names: Blinov
+    given-names: Nikolay
+    affiliation: University of Alberta
   - family-names: Elgamal
     given-names: Serag
     affiliation: University of Alberta
+  - family-names: Salian
+    given-names: Riya
+    affiliation: University of Alberta
+  - family-names: Oler
+    given-names: Eponine
+    affiliation: University of Alberta
+  - family-names: Knox
+    given-names: Craig
+    affiliation: OMx Personal Health Analytics Inc.
   - family-names: Wishart
     given-names: David S.
     affiliation: University of Alberta
