@@ -1,0 +1,60 @@
+"""
+Boltz-2, behind the Predictor protocol.
+
+This adapter changes no behaviour. Boltz-2 remains what every stage actually
+runs; what is new is that the pipeline can now *ask* about it -- its version,
+whether it is installed, which ligand types it covers, and where its farms
+live -- instead of having those facts spelled out as literals in half a dozen
+modules.
+
+The paper describes Boltz-2 in sections 2.8 (small-molecule--protein blind
+docking) and 2.9 (protein--protein complexes). Section 2.9 also says
+antibodies are modelled with HADDOCK3 and nucleic-acid complexes with
+AlphaFold3; neither is implemented yet, so Boltz-2 currently handles all five
+ligand types. That gap is tracked as item 1 of the manuscript edit list.
+"""
+
+from ln3d_pipeline.connectors.base import (
+    Availability,
+    Predictor,
+    distribution_version,
+    module_is_importable,
+)
+
+
+class BoltzPredictor(Predictor):
+    """Co-folding and binding-affinity prediction with Boltz-2."""
+
+    name = "boltz"
+    role = "Co-folding and binding affinity"
+    paper_section = "2.8, 2.9"
+    farm_prefix = "boltz2_farm"
+
+    # Empty: Boltz-2 is today the route for every ligand type. When the
+    # HADDOCK3 connector lands, `antibody` moves to it and this becomes an
+    # explicit list rather than a silence.
+    ligand_types = ()
+
+    # Not an extra. Boltz is installed separately under its own licence, and
+    # the paper says as much -- "The Ln3DP does not come bundled with Boltz-2
+    # but it does have the software to manage YAML file generation and
+    # Boltz-2 calls" (section 2.8).
+    extra = ""
+
+    def availability(self) -> Availability:
+        installed_version = distribution_version("boltz")
+        if installed_version is None and module_is_importable("boltz"):
+            # Present but with no distribution metadata, which happens when
+            # software arrives as an environment module rather than a wheel.
+            installed_version = "unknown version"
+        return Availability(
+            name=self.name,
+            installed=installed_version is not None,
+            version=installed_version or "",
+            detail="installed separately under its own licence",
+            remedy=(
+                "pip install --no-index boltz   # Alliance wheelhouse\n"
+                "    see docs/environment.md -- boltz does not declare "
+                "cuequivariance_torch or triton, which it needs"
+            ),
+        )

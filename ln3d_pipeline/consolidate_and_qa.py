@@ -23,6 +23,7 @@ from typing import Dict
 from ln3d_pipeline.framework.combine_results import combine_results
 
 from ln3d_pipeline.config import cluster_settings
+from ln3d_pipeline.connectors import farm_directories
 from ln3d_pipeline import orchestration_state as state_mod
 from ln3d_pipeline.run_ledger import RunLedger
 from ln3d_pipeline.schema import (
@@ -50,7 +51,7 @@ def merge_across_farms(run_dir: Path) -> Dict[str, dict]:
     can legitimately appear in more than one round if its first attempt
     only got as far as a stub/partial result before failing)."""
     best_by_case: Dict[str, dict] = {}
-    for farm_dir in sorted(run_dir.glob("round_*/boltz2_farm*")):
+    for farm_dir in farm_directories(run_dir):
         combined_path = farm_dir / "RESULTS" / "combined_results.csv"
         combine_results(farm_dir, combined_path)
         if not combined_path.exists():
@@ -191,7 +192,7 @@ def _read_skipped_cases(run_dir: Path) -> Dict[tuple, str]:
     as a fallback, consulted only for pairs with no result of their own.
     """
     skipped: Dict[tuple, str] = {}
-    for farm_dir in sorted(run_dir.glob("round_*/boltz2_farm*")):
+    for farm_dir in farm_directories(run_dir):
         for log_path in sorted((farm_dir / "RESULTS").glob("skipped.*.log")):
             for line in log_path.read_text().splitlines():
                 if not line.strip():
