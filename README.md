@@ -1,8 +1,11 @@
-# drugbank-in-3d
+# Ligand-in-3D Pipeline (Ln3DP)
 
-Automated Boltz-2 protein-ligand structure and binding-affinity prediction
-pipeline for DrugBank-vs-UniProt pairs, on Digital Research Alliance of
-Canada's Nibi cluster. Supply a ligand/target database as CSV, TSV, JSON,
+[![tests](https://github.com/salian97/ligand-in-3d-pipeline/actions/workflows/tests.yml/badge.svg)](https://github.com/salian97/ligand-in-3d-pipeline/actions/workflows/tests.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
+Automated Boltz-2 structure and binding-affinity prediction for
+ligand-target complexes at database scale, on Digital Research Alliance of
+Canada clusters. Supply a ligand/target database as CSV, TSV, JSON,
 XML or Excel, with at least `Ligand ID`, `Target ID` and `Target Sequence`
 columns; the pipeline reads whichever format it is into one canonical
 table (`ln3d_pipeline/parsers.py`), filters it, generates Boltz-2
@@ -10,6 +13,15 @@ YAML inputs, runs them through META-Farm, retries reason-code-classified
 failures automatically (bounded by a round cap), and produces a
 consolidated results CSV, an organized `.cif` directory, and a QA report --
 without further manual intervention.
+
+Five classes of complex are modelled -- small-molecule, protein-protein,
+antibody, protein-DNA and protein-RNA. Binding affinity is predicted for
+small-molecule ligands only, because a Boltz-2 affinity binder must be a
+`ligand` chain.
+
+DrugBank is the database this pipeline was built and validated against, not
+a requirement of it. The bundled examples in `examples/` contain no DrugBank
+data at all.
 
 This replaces the fully manual process used for the original
 `03-06-2026-boltz2-run` (hand-run META-Farm submission, ~6 manual
@@ -121,7 +133,43 @@ ln3d_pipeline/framework/  vendored Boltz-2 YAML generation + META-Farm layer
 slurm/                    sbatch templates for stages A/C/D/E
 bin/                      submit_pipeline.sh, query_run_status.sh
 external_trigger/         contract + stub client for the future DrugBank-watcher server
+examples/                 mini databases in four formats + the SQL extraction template
 scripts/                  migrate_legacy_run.py, cleanup_boltz_cache.py
 docs/                     environment.md, framework.md
-tests/                    test_pipeline_smoke, test_framework
+tests/                    parsers, schema, MSA, consolidation, Stage A-D smoke test
 ```
+
+## Contributing
+
+See [`CONTRIBUTING.md`](CONTRIBUTING.md) for environment set-up, how to run
+the tests, the commit conventions this repository follows, and which changes
+need checking against a real cluster run before they can be merged.
+
+Development happens on
+[Bitbucket](https://bitbucket.org/wishartlab/drugbank-in-3d-pipeline); the
+[GitHub repository](https://github.com/salian97/ligand-in-3d-pipeline) is a
+read-only mirror carrying `main` and release tags.
+
+## Licence
+
+MIT -- see [`LICENSE`](LICENSE). You may use, modify and redistribute this
+code, including commercially, provided the copyright notice and licence text
+are preserved.
+
+**The licence covers this source code only.** Data you run through the
+pipeline carries its own terms, which are yours to observe: DrugBank, for
+instance, is licensed CC BY-NC for academic use, and nothing in this
+repository grants any right to it. The example databases under `examples/`
+are a deliberate exception -- every sequence and structure in them came from
+a public-domain or CC BY source, documented row by row in
+[`examples/README.md`](examples/README.md), so they can be redistributed
+freely with the pipeline.
+
+## Citing this work
+
+If this pipeline contributes to published work, please cite it. GitHub
+renders a citation box from [`CITATION.cff`](CITATION.cff), which is also
+what Zenodo reads when minting a DOI for a release.
+
+A manuscript describing the pipeline is in preparation for *Journal of
+Cheminformatics*; this section will name it once it is published.
