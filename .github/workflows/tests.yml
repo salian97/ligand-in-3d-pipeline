@@ -50,7 +50,12 @@ jobs:
           python -m pip install --upgrade pip
           # RDKit comes from PyPI here. On Alliance clusters it comes from
           # an environment module instead -- see docs/environment.md.
-          pip install -e ".[rdkit]"
+          #
+          # The mysql extra is installed so the SQL tests actually run: they
+          # use SQLite through SQLAlchemy, needing no server, and without the
+          # extra they would skip themselves silently -- which looks like a
+          # pass and is not one.
+          pip install -e ".[rdkit,mysql]"
 
       - name: Show versions
         run: pip list

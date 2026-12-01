@@ -9,6 +9,12 @@
 # exists, would invoke over SSH -- see external_trigger/README.md).
 #
 # Usage: bin/submit_pipeline.sh <input-database> --label NAME [--max-rounds N]
+#                               [--sql-query FILE]
+#
+# <input-database> is a .csv/.tsv/.json/.xml/.xlsx file, or a connection
+# string such as mysql+pymysql://user@host/dbname, which also needs
+# --sql-query. Never put a password in the connection string on a shared
+# machine -- use LN3DP_DB_PASSWORD or LN3DP_DB_PASSWORD_FILE.
 #
 # Prints one line of JSON on success:
 #   {"run_id": "...", "run_dir": "...", "round_1_job_ids": ["...", "..."], "state_file": "..."}
@@ -20,11 +26,13 @@ cd "$REPO_ROOT"
 INPUT_DB=""
 LABEL=""
 MAX_ROUNDS=""
+SQL_QUERY=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --label) LABEL="$2"; shift 2 ;;
     --max-rounds) MAX_ROUNDS="$2"; shift 2 ;;
+    --sql-query) SQL_QUERY="$2"; shift 2 ;;
     *) INPUT_DB="$1"; shift ;;
   esac
 done
@@ -33,8 +41,15 @@ if [[ -z "$INPUT_DB" || -z "$LABEL" ]]; then
   echo "Usage: $0 <input-database> --label NAME [--max-rounds N]" >&2
   exit 1
 fi
-if [[ ! -f "$INPUT_DB" ]]; then
+# A connection string is not a file, so only path-shaped inputs are checked
+# for existence here. An unreachable database fails in Stage A instead, where
+# the error can actually say why.
+if [[ "$INPUT_DB" != *"://"* && ! -f "$INPUT_DB" ]]; then
   echo "Input database not found: $INPUT_DB" >&2
+  exit 1
+fi
+if [[ "$INPUT_DB" == *"://"* && -z "$SQL_QUERY" ]]; then
+  echo "$INPUT_DB is a database connection string; pass --sql-query FILE too." >&2
   exit 1
 fi
 
@@ -53,7 +68,7 @@ echo "[submit_pipeline] run_id=$RUN_ID run_dir=$RUN_DIR max_rounds=$MAX_ROUNDS" 
 # --- Stage A: filter + generate YAMLs (blocks; short, CPU-only) ---
 sbatch --wait \
   -A "$SLURM_ACCOUNT" -t "$RUNTIME_STAGE_A" --mail-user="$MAIL_USER" --mail-type=FAIL \
-  slurm/stage_a_generate_yamls.sh "$RUN_DIR" "$INPUT_DB"
+  slurm/stage_a_generate_yamls.sh "$RUN_DIR" "$INPUT_DB" "$SQL_QUERY"
 
 if [[ ! -f "$RUN_DIR/stage_a.SUCCESS" ]]; then
   echo "[submit_pipeline] Stage A did not report success; aborting. Check $RUN_DIR/stage_a_stats.json and slurm logs." >&2
