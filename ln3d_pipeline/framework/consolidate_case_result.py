@@ -12,29 +12,36 @@ result data are still tracked per individual case here, since one bad
 input (e.g. an unembeddable ligand SMILES) can make boltz silently skip
 just that one file while the batch as a whole exits 0.
 
-Only consolidates a case once BOTH its structure and its affinity output
-exist (assumes every YAML requests an affinity property, as this framework's
-generator always writes). Affinity is a second pass that runs after
-structure prediction within the same boltz invocation, so a case can have a
-valid .cif before its affinity_*.json exists yet (e.g. if the affinity pass
-for that batch hasn't run yet, or previously crashed partway through). It's
-tempting to consolidate as soon as the .cif appears, but pre_affinity_*.npz
-- which gets deleted as one of the "companion files" - is exactly what
-boltz needs to compute affinity on a *later* invocation; delete it before
-affinity has actually run and every future attempt at that case hits a hard
-FileNotFoundError instead of gracefully computing it, since boltz's
---override-off default sees the existing .cif and never regenerates the
-structure that would recreate it. So: no affinity_*.json yet means "not
-ready", not "no affinity" - leave everything in place and try again later,
-exactly like a missing .cif.
+Consolidates a case once its structure exists and, if the case asked for an
+affinity prediction, its affinity output too. Affinity is a second pass that
+runs after structure prediction within the same boltz invocation, so a case
+can have a valid .cif before its affinity_*.json exists yet (e.g. if the
+affinity pass for that batch hasn't run yet, or previously crashed partway
+through). It's tempting to consolidate as soon as the .cif appears, but
+pre_affinity_*.npz - which gets deleted as one of the "companion files" - is
+exactly what boltz needs to compute affinity on a *later* invocation; delete
+it before affinity has actually run and every future attempt at that case
+hits a hard FileNotFoundError instead of gracefully computing it, since
+boltz's --override-off default sees the existing .cif and never regenerates
+the structure that would recreate it. So for a case that wants affinity, no
+affinity_*.json yet means "not ready", not "no affinity".
+
+Whether a case wants one is read from boltz's own processed/records/<stem>.json,
+whose "affinity" key boltz sets from the YAML's properties block and uses to
+decide both whether to write pre_affinity_*.npz (data/write/writer.py) and
+whether to run the affinity pass at all (filter_inputs_affinity in main.py).
+Not every case has one: Boltz only predicts affinity for small-molecule
+ligands, so a protein-protein or protein-nucleic-acid case never produces an
+affinity_*.json. Waiting for one would strand every such case as
+PERMANENT_FAIL_MAX_ROUNDS with a perfectly good structure on disk.
 
 Exit code 0 = consolidated successfully (CSV row written, companion files
 deleted, only the .cif structure kept). Exit code 1 = not ready to
-consolidate yet - either no structure was produced for this case (boltz
-skipped it, or the output couldn't be parsed), or the structure exists but
-affinity hasn't been computed yet - nothing is deleted in that case, so
-partial output is left in place for debugging or a later retry, and no CSV
-row is written.
+consolidate yet - no structure was produced for this case (boltz skipped it,
+or the output couldn't be parsed), the case wants affinity and it hasn't been
+computed yet, or the case was already consolidated by an earlier pass -
+nothing is deleted in that case, so partial output is left in place for
+debugging or a later retry, and no CSV row is written.
 
 Usage:
     python -m ln3d_pipeline.framework.consolidate_case_result \
@@ -95,7 +102,20 @@ def consolidate_one(out_dir, subdir_name: str, stem: str, results_csv) -> int:
     pre_affinity_path = pred_dir / f"pre_affinity_{stem}.npz"
     affinity_path = pred_dir / f"affinity_{stem}.json"
 
-    if not affinity_path.is_file():
+    record_path = batch_root / "processed" / "records" / f"{stem}.json"
+    if not record_path.is_file():
+        # The record is deleted as the last step of a successful consolidation,
+        # so a structure with no record is a case that has already been
+        # consolidated. Re-consolidating would append a duplicate results row.
+        return 1
+
+    try:
+        wants_affinity = _read_json(record_path).get("affinity") is not None
+    except Exception as e:  # noqa: BLE001 - an unreadable record is "not ready"
+        sys.stderr.write(f"consolidate_case_result: cannot read record for {stem}: {e}\n")
+        return 1
+
+    if wants_affinity and not affinity_path.is_file():
         # Structure is done but affinity hasn't run yet for this case - not
         # ready. Do NOT delete pre_affinity.npz (or anything else): boltz
         # needs it intact to compute affinity on a later invocation.
