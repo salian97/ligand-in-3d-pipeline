@@ -146,7 +146,7 @@ the tests, the commit conventions this repository follows, and which changes
 need checking against a real cluster run before they can be merged.
 
 Development happens on
-[Bitbucket](https://bitbucket.org/wishartlab/drugbank-in-3d-pipeline); the
+[Bitbucket](https://bitbucket.org/wishartlab/ligand-in-3d-pipeline); the
 [GitHub repository](https://github.com/salian97/ligand-in-3d-pipeline) is a
 read-only mirror carrying `main` and release tags.
 
