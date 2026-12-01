@@ -14,7 +14,7 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO_ROOT"
 
 RUN_ID="${1:?Usage: $0 <run_id>}"
-RUN_DIR="$(python3 -c "from config.cluster_settings import RUNS_ROOT; print(RUNS_ROOT)")/$RUN_ID"
+RUN_DIR="$(python3 -c "from ln3d_pipeline.config.cluster_settings import RUNS_ROOT; print(RUNS_ROOT)")/$RUN_ID"
 
 python3 -c "
 import json, csv, sys

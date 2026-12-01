@@ -27,7 +27,7 @@ from typing import Dict, List, Optional
 
 from ln3d_pipeline.framework.meta_farm_integration import MetaFarmIntegration
 
-from config.cluster_settings import (
+from ln3d_pipeline.config.cluster_settings import (
     CPUS_PER_TASK,
     GPU_SPEC,
     MAIL_TYPE,

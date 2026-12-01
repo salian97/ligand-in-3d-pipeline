@@ -1,5 +1,5 @@
 """
-Print config/cluster_settings.py's sbatch-relevant values as bash-sourceable
+Print ln3d_pipeline/config/cluster_settings.py's sbatch-relevant values as bash-sourceable
 `KEY=value` lines.
 
 SLURM's #SBATCH directives are parsed directly out of a script file before
@@ -18,7 +18,7 @@ Usage:
     echo "$SLURM_ACCOUNT $RUNTIME_STAGE_A"
 """
 
-from config import cluster_settings
+from ln3d_pipeline.config import cluster_settings
 
 _EXPORTED = [
     "SLURM_ACCOUNT",

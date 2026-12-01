@@ -20,7 +20,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-from config import cluster_settings
+from ln3d_pipeline.config import cluster_settings
 from ln3d_pipeline.run_ledger import UploadRegistry
 from ln3d_pipeline.schema import LIGAND_ID_COLUMN, TARGET_ID_COLUMN
 from ln3d_pipeline.uploader.dry_run import DryRunUploader

@@ -74,7 +74,8 @@ launch. Every script under `slurm/` re-runs the full
 
 ### Point the pipeline at your own account
 
-Do **not** edit `config/cluster_settings.py` to insert your account name.
+Do **not** edit `ln3d_pipeline/config/cluster_settings.py` to insert your
+account name.
 The placeholders in that file are what a stranger cloning the repository
 should see. Supply your own values through the environment instead, so they
 never show up in `git status`:
@@ -86,8 +87,8 @@ export LN3DP_VENV_PATH=~/envs/ln3d-pipeline
 ```
 
 Put these in your `~/.bashrc` once and forget about them. Everything else in
-`config/cluster_settings.py` (resource requests, filtering thresholds, retry
-budget) is a genuine project setting — change those in the file, in a commit,
+`ln3d_pipeline/config/cluster_settings.py` (resource requests, filtering
+thresholds, retry budget) is a genuine project setting — change those in the file, in a commit,
 with the reasoning in the commit message.
 
 ## Running the tests

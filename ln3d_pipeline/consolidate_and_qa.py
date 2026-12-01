@@ -22,7 +22,7 @@ from typing import Dict
 
 from ln3d_pipeline.framework.combine_results import combine_results
 
-from config import cluster_settings
+from ln3d_pipeline.config import cluster_settings
 from ln3d_pipeline import orchestration_state as state_mod
 from ln3d_pipeline.run_ledger import RunLedger
 from ln3d_pipeline.schema import (

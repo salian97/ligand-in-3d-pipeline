@@ -79,7 +79,7 @@ template showing the shape of query that produces the canonical headings.
 
 All twelve rows parse, and **eleven are modelled**. The twelfth — imatinib
 against ABL1 — exceeds `MAX_PROTEIN_LENGTH`, a setting in
-`config/cluster_settings.py` (1000 residues by default), not a limit of the
+`ln3d_pipeline/config/cluster_settings.py` (1000 residues by default), not a limit of the
 pipeline; raise it and all twelve run.
 
 Affinity is predicted for the small-molecule cases only. Boltz-2 accepts an

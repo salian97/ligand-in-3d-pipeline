@@ -30,7 +30,7 @@ def submit_sbatch(
     sbatch_overrides: extra sbatch CLI flags (e.g. ["-A", "your-account", "-t",
     "0:10:00"]) inserted before the script path. These take precedence over
     whatever static #SBATCH directives are in the script file itself -- see
-    ln3d_pipeline.print_settings for why config/cluster_settings.py has
+    ln3d_pipeline.print_settings for why ln3d_pipeline/config/cluster_settings.py has
     to reach a .sh file this way rather than being imported by it directly.
     """
     cmd = ["sbatch"]

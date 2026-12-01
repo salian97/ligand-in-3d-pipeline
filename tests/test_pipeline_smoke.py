@@ -15,7 +15,7 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-import config.cluster_settings as cs
+import ln3d_pipeline.config.cluster_settings as cs
 
 
 class PipelineSmokeTest(unittest.TestCase):
@@ -176,7 +176,7 @@ class PipelineSmokeTest(unittest.TestCase):
         self.assertEqual(pairs, {("DB00001", "P00001"), ("DB00005", "P00005")})
 
     def test_retry_policy_decisions(self):
-        from config.retry_policy import Decision, decide
+        from ln3d_pipeline.config.retry_policy import Decision, decide
 
         self.assertEqual(decide("OK"), Decision.SUCCESS)
         self.assertEqual(decide("BAD_INPUT"), Decision.PERMANENT_FAIL)

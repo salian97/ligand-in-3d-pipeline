@@ -23,10 +23,11 @@ as a permanent local modification that shows up in every `git status`.
 
 Import this module, not the names inside it:
 
-    from config import cluster_settings
+    from ln3d_pipeline.config import cluster_settings
     ledger = RunLedger(cluster_settings.RUN_LEDGER_PATH)   # read when used
 
-`from config.cluster_settings import RUN_LEDGER_PATH` copies the value into
+`from ln3d_pipeline.config.cluster_settings import RUN_LEDGER_PATH` copies the
+value into
 the importing module at import time, so anything that later overrides it --
 a test redirecting state to a temporary directory, or a future caller
 reconfiguring between runs -- is silently ignored by whichever module
@@ -70,7 +71,11 @@ MODULES = ["python/3.11.5", "gcc", "rdkit/2024.09.6", "python-build-bundle/2026a
 VENV_PATH = os.environ.get("LN3DP_VENV_PATH", "~/envs/drugbank-in-3d")
 
 # --- Paths ---
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
+# This file sits at ln3d_pipeline/config/cluster_settings.py, so the repo
+# root is three levels up. STATE_DIR below and orchestrate.py's sbatch
+# script paths both hang off this, so the depth has to track this file's
+# location exactly -- getting it wrong silently relocates the run ledger.
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
 # Ephemeral per-run YAML/farm/output trees live on scratch, not the project
 # filesystem -- they're large, regenerable from the input CSV plus this
 # pipeline's code, and scratch is the right tier for active, non-backed-up

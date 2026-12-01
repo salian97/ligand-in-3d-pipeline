@@ -11,7 +11,7 @@
 # STATUSES/table.dat and submits further jobs, it does not itself run
 # Boltz. Submitted by ln3d_pipeline.orchestrate itself (self-chaining),
 # with -A/-t/--mail-* passed as explicit sbatch overrides sourced from
-# config/cluster_settings.py -- see ln3d_pipeline/print_settings.py for
+# ln3d_pipeline/config/cluster_settings.py -- see ln3d_pipeline/print_settings.py for
 # why the #SBATCH directives above are only fallback defaults, not the
 # actual source of truth.
 #

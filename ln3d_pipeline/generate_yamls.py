@@ -24,7 +24,7 @@ from pathlib import Path
 from ln3d_pipeline.framework.config import BoltzConfig
 from ln3d_pipeline.framework.yaml_generator import BoltzYAMLGenerator
 
-from config import cluster_settings
+from ln3d_pipeline.config import cluster_settings
 from ln3d_pipeline.filtering import (
     apply_filters,
     fill_smiles_from_inchi,

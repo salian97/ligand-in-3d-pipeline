@@ -42,7 +42,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from config import cluster_settings
+from ln3d_pipeline.config import cluster_settings
 from ln3d_pipeline.run_ledger import RunLedger
 from ln3d_pipeline.schema import (
     LIGAND_ID_COLUMN,

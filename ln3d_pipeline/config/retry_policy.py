@@ -20,7 +20,7 @@ class Decision(str, Enum):
 
 # farm_status reason code -> decision on first occurrence.
 # OOM gets its own bumped-memory profile; everything else that's retried uses
-# the standard resource profile (see config/cluster_settings.py).
+# the standard resource profile (see ln3d_pipeline/config/cluster_settings.py).
 REASON_DECISIONS = {
     "OK": Decision.SUCCESS,
     "BAD_INPUT": Decision.PERMANENT_FAIL,       # malformed input won't fix itself on retry
