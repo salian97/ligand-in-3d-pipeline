@@ -30,6 +30,11 @@ from ln3d_pipeline.connectors.base import (
     module_is_importable,
 )
 from ln3d_pipeline.connectors.boltz import BoltzPredictor
+from ln3d_pipeline.connectors.validators import (
+    DockQValidator,
+    PoseBustersValidator,
+    ProdigyValidator,
+)
 
 #: Backends that produce structures. Keyed by connector name.
 PREDICTORS: Dict[str, Predictor] = {
@@ -38,8 +43,13 @@ PREDICTORS: Dict[str, Predictor] = {
 }
 
 #: Tools that assess finished structures. Keyed by connector name.
-#: Filled in by the validation connectors (PoseBusters, DockQ, PRODIGY).
-VALIDATORS: Dict[str, Validator] = {}
+#: Each applies to a different set of ligand types -- see validators.py, where
+#: the routing is explained. Pointing one at a complex it was not built for
+#: raises rather than scoring badly.
+VALIDATORS: Dict[str, Validator] = {
+    connector.name: connector
+    for connector in (PoseBustersValidator(), ProdigyValidator(), DockQValidator())
+}
 
 
 def all_connectors() -> List[Connector]:
