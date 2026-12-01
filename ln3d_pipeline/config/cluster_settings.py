@@ -100,3 +100,18 @@ DEFAULT_MAX_ROUNDS = 4
 # --- MSA precompute (ln3d_pipeline.framework.precompute_msas) ---
 MSA_SERVER_URL = "https://api.colabfold.com"
 MSA_PRECOMPUTE_WORKERS = 8
+
+# --- Conformer generation (ln3d_pipeline.conformers) ---
+# Free-ligand 3D ensembles, written beside the predicted complexes in
+# <run_dir>/consolidated/sdf/. Ten conformers is what the paper reports, and
+# the fixed seed keeps a rerun reproducible.
+#
+# This runs inside Stage A and is bounded by that job's CPU allocation.
+# Budget roughly 0.4 CPU-seconds per *unique* small-molecule ligand -- the
+# historical DrugBank run has 2,171 unique ligands behind its 18,932 pairs,
+# so about 14 CPU-minutes. If a future input is much larger, raise
+# RUNTIME_STAGE_A and the --cpus-per-task in slurm/stage_a_generate_yamls.sh
+# together, or set this to False and run the stage separately.
+GENERATE_CONFORMERS = True
+N_CONFORMERS = 10
+CONFORMER_SEED = 42
