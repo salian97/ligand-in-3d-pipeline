@@ -9,6 +9,7 @@ Run from the repository root, inside this project's venv:
 """
 
 import json
+import os
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -16,7 +17,19 @@ from xml.etree import ElementTree as ET
 
 import pandas as pd
 
-from ln3d_pipeline.parsers import InputFormatError, load_table
+from ln3d_pipeline.parsers import (
+    PASSWORD_ENV,
+    PASSWORD_FILE_ENV,
+    InputFormatError,
+    load_source,
+    load_table,
+)
+
+try:
+    import sqlalchemy  # noqa: F401
+    HAS_SQLALCHEMY = True
+except ImportError:  # the [mysql] extra is optional
+    HAS_SQLALCHEMY = False
 
 # One small database, written below into every supported format. Record 2 is
 # deliberately ragged -- it is a protein ligand, so it has a sequence and no
@@ -82,6 +95,33 @@ def write_all_formats(directory: Path) -> dict:
     return paths
 
 
+def write_sqlite_database(directory: Path) -> tuple:
+    """RECORDS in a SQLite table, with the DSN and query that read them back.
+
+    SQLite rather than MySQL deliberately: SQLAlchemy sends both through the
+    very same load_query path, so this covers the SQL reader with no server,
+    no credentials and no network. Column names match RECORDS exactly, so any
+    difference the test finds is the reader's, not a spelling artefact.
+    """
+    import sqlite3
+
+    path = directory / "db.sqlite"
+    columns = list(dict.fromkeys(key for record in RECORDS for key in record))
+    quoted = ", ".join(f'"{column}"' for column in columns)
+    placeholders = ", ".join("?" * len(columns))
+    connection = sqlite3.connect(path)
+    try:
+        connection.execute(f"CREATE TABLE ligands ({quoted})")
+        connection.executemany(
+            f"INSERT INTO ligands ({quoted}) VALUES ({placeholders})",
+            [[record.get(column) for column in columns] for record in RECORDS],
+        )
+        connection.commit()
+    finally:
+        connection.close()
+    return f"sqlite:///{path}", f"SELECT {quoted} FROM ligands"
+
+
 class ParserEquivalenceTest(unittest.TestCase):
     def setUp(self):
         self._tmp = TemporaryDirectory()
@@ -94,6 +134,9 @@ class ParserEquivalenceTest(unittest.TestCase):
     def test_every_format_produces_the_identical_canonical_frame(self):
         """The headline guarantee: the source format must not change the data."""
         frames = {suffix: load_table(path) for suffix, path in self.paths.items()}
+        if HAS_SQLALCHEMY:
+            dsn, query = write_sqlite_database(self.work)
+            frames["sql"] = load_source(dsn, query=query)
         reference = frames[".csv"]
 
         self.assertEqual(len(reference), 3)
@@ -361,3 +404,131 @@ class StageAIntegrationTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@unittest.skipUnless(HAS_SQLALCHEMY, "the [mysql] extra is not installed")
+class SqlSourceTest(unittest.TestCase):
+    """Reading a database directly, exercised through SQLite."""
+
+    def setUp(self):
+        self._tmp = TemporaryDirectory()
+        self.work = Path(self._tmp.name)
+        self._saved_env = {
+            key: os.environ.pop(key, None)
+            for key in (PASSWORD_ENV, PASSWORD_FILE_ENV)
+        }
+
+    def tearDown(self):
+        for key, value in self._saved_env.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+        self._tmp.cleanup()
+
+    def _table(self, create_sql: str, rows: list) -> str:
+        import sqlite3
+
+        path = self.work / "t.sqlite"
+        connection = sqlite3.connect(path)
+        try:
+            connection.execute(create_sql)
+            width = len(rows[0]) if rows else 0
+            connection.executemany(
+                f"INSERT INTO t VALUES ({', '.join('?' * width)})", rows
+            )
+            connection.commit()
+        finally:
+            connection.close()
+        return f"sqlite:///{path}"
+
+    def test_underscored_sql_aliases_fold_to_canonical_headings(self):
+        """XML cannot carry a space in a tag and nor can an unquoted SQL
+        alias, which is why extract_drugbank.sql aliases ligand_id and the
+        rest. They must arrive as the canonical headings."""
+        dsn = self._table(
+            "CREATE TABLE t (ligand_id TEXT, ligand_smiles TEXT, "
+            "target_id TEXT, target_sequence TEXT)",
+            [("LIG001", "CCO", "P00001", "MKVLW")],
+        )
+        frame = load_source(dsn, query="SELECT * FROM t")
+        self.assertEqual(
+            list(frame.columns)[:4],
+            ["Ligand ID", "Ligand SMILES", "Target ID", "Target Sequence"],
+        )
+
+    def test_a_numeric_column_is_not_turned_into_a_float(self):
+        """The reason values are stringified by hand rather than by pandas:
+        one NULL in an integer column makes the whole column float, and an
+        id of 1234 comes back as '1234.0'."""
+        dsn = self._table(
+            "CREATE TABLE t (ligand_id INTEGER, target_id TEXT, "
+            "target_sequence TEXT, batch INTEGER)",
+            [(1234, "P00001", "MKVLW", 7), (5678, "P00002", "MKVLW", None)],
+        )
+        frame = load_source(dsn, query="SELECT * FROM t")
+        self.assertEqual(list(frame["Ligand ID"]), ["1234", "5678"])
+        self.assertEqual(list(frame["batch"]), ["7", ""],
+                         "a NULL must become an empty string, not 'nan'")
+
+    def test_null_becomes_an_empty_string_like_every_other_source(self):
+        dsn = self._table(
+            "CREATE TABLE t (ligand_id TEXT, ligand_smiles TEXT, "
+            "target_id TEXT, target_sequence TEXT)",
+            [("LIG001", None, "P00001", "MKVLW")],
+        )
+        frame = load_source(dsn, query="SELECT * FROM t")
+        self.assertEqual(frame.loc[0, "Ligand SMILES"], "")
+        self.assertFalse(frame.isna().to_numpy().any())
+
+    def test_sql_input_is_validated_exactly_like_a_file(self):
+        """A database is not a trusted source: the same schema rules apply."""
+        dsn = self._table(
+            "CREATE TABLE t (ligand_id TEXT, target_id TEXT)",
+            [("LIG001", "P00001")],
+        )
+        with self.assertRaises(InputFormatError) as caught:
+            load_source(dsn, query="SELECT * FROM t")
+        self.assertIn("Target Sequence", str(caught.exception))
+
+    def test_a_connection_string_without_a_query_is_refused(self):
+        with self.assertRaises(InputFormatError) as caught:
+            load_source("mysql+pymysql://user@host/db")
+        self.assertIn("--sql-query", str(caught.exception))
+
+    def test_a_file_with_a_query_is_refused(self):
+        paths = write_all_formats(self.work)
+        with self.assertRaises(InputFormatError) as caught:
+            load_source(paths[".csv"], query="SELECT 1")
+        self.assertIn("rather than a database", str(caught.exception))
+
+    def test_a_world_readable_password_file_is_refused(self):
+        """On a shared cluster a loose password file is a real exposure, so
+        this fails rather than quietly using it."""
+        secret = self.work / "db.pw"
+        secret.write_text("hunter2\n")
+        secret.chmod(0o644)
+        os.environ[PASSWORD_FILE_ENV] = str(secret)
+
+        dsn = self._table(
+            "CREATE TABLE t (ligand_id TEXT, target_id TEXT, target_sequence TEXT)",
+            [("LIG001", "P00001", "MKVLW")],
+        )
+        with self.assertRaises(InputFormatError) as caught:
+            load_source(dsn, query="SELECT * FROM t")
+        self.assertIn("chmod 600", str(caught.exception))
+
+    def test_a_locked_down_password_file_is_accepted(self):
+        """The companion to the refusal above: correct permissions pass, and a
+        password that the engine has no use for is simply not applied."""
+        secret = self.work / "db.pw"
+        secret.write_text("hunter2\n")
+        secret.chmod(0o600)
+        os.environ[PASSWORD_FILE_ENV] = str(secret)
+
+        dsn = self._table(
+            "CREATE TABLE t (ligand_id TEXT, target_id TEXT, target_sequence TEXT)",
+            [("LIG001", "P00001", "MKVLW")],
+        )
+        frame = load_source(dsn, query="SELECT * FROM t")
+        self.assertEqual(list(frame["Ligand ID"]), ["LIG001"])
