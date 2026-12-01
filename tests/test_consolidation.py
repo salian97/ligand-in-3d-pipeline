@@ -100,3 +100,78 @@ class ConsolidationReadinessTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SourceYamlDeletionTest(unittest.TestCase):
+    """cleanup_source_yamls deletes the one input that could regenerate a
+    case, so its verification is deliberately paranoid. It must still not
+    refuse forever on cases that were never going to have an affinity value.
+    """
+
+    def setUp(self):
+        self._tmp = TemporaryDirectory()
+        self.work = Path(self._tmp.name)
+        self.cif = self.work / "model.cif"
+        self.cif.write_text("data_fake\nloop_\n")
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def _yaml(self, name, *, affinity):
+        """A source YAML shaped like yaml_builder's output. A `properties`
+        block is present only where Boltz accepts an affinity binder."""
+        path = self.work / name
+        body = "sequences:\n- protein:\n    id: A\n    sequence: MKVLW\n"
+        if affinity:
+            body += "- ligand:\n    id: B\n    smiles: CCO\n"
+            body += "properties:\n- affinity:\n    binder: B\n"
+        else:
+            body += "- protein:\n    id: B\n    sequence: GIVEQ\n"
+        path.write_text(body)
+        return path
+
+    def test_a_case_that_never_asked_for_affinity_may_be_cleaned_up(self):
+        from ln3d_pipeline.framework.cleanup_source_yamls import (
+            verify_case_complete_for_deletion,
+        )
+        yaml_path = self._yaml("pp.yaml", affinity=False)
+        row = {"case": "0_PROT1_P00001", "cif_path": str(self.cif)}
+
+        ok, reason = verify_case_complete_for_deletion(self.cif, row, yaml_path)
+        self.assertTrue(ok, f"protein-protein case wrongly withheld: {reason}")
+
+    def test_a_case_that_asked_for_affinity_still_needs_it(self):
+        from ln3d_pipeline.framework.cleanup_source_yamls import (
+            verify_case_complete_for_deletion,
+        )
+        yaml_path = self._yaml("sm.yaml", affinity=True)
+        row = {"case": "0_SM1_P00001", "cif_path": str(self.cif)}
+
+        ok, reason = verify_case_complete_for_deletion(self.cif, row, yaml_path)
+        self.assertFalse(ok, "a small-molecule case missing affinity must be withheld")
+        self.assertIn("affinity", reason)
+
+    def test_an_unreadable_yaml_withholds_rather_than_assumes(self):
+        from ln3d_pipeline.framework.cleanup_source_yamls import (
+            verify_case_complete_for_deletion,
+        )
+        missing = self.work / "gone.yaml"
+        row = {"case": "0_X_Y", "cif_path": str(self.cif)}
+
+        ok, reason = verify_case_complete_for_deletion(self.cif, row, missing)
+        self.assertFalse(ok)
+        self.assertIn("yaml", reason.lower())
+
+    def test_without_a_yaml_the_old_strict_rule_still_applies(self):
+        """Back-compatible: any other caller passing two arguments keeps the
+        stricter behaviour, because refusing to delete is the safe error."""
+        from ln3d_pipeline.framework.cleanup_source_yamls import (
+            verify_case_complete_for_deletion,
+        )
+        row = {"case": "0_X_Y", "cif_path": str(self.cif)}
+        ok, _ = verify_case_complete_for_deletion(self.cif, row)
+        self.assertFalse(ok)
+
+        row.update({"affinity_pred_value": "1.2", "affinity_probability_binary": "0.7"})
+        ok, _ = verify_case_complete_for_deletion(self.cif, row)
+        self.assertTrue(ok)
