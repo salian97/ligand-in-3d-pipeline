@@ -1,0 +1,82 @@
+# Packaging metadata for the Ligand-in-3D Pipeline.
+#
+# Ln3DP is an application you run from a checkout, not a library you import
+# into something else. Every entry point is invoked as `python -m
+# ln3d_pipeline.<stage>` from the repository root (see slurm/*.sh), and the
+# settings it reads live in `config/`, a directory deliberately NOT packaged:
+# `config` is far too generic a name to install into a shared site-packages,
+# where it would shadow any other project's module of the same name.
+#
+# The practical consequence: install this in editable mode from a checkout,
+#
+#     pip install -e .
+#
+# and run it from the repository root. A non-editable `pip install .` will
+# install the code but leave `from config import cluster_settings` unresolved.
+# Moving `config/` to `ln3d_pipeline/config/` would lift that restriction; it
+# is a mechanical change across ~15 call sites, deferred so that it does not
+# ride along with the packaging commit.
+#
+# On Alliance (Digital Research Alliance of Canada) clusters, prefer the
+# wheelhouse over PyPI and do NOT install rdkit from here -- load the
+# `rdkit/2024.09.6` environment module instead. See docs/environment.md.
+
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ln3d-pipeline"
+version = "2.0.0"
+description = "Automated Boltz-2 ligand-target structure and binding-affinity prediction at database scale"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [
+    { name = "Serag Elgamal" },
+    { name = "David S. Wishart" },
+]
+keywords = [
+    "structural-bioinformatics",
+    "protein-ligand",
+    "binding-affinity",
+    "boltz",
+    "hpc",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Science/Research",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Topic :: Scientific/Engineering :: Bio-Informatics",
+]
+
+# Mirrors requirements.txt. Deliberately unpinned: the Alliance wheelhouse
+# carries one build of each of these, and pinning here would fight it.
+# requirements.txt carries the reasoning for the GPU-side extras that Boltz
+# needs but does not declare; those are not listed here because Boltz itself
+# is installed separately (docs/environment.md).
+dependencies = [
+    "pandas",
+    "pyyaml",
+    "numpy",
+    "requests",
+    "openpyxl",
+]
+
+[project.optional-dependencies]
+# RDKit is imported by ln3d_pipeline.filtering for SMILES validation and
+# InChI conversion. On a cluster it comes from an environment module; this
+# extra is for everywhere else.
+rdkit = ["rdkit>=2024.03"]
+dev = ["pytest>=8"]
+
+[project.urls]
+Homepage = "https://github.com/salian97/ligand-in-3d-pipeline"
+Repository = "https://github.com/salian97/ligand-in-3d-pipeline"
+Issues = "https://github.com/salian97/ligand-in-3d-pipeline/issues"
+
+[tool.setuptools.packages.find]
+include = ["ln3d_pipeline*"]
