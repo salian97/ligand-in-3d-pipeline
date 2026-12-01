@@ -29,6 +29,17 @@ from importlib.util import find_spec
 from typing import Optional, Tuple
 
 
+class ValidationSkipped(Exception):
+    """Raised by a validator that cannot assess this particular structure.
+
+    Distinct from a failure. DockQ without a reference, or PRODIGY given a
+    complex with one polymer chain, has not gone wrong -- it has correctly
+    declined. The driver records the reason and does not count the tool as
+    having run, so a column of blanks is never mistaken for a column of
+    measurements.
+    """
+
+
 @dataclass(frozen=True)
 class Availability:
     """Whether a connector can run here, and if not, what to do about it."""
