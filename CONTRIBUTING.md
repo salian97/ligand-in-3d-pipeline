@@ -68,6 +68,16 @@ pip install --no-index boltz          # only needed if you will run predictions
 pip install -e . --no-deps            # optional; see pyproject.toml
 ```
 
+Check what you ended up with:
+
+```sh
+python -m ln3d_pipeline.doctor
+```
+
+That lists every core requirement, connector and optional feature, and prints
+the exact command for anything missing. Run it first whenever something fails
+in a way that smells like a missing package.
+
 Module loads are shell state and do not survive a new terminal or a job
 launch. Every script under `slurm/` re-runs the full
 `module load ...; source .../bin/activate` sequence for exactly this reason.
