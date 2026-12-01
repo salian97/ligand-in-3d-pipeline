@@ -6,12 +6,12 @@ Orchestrates the generation of YAML files from protein-ligand pair CSV files.
 import os
 import pandas as pd
 import yaml
-from typing import List, Dict, Any, Optional
+from typing import Callable, List, Dict, Any, Optional
 
 from .config import BoltzConfig
 from .data_processor import DataProcessor
-from .yaml_builder import YAMLBuilder
-from .msa_handler import MSAHandler
+from .yaml_builder import YAMLBuilder, entity_key_for_ligand_type
+from .msa_handler import MSAHandler, msa_key, precomputed_msa_path
 
 
 class BoltzYAMLGenerator:
@@ -33,6 +33,10 @@ class BoltzYAMLGenerator:
         self.data_processor = None
         self.generated_files: List[str] = []
         self.subdirectory_key: List[Dict[str, Any]] = []
+        #: {protein sequence: how many chains were written with it}. Every
+        #: protein chain needs an MSA, wherever in the case it sits, so this
+        #: is what the MSA precompute pass works from.
+        self.protein_chains: Dict[str, int] = {}
         
         # Validate MSA template if provided
         if config.msa_template and not MSAHandler.validate_template(config.msa_template):
@@ -48,11 +52,14 @@ class BoltzYAMLGenerator:
         Returns:
             Self for method chaining
         """
+        # A SMILES is no longer required: a ligand may equally be a CCD code
+        # or a sequence, depending on its type. Which representation a given
+        # row needs is a per-row rule, enforced upstream in Stage A's
+        # filtering so that a row lacking one is reported rather than dropped.
         required_columns = [
             self.config.protein_id_column,
             self.config.protein_seq_column,
             self.config.ligand_id_column,
-            self.config.ligand_smiles_column,
         ]
         
         self.data_processor = DataProcessor(
@@ -89,6 +96,129 @@ class BoltzYAMLGenerator:
         
         return self
     
+    @staticmethod
+    def _cell(row: Any, column: str) -> str:
+        """One cell as stripped text, with every flavour of empty as "".
+
+        pandas hands back the float NaN for an empty cell unless it is told
+        not to, and `str(nan)` is the string "nan", which would otherwise read
+        as a ligand type named "nan". Callers should not have to know that.
+        """
+        value = row.get(column, "")
+        if value is None or (isinstance(value, float) and value != value):
+            return ""
+        return str(value).strip()
+
+    def _chains(self, cell: Any) -> List[str]:
+        """Split one sequence cell into its chains.
+
+        A single sequence is the normal case; the separator is there for a
+        ligand or target that is genuinely several chains, such as an
+        antibody's heavy and light chains.
+        """
+        if cell is None or (isinstance(cell, float) and cell != cell):
+            cell = ""
+        text = str(cell)
+        separator = self.config.chain_separator
+        parts = text.split(separator) if separator else [text]
+        return [part.strip() for part in parts if part.strip()]
+
+    def _build_case(
+        self, row: Any, msa_lookup: Callable[[str], Optional[str]]
+    ) -> Dict[str, Any]:
+        """Turn one input row into a complete Boltz-2 case.
+
+        Chain identifiers are allocated in order across the whole case --
+        target chains first, then the ligand's -- so a plain
+        one-protein/one-ligand row is still chains A and B.
+        """
+        target_sequences = self._chains(row[self.config.protein_seq_column])
+        if not target_sequences:
+            raise ValueError(f"no {self.config.protein_seq_column} in row")
+
+        target_ids = YAMLBuilder.chain_ids(len(target_sequences))
+        targets = [
+            YAMLBuilder.build_entity(
+                "protein", chain_id, sequence=sequence,
+                msa_path=self._note_protein_chain(sequence, msa_lookup),
+            )
+            for chain_id, sequence in zip(target_ids, target_sequences)
+        ]
+
+        declared = self._cell(row, self.config.ligand_type_column)
+        # A blank type means small molecule: that is what every row was before
+        # the column existed, so an older input file keeps its old meaning.
+        entity_key = entity_key_for_ligand_type(declared or "small_molecule")
+        if entity_key is None:
+            raise ValueError(f"unknown {self.config.ligand_type_column}: {declared!r}")
+
+        start = len(targets)
+        if entity_key == "ligand":
+            smiles = self._cell(row, self.config.ligand_smiles_column)
+            ccd = self._cell(row, self.config.ligand_ccd_column)
+            if not smiles and not ccd:
+                raise ValueError(
+                    f"small-molecule row has neither {self.config.ligand_smiles_column} "
+                    f"nor {self.config.ligand_ccd_column}"
+                )
+            chain_id = YAMLBuilder.chain_ids(1, start=start)[0]
+            # A row carrying both is taken at its SMILES: it is the more
+            # specific of the two, and Boltz rejects an entry with both.
+            ligands = [
+                YAMLBuilder.build_entity(
+                    "ligand", chain_id,
+                    smiles=smiles or None,
+                    ccd=None if smiles else ccd,
+                )
+            ]
+        else:
+            sequences = self._chains(row.get(self.config.ligand_sequence_column, ""))
+            if not sequences:
+                raise ValueError(
+                    f"{declared or entity_key} ligand has no "
+                    f"{self.config.ligand_sequence_column}"
+                )
+            chain_ids = YAMLBuilder.chain_ids(len(sequences), start=start)
+            ligands = [
+                YAMLBuilder.build_entity(
+                    entity_key, chain_id, sequence=sequence,
+                    # A protein ligand needs its own MSA just as the target
+                    # does; dna/rna entities take none, and build_entity drops
+                    # the argument for them.
+                    msa_path=(
+                        self._note_protein_chain(sequence, msa_lookup)
+                        if entity_key == "protein" else None
+                    ),
+                )
+                for chain_id, sequence in zip(chain_ids, sequences)
+            ]
+
+        return YAMLBuilder.build_complex(
+            targets, ligands, include_affinity=self.config.enable_affinity
+        )
+
+    def _note_protein_chain(
+        self, sequence: str, msa_lookup: Callable[[str], Optional[str]]
+    ) -> Optional[str]:
+        """Record that a protein chain with this sequence was written, and
+        return the MSA path it should reference."""
+        self.protein_chains[sequence] = self.protein_chains.get(sequence, 0) + 1
+        return msa_lookup(sequence)
+
+    def _write_protein_chains(self) -> str:
+        """Write the manifest the MSA precompute pass reads."""
+        path = self.config.get_protein_chains_file_path()
+        rows = [
+            {"msa_key": msa_key(sequence), "n_chains": count, "sequence": sequence}
+            for sequence, count in sorted(
+                self.protein_chains.items(), key=lambda kv: -kv[1]
+            )
+        ]
+        pd.DataFrame(rows, columns=["msa_key", "n_chains", "sequence"]).to_csv(
+            path, index=False
+        )
+        return path
+
     def generate(self) -> Dict[str, Any]:
         """
         Generate YAML files from protein-ligand pairs.
@@ -107,8 +237,8 @@ class BoltzYAMLGenerator:
         global_file_count = 0
         folder_counter = 0
         padding_width = len(str(len(df)))
-        proteins_with_precomputed_msa = 0
-        proteins_without_precomputed_msa = 0
+        sequences_with_msa = set()
+        sequences_without_msa = set()
 
         if self.config.verbose:
             print(f"Generating Boltz YAML files...")
@@ -119,18 +249,6 @@ class BoltzYAMLGenerator:
         ):
             if global_file_count >= self.config.cap:
                 break
-
-            # A precomputed MSA covers every file for this protein (pilot and
-            # regular alike), unlike msa_template's pilot-generates/others-reference
-            # scheme, since the MSA is already fully computed before generation.
-            precomputed_msa_path = None
-            if self.config.precomputed_msa_dir:
-                candidate = os.path.join(self.config.precomputed_msa_dir, f"{target_id}.csv")
-                if os.path.isfile(candidate):
-                    precomputed_msa_path = candidate
-                    proteins_with_precomputed_msa += 1
-                else:
-                    proteins_without_precomputed_msa += 1
 
             num_ligands = len(group)
             
@@ -164,7 +282,6 @@ class BoltzYAMLGenerator:
                     # Extract data from row
                     protein_seq = row[self.config.protein_seq_column]
                     ligand_id = row[self.config.ligand_id_column]
-                    ligand_smiles = row[self.config.ligand_smiles_column]
                     
                     # Construct filename
                     file_id = str(global_file_count).zfill(padding_width)
@@ -174,29 +291,37 @@ class BoltzYAMLGenerator:
                     if is_first_in_chunk:
                         pilot_head = os.path.splitext(filename)[0]
                     
-                    # Get MSA path: a precomputed MSA (if available for this
-                    # protein) applies to every file, pilot included; otherwise
-                    # fall back to the pilot-generates/regular-references scheme.
-                    msa_path = None
-                    if self.config.enable_msa:
-                        if precomputed_msa_path:
-                            msa_path = precomputed_msa_path
-                        else:
-                            msa_path = MSAHandler.get_msa_path(
-                                self.config.msa_template,
-                                pilot_head,
-                                is_pilot=is_first_in_chunk
+                    # Resolve an MSA per protein chain. A precomputed MSA is
+                    # keyed by sequence, so it covers every chain carrying that
+                    # sequence -- target or protein ligand -- pilot file
+                    # included. With no precomputed cache the legacy
+                    # pilot-generates/regular-references scheme still applies,
+                    # and only to the target.
+                    def msa_lookup(
+                        sequence: str,
+                        _target: str = protein_seq,
+                        _pilot_head: str = pilot_head,
+                        _is_pilot: bool = is_first_in_chunk,
+                    ) -> Optional[str]:
+                        if not self.config.enable_msa:
+                            return None
+                        if self.config.precomputed_msa_dir:
+                            candidate = precomputed_msa_path(
+                                self.config.precomputed_msa_dir, sequence
                             )
-                    
-                    # Build YAML structure
-                    yaml_data = YAMLBuilder.build_yaml_structure(
-                        protein_sequence=protein_seq,
-                        ligand_smiles=ligand_smiles,
-                        protein_chain_id=self.config.protein_chain_id,
-                        ligand_chain_id=self.config.ligand_chain_id,
-                        msa_path=msa_path,
-                        include_affinity=self.config.enable_affinity
-                    )
+                            if os.path.isfile(candidate):
+                                sequences_with_msa.add(sequence)
+                                return candidate
+                            sequences_without_msa.add(sequence)
+                            return None
+                        if sequence == _target:
+                            return MSAHandler.get_msa_path(
+                                self.config.msa_template, _pilot_head,
+                                is_pilot=_is_pilot,
+                            )
+                        return None
+
+                    yaml_data = self._build_case(row, msa_lookup)
                     
                     # Write YAML file
                     file_path = os.path.join(current_save_dir, filename)
@@ -224,16 +349,20 @@ class BoltzYAMLGenerator:
             'output_dir': yaml_output_dir,
             'key_file': key_path,
         }
+        stats['protein_chains_file'] = self._write_protein_chains()
+        stats['distinct_protein_sequences'] = len(self.protein_chains)
         if self.config.precomputed_msa_dir:
-            stats['proteins_with_precomputed_msa'] = proteins_with_precomputed_msa
-            stats['proteins_without_precomputed_msa'] = proteins_without_precomputed_msa
+            stats['proteins_with_precomputed_msa'] = len(sequences_with_msa)
+            stats['proteins_without_precomputed_msa'] = len(
+                sequences_without_msa - sequences_with_msa
+            )
 
         if self.config.verbose:
             print(f"\nSuccess: {global_file_count} YAMLs written across {folder_counter} folders.")
             if self.config.precomputed_msa_dir:
                 print(
-                    f"Precomputed MSAs: {proteins_with_precomputed_msa} proteins covered, "
-                    f"{proteins_without_precomputed_msa} not yet computed "
+                    f"Precomputed MSAs: {stats['proteins_with_precomputed_msa']} sequences covered, "
+                    f"{stats['proteins_without_precomputed_msa']} not yet computed "
                     f"(run precompute_msas.py + patch_msa_references.py for those)."
                 )
             print(f"Key file: {key_path}")

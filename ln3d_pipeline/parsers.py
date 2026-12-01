@@ -217,7 +217,7 @@ def _normalise_values(frame: pd.DataFrame) -> pd.DataFrame:
     return frame
 
 
-def _order_columns(frame: pd.DataFrame) -> pd.DataFrame:
+def order_columns(frame: pd.DataFrame) -> pd.DataFrame:
     """Canonical columns first in schema order, then the source's own extras.
 
     Formats disagree about column order -- XML and JSON order by first
@@ -299,6 +299,6 @@ def load_table(path) -> pd.DataFrame:
     frame = frame.rename(columns=canonicalize_headings(frame.columns))
     frame = _rename_extras(frame, path)
     frame = _normalise_values(frame)
-    frame = _order_columns(frame)
+    frame = order_columns(frame)
     _validate(frame, path)
     return frame

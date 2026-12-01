@@ -252,17 +252,22 @@ retries, a custom MSA server URL, a custom `--msa-dir`).
 safe to run against a large real batch without a dry run first (though
 `--dry-run` is there too, reporting `would_patch` counts without writing
 anything): it only ever touches the `sequence:` line inside a `protein:`
-block, never an `rna:`/`dna:` block's own `sequence:` field; a file with
-more than one distinct protein chain is left alone rather than guessed at
-(`multiple_protein_blocks_skipped`); by default every file's actual
-sequence is compared against the representative sequence used to compute
-that protein's MSA before patching, and a mismatch is skipped and logged
-rather than silently attaching the wrong MSA (`--skip-sequence-check`
-disables this for speed if you trust the mapping); writes are atomic
+block, never an `rna:`/`dna:` block's own `sequence:` field; every protein
+chain in a case gets its own `msa:` line, so a protein-protein complex is
+fully patched rather than skipped; a case is patched only when *all* of its
+chains have an MSA on disk, since patching some and not others would leave a
+file that looks done but still auto-generates the rest; writes are atomic
 (temp file + rename), so an interruption mid-run can't leave a half-written
 YAML behind; and every per-file problem is caught, logged to
 `<run_dir>/msa_patch_failures.log`, and counted rather than aborting the
 whole batch.
+
+There is no `--skip-sequence-check` any more, and nothing to check: the MSA
+for a chain is looked up from that chain's own sequence, so attaching the
+wrong one is not expressible. For the same reason the cache is keyed by a
+hash of the sequence (`msa_handler.msa_key`) rather than by target id --
+Boltz requires that proteins sharing a sequence share an MSA, and a protein
+ligand has no target id of its own.
 
 **For new runs, going forward:** if you already have a populated MSA cache
 (from a previous `precompute_msas.py` run, e.g. because many proteins recur

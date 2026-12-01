@@ -24,19 +24,26 @@ class BoltzConfig:
         protein_seq_column: CSV column name for protein sequence
         ligand_id_column: CSV column name for ligand identifier
         ligand_smiles_column: CSV column name for ligand SMILES
+        ligand_type_column: CSV column naming the ligand's type, one of
+            small_molecule/protein/antibody/dna/rna. Decides which Boltz
+            entity the ligand becomes; blank is treated as small_molecule.
+        ligand_sequence_column: CSV column for a macromolecular ligand's sequence
+        ligand_ccd_column: CSV column for a ligand given as a CCD component code
+        chain_separator: separator for a sequence column holding several chains,
+            e.g. an antibody's heavy and light chains
         pilot_suffix: Suffix for pilot YAML files (first in each chunk)
         regular_suffix: Suffix for regular YAML files (not first in chunk)
         msa_template: Template path for MSA output on cluster (use {pilot_head} placeholder)
-        precomputed_msa_dir: Directory of <target_id>.csv MSA files (see
-            ln3d_pipeline.framework.precompute_msas). When set, every YAML for a
-            protein whose MSA already exists there (pilot and regular files
-            alike) gets `msa: <precomputed_msa_dir>/<target_id>.csv` written
+        precomputed_msa_dir: Directory of <msa_key>.csv MSA files, keyed by
+            sequence (see ln3d_pipeline.framework.msa_handler.msa_key and
+            precompute_msas). When set, every protein chain whose MSA already
+            exists there -- target or protein ligand, pilot and regular files
+            alike -- gets `msa: <precomputed_msa_dir>/<msa_key>.csv` written
             in at generation time, and msa_template/pilot-MSA logic is
-            skipped for that protein. Proteins with no precomputed MSA yet
-            fall back to the existing msa_template behavior (or no msa: at
-            all) and can be caught up later with
+            skipped. Chains with no precomputed MSA yet are left without one
+            and can be caught up later with
             ln3d_pipeline.framework.patch_msa_references. Takes precedence over
-            msa_template on a per-protein basis, not globally.
+            msa_template on a per-sequence basis, not globally.
         protein_chain_id: Chain ID for protein in YAML (default: "A")
         ligand_chain_id: Chain ID for ligand in YAML (default: "B")
         enable_msa: Whether to include MSA paths in YAML (default: True)
@@ -56,7 +63,20 @@ class BoltzConfig:
     protein_seq_column: str = "Target Sequence"
     ligand_id_column: str = "Ligand ID"
     ligand_smiles_column: str = "Ligand SMILES"
+
+    # How a row says what kind of ligand it describes, and the columns the
+    # non-SMILES representations live in. ligand_type_column decides which
+    # Boltz entity a row becomes; when it is blank the row is treated as a
+    # small molecule, which is what every row was before these existed.
+    ligand_type_column: str = "Ligand Type"
+    ligand_sequence_column: str = "Ligand Sequence"
+    ligand_ccd_column: str = "Ligand CCD"
     
+    #: A sequence column may hold several chains separated by this, e.g. an
+    #: antibody's heavy and light chains. Chosen because it appears in no
+    #: amino acid or nucleotide alphabet.
+    chain_separator: str = "|"
+
     # File naming
     pilot_suffix: str = "_P.yaml"
     regular_suffix: str = ".yaml"
@@ -105,3 +125,13 @@ class BoltzConfig:
     def get_key_file_path(self) -> str:
         """Get path to subdirectory key CSV file."""
         return os.path.join(self.output_dir, 'subdirectory_key.csv')
+
+    def get_protein_chains_file_path(self) -> str:
+        """Path to the manifest of every protein chain written, by sequence.
+
+        subdirectory_key.csv records one target per subdirectory, which was
+        enough while every case had exactly one protein. A case may now carry
+        a protein ligand as well, so the chains that need an MSA are listed
+        here instead of being rediscovered by reading back every YAML.
+        """
+        return os.path.join(self.output_dir, 'protein_chains.csv')
