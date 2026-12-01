@@ -75,6 +75,14 @@ predicted pair), and `qa_report.csv` (one row per input pair with a
 `PERMANENT_FAIL_BAD_INPUT`, `PERMANENT_FAIL_OOM`,
 `PERMANENT_FAIL_MAX_ROUNDS`, `FILTERED_OUT`, or `FAILED_MSA_PRECOMPUTE`).
 
+`consolidated/sdf/` holds one multi-conformer SDF per unique small-molecule
+ligand, written by Stage A rather than by the prediction itself: ten
+ETKDGv3 conformers, each MMFF94-minimised, carrying its energy as an SDF
+property. `conformers.csv` accounts for every ligand, including the ones
+that could not be embedded or MMFF-typed. Set `GENERATE_CONFORMERS = False`
+in `ln3d_pipeline/config/cluster_settings.py`, or pass `--no-conformers` to
+Stage A, to skip it.
+
 To upload newly-generated structures to a public server, once a private
 API key is provided:
 
@@ -93,7 +101,10 @@ to `<run_dir>/would_upload.csv` without contacting anything).
    (`ln3d_pipeline/filtering.py`: reject sequences containing `.`,
    over-length sequences, RDKit-unparseable SMILES, and pairs already
    settled in `run_ledger.csv`) and generates Boltz-2 YAMLs via
-   `ln3d_pipeline.framework.yaml_generator`.
+   `ln3d_pipeline.framework.yaml_generator`. It also writes a free-ligand
+   conformer ensemble per unique small-molecule ligand
+   (`ln3d_pipeline/conformers.py`: ETKDGv3 embedding, MMFF94 minimisation),
+   which is CPU-only and needs no GPU.
 2. MSA precompute + patch (`ln3d_pipeline.framework.precompute_msas`,
    `patch_msa_references`) run from the login node, since compute nodes
    have no internet access.
@@ -126,7 +137,7 @@ safely.
 ## Layout
 
 ```
-ln3d_pipeline/            filtering, schema, run_ledger, Stage A-D drivers, uploader/
+ln3d_pipeline/            filtering, schema, conformers, run_ledger, Stage A-D drivers, uploader/
 ln3d_pipeline/config/     cluster_settings.py (the one file to edit for a
                           different account/resources/paths), retry_policy.py
 ln3d_pipeline/framework/  vendored Boltz-2 YAML generation + META-Farm layer
