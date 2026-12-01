@@ -131,6 +131,49 @@ class PipelineSmokeTest(unittest.TestCase):
         # Only the row that gives no ligand at all is dropped.
         self.assertEqual([d["Ligand ID"] for d in dropped], ["LIG004"])
 
+    def test_a_protein_protein_case_reaches_disk_with_no_affinity_block(self):
+        """The end-to-end counterpart to the golden tests in
+        test_yaml_builder: a protein ligand must arrive on disk as a second
+        protein chain, carrying no affinity block. Boltz accepts an affinity
+        binder only for a `ligand` chain and errors on anything else, and a
+        case that asks for one anyway fails late, inside the farm."""
+        import yaml as pyyaml
+        from ln3d_pipeline.generate_yamls import run as stage_a_run
+
+        db = self.work / "complexes.csv"
+        with open(db, "w", newline="") as f:
+            writer = csv.writer(f)
+            writer.writerow(["Ligand ID", "Ligand SMILES", "Ligand Sequence",
+                             "Ligand Type", "Target ID", "Target Sequence"])
+            writer.writerows([
+                ("SMALL1", "CC(=O)Oc1ccccc1C(=O)O", "", "small_molecule",
+                 "P00001", "MKVLWAALLVTFLAGCAKAK"),
+                ("PART1", "", "GIVEQCCTSICSLYQLENYCN", "protein",
+                 "P00002", "MKVLWAALLVTFLAGCAKAK"),
+            ])
+
+        stage_a_run(self.run_dir, db, generate_conformers=False)
+
+        cases = {}
+        for path in (self.run_dir / "yamls").rglob("*.yaml"):
+            cases[path.stem] = pyyaml.safe_load(path.read_text())
+        self.assertEqual(len(cases), 2)
+
+        protein_case = next(c for stem, c in cases.items() if "PART1" in stem)
+        small_case = next(c for stem, c in cases.items() if "SMALL1" in stem)
+
+        entity_keys = [next(iter(entity)) for entity in protein_case["sequences"]]
+        self.assertEqual(entity_keys, ["protein", "protein"],
+                         "a protein ligand is a second protein chain")
+        self.assertNotIn("properties", protein_case,
+                         "Boltz rejects an affinity binder that is not a ligand chain")
+
+        self.assertEqual(
+            [next(iter(e)) for e in small_case["sequences"]], ["protein", "ligand"]
+        )
+        self.assertEqual(small_case["properties"], [{"affinity": {"binder": "B"}}],
+                         "a small-molecule case still asks for affinity")
+
     def test_ligand_type_is_inferred_but_can_be_overridden(self):
         from ln3d_pipeline.schema import LigandType, infer_ligand_type
 
