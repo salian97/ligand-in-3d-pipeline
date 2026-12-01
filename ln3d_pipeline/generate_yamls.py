@@ -32,7 +32,7 @@ from ln3d_pipeline.filtering import (
     fill_smiles_from_inchi,
     write_filtered_out_report,
 )
-from ln3d_pipeline.parsers import load_table, order_columns
+from ln3d_pipeline.parsers import load_source, order_columns
 from ln3d_pipeline.run_ledger import RunLedger
 from ln3d_pipeline.schema import (
     LIGAND_CCD_COLUMN,
@@ -46,16 +46,22 @@ from ln3d_pipeline.schema import (
 )
 
 
-def run(run_dir: Path, input_db: Path, *, generate_conformers: Optional[bool] = None) -> dict:
+def run(
+    run_dir: Path,
+    input_db,
+    *,
+    sql_query: Optional[str] = None,
+    generate_conformers: Optional[bool] = None,
+) -> dict:
     run_dir = Path(run_dir)
     run_dir.mkdir(parents=True, exist_ok=True)
 
-    # The one place a source database is read. load_table picks a reader by
-    # suffix and folds the headings to the canonical schema, so everything
-    # downstream -- filtering, YAML generation, the final results join -- reads
-    # one spelling from one format, and none of it knows or cares that the
-    # input might have been XML.
-    frame = load_table(input_db)
+    # The one place a source database is read. load_source reads a file by
+    # suffix or runs sql_query against a database, then folds the headings to
+    # the canonical schema -- so everything downstream (filtering, YAML
+    # generation, the final results join) reads one spelling from one shape,
+    # and none of it knows or cares whether the input was XML or MySQL.
+    frame = load_source(input_db, query=sql_query)
 
     # An InChI is a representation the schema accepts but Boltz cannot read,
     # so convert it once, here, rather than teaching the YAML generator
@@ -138,9 +144,18 @@ def main() -> None:
     # --input-csv is the name this flag had while CSV was the only format it
     # accepted; kept working so existing command lines and job scripts do not
     # break, but --input-db is what it means.
+    # Deliberately str, not Path: this also accepts a database connection
+    # string, and pathlib collapses the "//" in one -- turning
+    # mysql+pymysql://host/db into mysql+pymysql:/host/db with no error.
     parser.add_argument(
-        "--input-db", "--input-csv", required=True, type=Path, dest="input_db",
-        help="Ligand/target database: .csv, .tsv, .json, .xml or .xlsx",
+        "--input-db", "--input-csv", required=True, dest="input_db",
+        help="Ligand/target database: a .csv/.tsv/.json/.xml/.xlsx file, or a "
+             "connection string such as mysql+pymysql://user@host/dbname",
+    )
+    parser.add_argument(
+        "--sql-query", type=Path, default=None,
+        help="File holding the SELECT to run, when --input-db is a connection "
+             "string (see examples/sql/extract_drugbank.sql)",
     )
     parser.add_argument(
         "--no-conformers", dest="generate_conformers", action="store_false", default=None,
@@ -148,7 +163,16 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    stats = run(args.run_dir, args.input_db, generate_conformers=args.generate_conformers)
+    query = None
+    if args.sql_query is not None:
+        if not args.sql_query.is_file():
+            parser.error(f"--sql-query file not found: {args.sql_query}")
+        query = args.sql_query.read_text()
+
+    stats = run(
+        args.run_dir, args.input_db,
+        sql_query=query, generate_conformers=args.generate_conformers,
+    )
     print(json.dumps(stats, indent=2, default=str))
 
 

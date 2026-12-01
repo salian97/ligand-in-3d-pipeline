@@ -1,13 +1,18 @@
 """
-Multi-format input loading: CSV, TSV, JSON, XML and Excel to one canonical
-DataFrame.
+Multi-format input loading: CSV, TSV, JSON, XML, Excel and SQL to one
+canonical DataFrame.
 
 The pipeline accepts a ligand/target database in whichever format its source
-exports. `load_table` is the single door they all come through: it picks a
-reader by file suffix, folds the headings to the canonical schema, and
-returns a frame that is identical no matter which format it came from. Every
-stage downstream reads that one shape and needs to know nothing about the
-original file.
+exports. `load_source` is the single door they all come through: it reads a
+file by suffix or runs a query against a database, folds the headings to the
+canonical schema, and returns a frame that is identical no matter where it
+came from. Every stage downstream reads that one shape and needs to know
+nothing about the original source.
+
+The shared half of that is `_canonicalise`, and it is deliberately the only
+implementation: a MySQL query and a CSV of the same records are
+indistinguishable downstream because they are put through literally the same
+steps, not through two paths kept in step by hand.
 
 Two deliberate choices in how values are read:
 
@@ -30,9 +35,11 @@ should not come back as `ic50`.
 """
 
 import json
+import os
 import re
+import sys
 from pathlib import Path
-from typing import List
+from typing import List, Optional
 
 import pandas as pd
 
@@ -172,8 +179,9 @@ def _read_by_suffix(path: Path) -> pd.DataFrame:
     raise InputFormatError(
         f"Unsupported input format '{suffix or path.name}'. Supported: "
         + ", ".join(f"{s} ({what})" for s, what in sorted(SUPPORTED_SUFFIXES.items()))
-        + ".\n  A MySQL database should be exported to one of these first -- see "
-        "examples/sql/ for the query used to export DrugBank."
+        + ".\n  A database can also be read directly: pass a connection string such "
+        "as 'mysql+pymysql://user@host/dbname' together with --sql-query. See "
+        "examples/sql/ for a template query."
     )
 
 
@@ -286,19 +294,157 @@ def _validate(frame: pd.DataFrame, path: Path) -> None:
         )
 
 
+def _canonicalise(frame: pd.DataFrame, source) -> pd.DataFrame:
+    """The steps every source shares, in the order that makes all of them
+    produce one identical frame.
+
+    `source` is only ever used to say where a problem came from, so a
+    redacted connection string is as acceptable here as a path.
+    """
+    frame = frame.rename(columns=canonicalize_headings(frame.columns))
+    frame = _rename_extras(frame, source)
+    frame = _normalise_values(frame)
+    frame = order_columns(frame)
+    _validate(frame, source)
+    return frame
+
+
 def load_table(path) -> pd.DataFrame:
     """
-    Read a ligand/target database in any supported format into one canonical
-    DataFrame, or raise InputFormatError explaining why it cannot be.
+    Read a ligand/target database file in any supported format into one
+    canonical DataFrame, or raise InputFormatError explaining why it cannot be.
     """
     path = Path(path)
     if not path.is_file():
         raise FileNotFoundError(f"Input database not found: {path}")
+    return _canonicalise(_read_by_suffix(path), path)
 
-    frame = _read_by_suffix(path)
-    frame = frame.rename(columns=canonicalize_headings(frame.columns))
-    frame = _rename_extras(frame, path)
-    frame = _normalise_values(frame)
-    frame = order_columns(frame)
-    _validate(frame, path)
-    return frame
+
+#: A source given as a database URL rather than a file path, e.g.
+#: "mysql+pymysql://curator@db.example.org/drugbank". This is tested on the
+#: raw string, before the filesystem is consulted, because a URL is not a
+#: path: pathlib collapses the "//" and would silently turn the example above
+#: into "mysql+pymysql:/curator@db.example.org/drugbank".
+_DSN_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.\-]*://")
+
+#: Where a database password may come from. Never the connection string: on a
+#: shared cluster a command line is visible to every other user through `ps`,
+#: and it is written to the shell history besides.
+PASSWORD_ENV = "LN3DP_DB_PASSWORD"
+PASSWORD_FILE_ENV = "LN3DP_DB_PASSWORD_FILE"
+
+
+def looks_like_dsn(source) -> bool:
+    """Whether this source names a database rather than a file."""
+    return bool(_DSN_RE.match(str(source)))
+
+
+def redact(dsn) -> str:
+    """A connection string safe to put in an error message or a log line."""
+    return re.sub(r"://([^:/@]*):[^@]*@", r"://\1:***@", str(dsn))
+
+
+def _password_from_environment() -> Optional[str]:
+    path = os.environ.get(PASSWORD_FILE_ENV)
+    if path:
+        file = Path(path).expanduser()
+        try:
+            mode = file.stat().st_mode
+        except OSError as exc:
+            raise InputFormatError(
+                f"{PASSWORD_FILE_ENV} names {file}, which cannot be read: {exc}"
+            ) from exc
+        if mode & 0o077:
+            raise InputFormatError(
+                f"{file} is readable by other users on this shared system "
+                f"(mode {oct(mode & 0o777)}). Fix it with:  chmod 600 {file}"
+            )
+        return file.read_text().strip()
+    return os.environ.get(PASSWORD_ENV) or None
+
+
+def _connection_url(dsn: str):
+    """Resolve the connection string into a URL carrying its password."""
+    from sqlalchemy.engine import make_url
+
+    url = make_url(dsn)
+    if url.password:
+        sys.stderr.write(
+            "ln3d_pipeline.parsers: the password is embedded in the connection string, "
+            "where every other user of this machine can read it with `ps`, and where "
+            f"your shell has already recorded it. Prefer {PASSWORD_ENV} or "
+            f"{PASSWORD_FILE_ENV}.\n"
+        )
+        return url
+
+    # Read the environment first either way, so a password file with loose
+    # permissions is reported even when this particular connection has no use
+    # for it.
+    password = _password_from_environment()
+    if password is None or not url.username:
+        # A password means nothing without a user to authenticate. File-backed
+        # engines such as SQLite have neither, and setting one on their URL
+        # produces something SQLAlchemy refuses outright.
+        return url
+    return url.set(password=password)
+
+
+def load_query(dsn: str, query: str) -> pd.DataFrame:
+    """Run one SELECT against a database and return the canonical DataFrame."""
+    label = redact(dsn)
+    try:
+        from sqlalchemy import create_engine, text
+    except ImportError as exc:
+        raise InputFormatError(
+            "Reading a database directly needs SQLAlchemy and a driver, which are an "
+            "optional extra:\n"
+            "    pip install 'ln3d-pipeline[mysql]'\n"
+            "  On an Alliance cluster, from the wheelhouse:\n"
+            "    pip install --no-index SQLAlchemy PyMySQL\n"
+            "  Or export the query's result to CSV/TSV and pass that file instead."
+        ) from exc
+
+    engine = create_engine(_connection_url(dsn))
+    try:
+        with engine.connect() as connection:
+            result = connection.execute(text(query))
+            columns = list(result.keys())
+            # Converted here rather than by pandas, so this module's
+            # "everything is text" promise holds for SQL too. Left to pandas,
+            # an integer id column becomes a number -- and one NULL in it makes
+            # the column float, turning an id of 1234 into "1234.0".
+            rows = [["" if value is None else str(value) for value in row] for row in result]
+    except InputFormatError:
+        raise
+    except Exception as exc:
+        raise InputFormatError(f"Could not read from {label}: {exc}") from exc
+    finally:
+        engine.dispose()
+
+    if not columns:
+        raise InputFormatError(f"The query against {label} returned no columns.")
+
+    return _canonicalise(pd.DataFrame(rows, columns=columns, dtype=str), label)
+
+
+def load_source(source, *, query: Optional[str] = None) -> pd.DataFrame:
+    """Read a ligand/target database, whether it is a file or a database.
+
+    `source` is either a path to a file in a supported format, or a
+    connection string. A connection string additionally needs `query` -- the
+    SELECT that produces the canonical columns.
+    """
+    if looks_like_dsn(source):
+        if not query:
+            raise InputFormatError(
+                f"{redact(source)} is a database connection string, so it needs a "
+                "query too. Pass --sql-query with a file containing the SELECT; "
+                "examples/sql/extract_drugbank.sql is a template."
+            )
+        return load_query(str(source), query)
+    if query:
+        raise InputFormatError(
+            f"--sql-query was given, but {source} is a file rather than a database "
+            "connection string. Supply one or the other, not both."
+        )
+    return load_table(source)

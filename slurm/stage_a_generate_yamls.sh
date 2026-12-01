@@ -16,11 +16,12 @@
 # script directly -- bin/submit_pipeline.sh passes the real values from
 # ln3d_pipeline/config/cluster_settings.py as explicit sbatch CLI overrides instead.
 #
-# Usage: sbatch --wait stage_a_generate_yamls.sh <RUN_DIR> <INPUT_DB>
+# Usage: sbatch --wait stage_a_generate_yamls.sh <RUN_DIR> <INPUT_DB> [SQL_QUERY]
 set -euo pipefail
 
 RUN_DIR="$1"
 INPUT_DB="$2"
+SQL_QUERY="${3:-}"   # only set when INPUT_DB is a database connection string
 
 # NOT ${BASH_SOURCE[0]}-based: Slurm executes a COPY of this script from a
 # spool dir, so that would resolve to the wrong place. SLURM_SUBMIT_DIR is
@@ -32,4 +33,8 @@ eval "$(python3 -m ln3d_pipeline.print_settings)"
 module load $MODULES
 source "$VENV_PATH/bin/activate"
 
-python -m ln3d_pipeline.generate_yamls --run-dir "$RUN_DIR" --input-db "$INPUT_DB"
+if [[ -n "$SQL_QUERY" ]]; then
+  python -m ln3d_pipeline.generate_yamls --run-dir "$RUN_DIR" --input-db "$INPUT_DB" --sql-query "$SQL_QUERY"
+else
+  python -m ln3d_pipeline.generate_yamls --run-dir "$RUN_DIR" --input-db "$INPUT_DB"
+fi

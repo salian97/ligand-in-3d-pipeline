@@ -65,6 +65,10 @@ dependencies = [
 # InChI conversion. On a cluster it comes from an environment module; this
 # extra is for everywhere else.
 rdkit = ["rdkit>=2024.03"]
+# Reading a ligand/target database directly out of MySQL (or any other engine
+# SQLAlchemy speaks). Both are in the Alliance wheelhouse, so on a cluster
+# `pip install --no-index SQLAlchemy PyMySQL` works offline.
+mysql = ["SQLAlchemy>=2", "PyMySQL>=1"]
 dev = ["pytest>=8"]
 
 [project.urls]
