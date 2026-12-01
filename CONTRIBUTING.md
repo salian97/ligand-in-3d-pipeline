@@ -1,0 +1,182 @@
+# Contributing
+
+This guide is written for members of the Wishart Lab working on Ln3DP with
+an account on a Digital Research Alliance of Canada cluster. If you have
+landed here from the public GitHub mirror, see
+[Working from outside the lab](#working-from-outside-the-lab) at the end.
+
+## Where the code lives
+
+The project has two homes, and they are not equal:
+
+| | Role | Push here? |
+|---|---|---|
+| [Bitbucket](https://bitbucket.org/wishartlab/drugbank-in-3d-pipeline) (`origin`) | **Source of truth.** All development happens here. | Yes |
+| [GitHub](https://github.com/salian97/ligand-in-3d-pipeline) (`github`) | Public, read-only mirror. Carries `main` and release tags only. | **No** |
+
+The mirror exists so the pipeline is publicly installable and so releases can
+be archived by Zenodo for a citable DOI. Pushing to it directly would make the
+two diverge, and the next mirror push would then be rejected. Always push to
+`origin`.
+
+## Set-up on the cluster
+
+Four things about this environment are non-obvious, and all four are
+explained in [`docs/environment.md`](docs/environment.md). Read that file
+before deviating from the recipe below.
+
+```sh
+# 1. The module line matters. python/3.11.5 must be named explicitly (not
+#    just pulled in by rdkit), and rdkit must be loaded BEFORE the venv is
+#    created -- its presence is baked in at creation time.
+module load python/3.11.5 gcc rdkit/2024.09.6 python-build-bundle/2026a meta-farm
+
+# 2. Build the venv from the Alliance wheelhouse, not PyPI.
+virtualenv --no-download ~/envs/ln3d-pipeline
+source ~/envs/ln3d-pipeline/bin/activate
+
+# 3. Confirm RDKit is visible inside the venv before going further.
+python -c "from rdkit import Chem; print(Chem.MolFromSmiles('CCO'))"
+
+# 4. Install. requirements.txt deliberately does NOT list rdkit -- the
+#    wheelhouse ships a dummy rdkit wheel that refuses to install.
+git clone https://bitbucket.org/wishartlab/drugbank-in-3d-pipeline.git
+cd drugbank-in-3d-pipeline
+pip install --no-index -r requirements.txt
+pip install --no-index boltz          # only needed if you will run predictions
+pip install -e . --no-deps            # optional; see pyproject.toml
+```
+
+Module loads are shell state and do not survive a new terminal or a job
+launch. Every script under `slurm/` re-runs the full
+`module load ...; source .../bin/activate` sequence for exactly this reason.
+
+### Point the pipeline at your own account
+
+Do **not** edit `config/cluster_settings.py` to insert your account name.
+The placeholders in that file are what a stranger cloning the repository
+should see. Supply your own values through the environment instead, so they
+never show up in `git status`:
+
+```sh
+export LN3DP_SLURM_ACCOUNT=def-yourpi
+export LN3DP_MAIL_USER=you@ualberta.ca
+export LN3DP_VENV_PATH=~/envs/ln3d-pipeline
+```
+
+Put these in your `~/.bashrc` once and forget about them. Everything else in
+`config/cluster_settings.py` (resource requests, filtering thresholds, retry
+budget) is a genuine project setting — change those in the file, in a commit,
+with the reasoning in the commit message.
+
+## Running the tests
+
+The 39 unit tests need no GPU, no Slurm allocation and no network. They are
+short enough to run on a login node:
+
+```sh
+python -m unittest discover -s tests
+```
+
+Run them before every push. They cover the input parsers across all five
+formats, the canonical schema, multi-entity YAML generation, MSA keying and
+patching, consolidation, and an end-to-end Stage A→D smoke test against
+hand-built fake farm directories.
+
+Anything that genuinely needs a GPU, Slurm or Boltz is **not** covered by
+them. That gap is deliberate — see [Changes that need a real
+run](#changes-that-need-a-real-run).
+
+## Respecting a shared cluster
+
+Login nodes are shared by everyone on the system and are enforced with
+cgroups. Keep work there to editing, reading, `git`, and short commands like
+the test suite.
+
+Anything heavier — a real pipeline run, a Boltz prediction, large data
+processing — goes through the scheduler:
+
+```sh
+salloc --account=$LN3DP_SLURM_ACCOUNT --time=1:00:00 --cpus-per-task=1 --mem=4G
+```
+
+A few project-specific rules on top of the usual ones:
+
+- **Run data belongs on scratch, never in the repository.** Per-run YAML,
+  farm and output trees go under `RUNS_ROOT` (`~/scratch/...`). `runs/` and
+  `state/` are both gitignored to guard against an accidental local override.
+- **Never work from a path outside the cluster's shared filesystems.**
+  META-Farm's `submit.run` and anything deriving paths from `$SCRATCH` needs
+  `/home`, `/project` or `/scratch`. A temporary directory elsewhere is
+  invisible to compute nodes and fails silently and confusingly.
+- **Do not poll Slurm in a tight loop.** The orchestrator already chains
+  rounds with `sbatch --dependency`, which is the right mechanism. If you
+  are checking by hand, leave at least a minute between `squeue` calls.
+- **Keep test jobs small and few.** Prefer one job that exercises several
+  things over several jobs that each run for two minutes.
+
+## Making a change
+
+Branch off `main`, one topic per branch:
+
+```sh
+git switch main
+git pull
+git switch -c short-description-of-the-change
+```
+
+Write **one commit per coherent idea** — not per file, and not per day. The
+test to apply: could this commit be reverted on its own without breaking
+something unrelated? If not, split it.
+
+Two conventions this repository holds to:
+
+- **Never mix a rename with an edit in one commit.** Git detects renames by
+  content similarity; edit while renaming and the diff becomes a deleted file
+  plus an unrelated new one, which nobody can review. Rename in one commit,
+  edit in the next.
+- **The subject says what, in the imperative, under ~72 characters. The body
+  says why.** The diff already shows what changed; what it cannot show is the
+  reason. `git log` in this repository is a decision record, and it is worth
+  keeping that way.
+
+Then open a pull request on Bitbucket against `main`. Before you do:
+
+```sh
+python -m unittest discover -s tests   # all 39 must pass
+git diff --staged                      # read your own diff first
+git status                             # nothing stray, no account names
+```
+
+### Changes that need a real run
+
+The unit tests cannot exercise META-Farm submission, the retry loop or a GPU
+Boltz call — the three places where this pipeline has historically gone
+wrong. If your change touches `prepare_farm.py`, `orchestrate.py`,
+`consolidate_and_qa.py`, or anything under `ln3d_pipeline/framework/` that
+the farm scripts call, say so in the pull request so it can be checked
+against a real submission before merging:
+
+```sh
+bin/submit_pipeline.sh examples/mini_databases/example_database.csv --label ci-check
+bin/query_run_status.sh <run_id>
+```
+
+Twelve rows is enough to exercise every ligand type and costs little.
+
+## Working from outside the lab
+
+Contributions from outside the lab are welcome, with the caveat that the
+pipeline targets Alliance clusters and assumes Slurm, META-Farm and the
+environment-module system. Parser, schema and YAML-generation changes are
+testable anywhere:
+
+```sh
+python -m venv .venv && source .venv/bin/activate
+pip install -e ".[rdkit,dev]"
+python -m unittest discover -s tests
+```
+
+Open an issue on the GitHub mirror to discuss a change before writing it.
+Merged work lands on Bitbucket first and reaches the mirror on the next
+release push.
