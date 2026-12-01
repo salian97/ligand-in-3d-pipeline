@@ -77,18 +77,15 @@ template showing the shape of query that produces the canonical headings.
 
 ### What runs end to end today
 
-All twelve rows **parse**, in every format. Fewer than twelve currently reach
-Boltz-2, because YAML generation still emits a single protein chain plus one
-SMILES ligand. Running the database above as it stands produces four YAMLs
-and a `filtered_out.csv` with eight rows explaining the rest:
+All twelve rows parse, and **eleven are modelled**. The twelfth — imatinib
+against ABL1 — exceeds `MAX_PROTEIN_LENGTH`, a setting in
+`config/cluster_settings.py` (1000 residues by default), not a limit of the
+pipeline; raise it and all twelve run.
 
-- **seven rows** — the CCD and macromolecule ligands — are reported as
-  `required column 'Ligand SMILES' is empty`. Multi-entity YAML generation is
-  the next piece of work; until it lands, these rows are recorded rather than
-  modelled.
-- **one row** — imatinib against ABL1 — exceeds `MAX_PROTEIN_LENGTH`, which
-  is a setting in `config/cluster_settings.py` (1000 residues by default),
-  not a limit of the pipeline.
+Affinity is predicted for the small-molecule cases only. Boltz-2 accepts an
+affinity binder that is a `ligand` chain and rejects anything else, so the
+protein–protein, antibody, DNA and RNA cases are written without a
+`properties:` block rather than with one Boltz would refuse.
 
 Every input row ends up either generated or explained in `filtered_out.csv`.
 If those two numbers ever fail to add up to the number of rows you supplied,

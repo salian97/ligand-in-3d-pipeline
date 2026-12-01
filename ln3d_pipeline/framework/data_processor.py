@@ -31,16 +31,23 @@ class DataProcessor:
         
         self.csv_path = csv_path
         
-        # Try to read CSV with error handling for malformed files
+        # Read as text with no NA-sniffing, matching how ln3d_pipeline.parsers
+        # wrote this file. Letting pandas infer types here would undo that work
+        # one step later: an empty cell would come back as the float NaN, whose
+        # str() is the four-character string "nan" -- which reads as a real
+        # value to anything that does `str(cell).strip()`. A target identifier
+        # of "NA" would likewise become a missing value.
+        read_options = dict(dtype=str, keep_default_na=False)
         try:
-            self.df = pd.read_csv(csv_path)
+            self.df = pd.read_csv(csv_path, **read_options)
         except (pd.errors.ParserError, pd.errors.DtypeWarning) as e:
             # Try with additional error handling parameters
             try:
                 self.df = pd.read_csv(
                     csv_path,
                     on_bad_lines='skip',  # Skip problematic rows
-                    engine='python'  # Use Python engine which is more lenient
+                    engine='python',  # Use Python engine which is more lenient
+                    **read_options
                 )
             except Exception as e2:
                 raise ValueError(
