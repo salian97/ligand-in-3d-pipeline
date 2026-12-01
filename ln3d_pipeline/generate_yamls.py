@@ -20,11 +20,13 @@ import argparse
 import json
 import sys
 from pathlib import Path
+from typing import Optional
 
 from ln3d_pipeline.framework.config import BoltzConfig
 from ln3d_pipeline.framework.yaml_generator import BoltzYAMLGenerator
 
 from ln3d_pipeline.config import cluster_settings
+from ln3d_pipeline import conformers
 from ln3d_pipeline.filtering import (
     apply_filters,
     fill_smiles_from_inchi,
@@ -44,7 +46,7 @@ from ln3d_pipeline.schema import (
 )
 
 
-def run(run_dir: Path, input_db: Path) -> dict:
+def run(run_dir: Path, input_db: Path, *, generate_conformers: Optional[bool] = None) -> dict:
     run_dir = Path(run_dir)
     run_dir.mkdir(parents=True, exist_ok=True)
 
@@ -105,6 +107,26 @@ def run(run_dir: Path, input_db: Path) -> dict:
         t.value: sum(1 for r in resolved if r is t) for t in {r for r in resolved if r}
     }
 
+    # Free-ligand conformer ensembles (paper section 2.3). Driven off the
+    # *filtered* frame, so effort goes only to ligands this run is actually
+    # modelling, and once per unique ligand rather than once per pair -- the
+    # historical run's 18,932 pairs carry only 2,171 distinct ligands.
+    want_conformers = (
+        cluster_settings.GENERATE_CONFORMERS
+        if generate_conformers is None
+        else generate_conformers
+    )
+    if want_conformers:
+        ligands = conformers.small_molecule_ligands(generator.data_processor.get_data())
+        conformer_results = conformers.generate_all(
+            ligands,
+            run_dir / "consolidated" / "sdf",
+            n_conformers=cluster_settings.N_CONFORMERS,
+            seed=cluster_settings.CONFORMER_SEED,
+        )
+        conformers.write_report(conformer_results, run_dir / "conformers.csv")
+        stats["conformers"] = conformers.summarize(conformer_results)
+
     (run_dir / "stage_a_stats.json").write_text(json.dumps(stats, indent=2, default=str))
     (run_dir / "stage_a.SUCCESS").touch()
     return stats
@@ -120,9 +142,13 @@ def main() -> None:
         "--input-db", "--input-csv", required=True, type=Path, dest="input_db",
         help="Ligand/target database: .csv, .tsv, .json, .xml or .xlsx",
     )
+    parser.add_argument(
+        "--no-conformers", dest="generate_conformers", action="store_false", default=None,
+        help="Skip free-ligand conformer generation (see GENERATE_CONFORMERS)",
+    )
     args = parser.parse_args()
 
-    stats = run(args.run_dir, args.input_db)
+    stats = run(args.run_dir, args.input_db, generate_conformers=args.generate_conformers)
     print(json.dumps(stats, indent=2, default=str))
 
 
