@@ -93,17 +93,22 @@ with the reasoning in the commit message.
 
 ## Running the tests
 
-The 39 unit tests need no GPU, no Slurm allocation and no network. They are
+The unit tests need no GPU, no Slurm allocation and no network. They are
 short enough to run on a login node:
 
 ```sh
 python -m unittest discover -s tests
 ```
 
-Run them before every push. They cover the input parsers across all five
-formats, the canonical schema, multi-entity YAML generation, MSA keying and
-patching, consolidation, and an end-to-end Stage A→D smoke test against
-hand-built fake farm directories.
+Run them before every push. They cover the input parsers across every
+supported source including SQL, the canonical schema, multi-entity YAML
+generation, MSA keying and patching, free-ligand conformers, consolidation,
+and end-to-end Stage A→D smoke tests against hand-built fake farm
+directories.
+
+Some tests skip themselves when an optional extra is absent -- the SQL ones
+need `pip install 'ln3d-pipeline[mysql]'`. A skip is not a pass; if you are
+changing the parsers, install the extra so they actually run.
 
 Anything that genuinely needs a GPU, Slurm or Boltz is **not** covered by
 them. That gap is deliberate — see [Changes that need a real
@@ -165,7 +170,7 @@ Two conventions this repository holds to:
 Then open a pull request on Bitbucket against `main`. Before you do:
 
 ```sh
-python -m unittest discover -s tests   # all 39 must pass
+python -m unittest discover -s tests   # all must pass
 git diff --staged                      # read your own diff first
 git status                             # nothing stray, no account names
 ```

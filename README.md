@@ -5,8 +5,9 @@
 
 Automated Boltz-2 structure and binding-affinity prediction for
 ligand-target complexes at database scale, on Digital Research Alliance of
-Canada clusters. Supply a ligand/target database as CSV, TSV, JSON,
-XML or Excel, with at least `Ligand ID`, `Target ID` and `Target Sequence`
+Canada clusters. Supply a ligand/target database as CSV, TSV, JSON, XML or
+Excel, or read one straight out of MySQL, with at least
+`Ligand ID`, `Target ID` and `Target Sequence`
 columns; the pipeline reads whichever format it is into one canonical
 table (`ln3d_pipeline/parsers.py`), filters it, generates Boltz-2
 YAML inputs, runs them through META-Farm, retries reason-code-classified
@@ -34,7 +35,7 @@ project's `run_ledger.csv` so they're never redundantly recomputed.
 
 This repository is the **core** of the workflow the paper describes:
 
-- reading a ligand/target database as CSV, TSV, JSON, XML or Excel and
+- reading a ligand/target database as CSV, TSV, JSON, XML, Excel or SQL and
   normalising it to one canonical schema
 - free-ligand conformer generation (ETKDGv3 embedding, MMFF94 minimisation)
 - Boltz-2 input generation for five classes of complex
@@ -86,7 +87,9 @@ Then your own database:
 bin/submit_pipeline.sh path/to/database.xlsx --label my-run [--max-rounds 4]
 ```
 
-The database may be `.csv`, `.tsv`, `.json`, `.xml`, `.xlsx` or `.xlsm`.
+The database may be `.csv`, `.tsv`, `.json`, `.xml`, `.xlsx` or `.xlsm`, or
+a connection string such as `mysql+pymysql://user@host/dbname` given together
+with `--sql-query` (see [Reading from a database](#reading-from-a-database)).
 Headings are matched ignoring case, spaces, underscores and hyphens, so
 `Ligand ID`, `ligand_id` and `LIGAND-ID` are the same column, and the
 DrugBank-era headings (`DrugBank ID`, `Drug SMILES`, `UniProt ID`,
@@ -122,6 +125,29 @@ Every case is written to disk as `<n>_<ligand>_<target>.yaml`, so an
 underscore inside an identifier would make that filename impossible to read
 back. [`examples/README.md`](examples/README.md) documents every column in
 full, with a worked example in each supported format.
+
+### Reading from a database
+
+A ligand/target database can be read directly rather than exported first:
+
+```sh
+export LN3DP_DB_PASSWORD_FILE=~/.ln3dp-db-password    # chmod 600
+bin/submit_pipeline.sh mysql+pymysql://curator@db.example.org/drugbank \
+    --sql-query examples/sql/extract_drugbank.sql --label my-run
+```
+
+This needs the optional extra, `pip install 'ln3d-pipeline[mysql]'` (on an
+Alliance cluster, `pip install --no-index SQLAlchemy PyMySQL`). Any engine
+SQLAlchemy supports works; MySQL is simply the one the paper describes.
+
+**Never put the password in the connection string.** On a shared machine a
+command line is readable by every other user through `ps`, and your shell
+records it besides. Supply it through `LN3DP_DB_PASSWORD`, or
+`LN3DP_DB_PASSWORD_FILE` pointing at a file only you can read -- the pipeline
+refuses a password file that others can read.
+
+A database goes through exactly the same canonicalisation and validation as a
+file, so a bad identifier or a missing column is caught the same way.
 
 Prints `{"run_id", "run_dir", "round_1_job_ids", "state_file"}` and returns
 immediately (after a short, blocking filtering stage) -- everything else
