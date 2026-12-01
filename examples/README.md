@@ -60,9 +60,13 @@ inference will call an undeclared antibody a `protein`.
 
 ## Other formats
 
-`.xlsx` and `.xlsm` are read with the same rules. A **SQL database** should be
-exported to one of these formats first; `sql/extract_drugbank.sql` is a
-template showing the shape of query that produces the canonical headings.
+`.xlsx` and `.xlsm` are read with the same rules.
+
+A **SQL database** can be read directly -- pass a connection string such as
+`mysql+pymysql://user@host/dbname` together with `--sql-query`, which needs the
+optional `[mysql]` extra -- or exported to one of the file formats above first.
+Either way `sql/extract_drugbank.sql` shows the shape of query that produces
+the canonical headings.
 
 ## What these twelve rows exercise
 
