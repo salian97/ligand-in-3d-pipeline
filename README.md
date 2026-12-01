@@ -30,6 +30,31 @@ historical run is left untouched as a frozen artifact; see
 `scripts/migrate_legacy_run.py` for how its outcomes were folded into this
 project's `run_ledger.csv` so they're never redundantly recomputed.
 
+## Scope
+
+This repository is the **core** of the workflow the paper describes:
+
+- reading a ligand/target database as CSV, TSV, JSON, XML or Excel and
+  normalising it to one canonical schema
+- free-ligand conformer generation (ETKDGv3 embedding, MMFF94 minimisation)
+- Boltz-2 input generation for five classes of complex
+- unattended execution on an HPC cluster: META-Farm submission,
+  reason-coded retries, consolidation and a QA report
+
+**It does not install or implement the external predictors.** Boltz-2
+itself, AlphaFold2 and AlphaFold3, SWISS-MODEL, trRosettaRNA/SimRNA,
+HADDOCK3, ProABC-2, AutoDock Vina, and the validation tools (PoseBusters,
+DockQ, PRODIGY) are each installed and licensed separately by whoever runs
+the pipeline -- AlphaFold3 in particular requires a licence from Google
+DeepMind. Where one of them is used, it runs outside this pipeline and its
+output is supplied back as an ordinary input, through the same canonical
+schema as everything else.
+
+That boundary is deliberate: it keeps the orchestration layer independent
+of any single predictor's installation, licensing and hardware demands.
+`docs/environment.md` covers the Boltz-2 install this project was built and
+validated against.
+
 ## The Boltz-2 framework
 
 The YAML generation and META-Farm orchestration layer lives in
@@ -48,8 +73,17 @@ read that doc before a real run).
 
 ## Running a pipeline
 
+Try it against the bundled examples first -- twelve rows covering every
+ligand type, with no DrugBank data in them:
+
 ```sh
-bin/submit_pipeline.sh path/to/database.csv --label my-run [--max-rounds 4]
+bin/submit_pipeline.sh examples/mini_databases/example_database.csv --label first-run
+```
+
+Then your own database:
+
+```sh
+bin/submit_pipeline.sh path/to/database.xlsx --label my-run [--max-rounds 4]
 ```
 
 The database may be `.csv`, `.tsv`, `.json`, `.xml`, `.xlsx` or `.xlsm`.
@@ -58,6 +92,36 @@ Headings are matched ignoring case, spaces, underscores and hyphens, so
 DrugBank-era headings (`DrugBank ID`, `Drug SMILES`, `UniProt ID`,
 `Protein Sequence`) are still accepted. Columns the schema does not
 recognise are carried through to the results as source metadata.
+
+### Input schema
+
+Three columns are always required:
+
+| Column | Meaning |
+|---|---|
+| `Ligand ID` | Identifier for the ligand, unique within your database |
+| `Target ID` | Identifier for the target |
+| `Target Sequence` | The target's sequence, one letter per residue |
+
+Plus **one representation of the ligand**, which depends on its type:
+
+| `Ligand Type` | Give at least one of |
+|---|---|
+| `small_molecule` | `Ligand SMILES`, `Ligand CCD`, `Ligand InChI` |
+| `protein`, `antibody`, `dna`, `rna` | `Ligand Sequence` |
+
+Everything else is optional: `Ligand Name`, `Ligand InChIKey`,
+`Ligand Molecular Weight`, `Ligand Molecular Formula`. `Ligand Type` is
+itself optional and inferred from whichever representation a row carries --
+**except antibodies, which must be declared**, because an antibody and an
+ordinary protein drug are indistinguishable by inspection and route to
+different tools.
+
+`Ligand ID` and `Target ID` may contain only letters, digits, `.` and `-`.
+Every case is written to disk as `<n>_<ligand>_<target>.yaml`, so an
+underscore inside an identifier would make that filename impossible to read
+back. [`examples/README.md`](examples/README.md) documents every column in
+full, with a worked example in each supported format.
 
 Prints `{"run_id", "run_dir", "round_1_job_ids", "state_file"}` and returns
 immediately (after a short, blocking filtering stage) -- everything else
