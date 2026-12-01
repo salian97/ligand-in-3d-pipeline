@@ -102,8 +102,8 @@ to `<run_dir>/would_upload.csv` without contacting anything).
    failed to precompute (`msa_excluded_subdirs.csv`).
 4. **Stage C** (`ln3d_pipeline/orchestrate.py`) runs once round 1's
    farm finishes: classifies every case via
-   `ln3d_pipeline.framework.farm_status` + `config/retry_policy.py`, and either
-   submits Stage D or builds and submits the next retry round --
+   `ln3d_pipeline.framework.farm_status` +
+   `ln3d_pipeline/config/retry_policy.py`, and either submits Stage D or builds and submits the next retry round --
    self-chaining via `sbatch --dependency=afterany:...` up to
    `--max-rounds` times.
 5. **Stage D** (`ln3d_pipeline/consolidate_and_qa.py`) merges every
@@ -126,9 +126,9 @@ safely.
 ## Layout
 
 ```
-config/                  cluster_settings.py (the one file to edit for a
+ln3d_pipeline/            filtering, schema, run_ledger, Stage A-D drivers, uploader/
+ln3d_pipeline/config/     cluster_settings.py (the one file to edit for a
                           different account/resources/paths), retry_policy.py
-ln3d_pipeline/        filtering, schema, run_ledger, Stage A-D drivers, uploader/
 ln3d_pipeline/framework/  vendored Boltz-2 YAML generation + META-Farm layer
 slurm/                    sbatch templates for stages A/C/D/E
 bin/                      submit_pipeline.sh, query_run_status.sh

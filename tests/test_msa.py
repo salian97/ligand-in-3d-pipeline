@@ -14,7 +14,7 @@ from tempfile import TemporaryDirectory
 
 import yaml as pyyaml
 
-import config.cluster_settings as cs
+import ln3d_pipeline.config.cluster_settings as cs
 from ln3d_pipeline.framework.msa_handler import msa_key
 from ln3d_pipeline.framework.patch_msa_references import (
     patch_yaml_file,

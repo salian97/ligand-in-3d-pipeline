@@ -1,7 +1,7 @@
 """
 Stage C driver: after a round's farm finishes, classify every case via
-ln3d_pipeline.framework.farm_status + config.retry_policy, and either submit
-Stage D (consolidation) or build and submit the next retry round --
+ln3d_pipeline.framework.farm_status + ln3d_pipeline.config.retry_policy,
+and either submit Stage D (consolidation) or build the next retry round --
 self-chaining another Stage C invocation as a SLURM dependency.
 
 Invoked by slurm/stage_c_orchestrate.sh as:
@@ -24,7 +24,7 @@ from typing import Dict, List
 from ln3d_pipeline.framework import farm_status
 from ln3d_pipeline.framework.cleanup_batch_cache import already_consolidated_stems
 
-from config.cluster_settings import (
+from ln3d_pipeline.config.cluster_settings import (
     MAIL_TYPE,
     MAIL_USER,
     MEM_PER_TASK,
@@ -34,7 +34,7 @@ from config.cluster_settings import (
     RUNTIME_STAGE_D,
     SLURM_ACCOUNT,
 )
-from config.retry_policy import Decision, decide
+from ln3d_pipeline.config.retry_policy import Decision, decide
 from ln3d_pipeline import orchestration_state as state_mod
 from ln3d_pipeline.prepare_farm import build_farm, submit_farm
 from ln3d_pipeline.schema import pairs_in_subdir, parse_case_stem

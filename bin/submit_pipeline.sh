@@ -45,7 +45,7 @@ eval "$(python3 -m ln3d_pipeline.print_settings)"
 MAX_ROUNDS="${MAX_ROUNDS:-$DEFAULT_MAX_ROUNDS}"
 
 RUN_ID="${LABEL}-$(date +%Y%m%d-%H%M%S)"
-RUN_DIR="$(python3 -c "from config.cluster_settings import RUNS_ROOT; print(RUNS_ROOT)")/$RUN_ID"
+RUN_DIR="$(python3 -c "from ln3d_pipeline.config.cluster_settings import RUNS_ROOT; print(RUNS_ROOT)")/$RUN_ID"
 mkdir -p "$RUN_DIR"
 
 echo "[submit_pipeline] run_id=$RUN_ID run_dir=$RUN_DIR max_rounds=$MAX_ROUNDS" >&2

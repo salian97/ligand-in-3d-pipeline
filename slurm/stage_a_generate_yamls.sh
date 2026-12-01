@@ -14,7 +14,7 @@
 #
 # The #SBATCH directives above are only fallback defaults for running this
 # script directly -- bin/submit_pipeline.sh passes the real values from
-# config/cluster_settings.py as explicit sbatch CLI overrides instead.
+# ln3d_pipeline/config/cluster_settings.py as explicit sbatch CLI overrides instead.
 #
 # Usage: sbatch --wait stage_a_generate_yamls.sh <RUN_DIR> <INPUT_DB>
 set -euo pipefail

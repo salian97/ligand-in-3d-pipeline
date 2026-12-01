@@ -8,7 +8,7 @@ easy to lose time to.
 ## Setting up the venv
 
 Two things matter for getting RDKit and Python set up correctly, both
-already reflected in `config/cluster_settings.py`'s `MODULES` list:
+already reflected in `ln3d_pipeline/config/cluster_settings.py`'s `MODULES` list:
 
 1. **RDKit is not a pip package here.** The wheelhouse ships a deliberate
    dummy `rdkit` wheel that refuses to install and tells you to load the
@@ -43,7 +43,7 @@ pip install --no-index -r requirements.txt   # does NOT include rdkit, see requi
 pip install --no-index boltz                  # confirmed available in the wheelhouse
 ```
 
-`config/cluster_settings.py`'s `MODULES` and `VENV_PATH` already reflect
+`ln3d_pipeline/config/cluster_settings.py`'s `MODULES` and `VENV_PATH` already reflect
 this exact recipe — this doc exists so the *why* behind that module list
 isn't a mystery later.
 

@@ -9,7 +9,7 @@ with a structured, multi-rule, auditable record.
 
 Runtime/environment failures (GPU OOM, MSA server errors) are deliberately
 NOT handled here — those are classified at retry time by
-config.retry_policy, not rejected upfront, since they're not properties of
+ln3d_pipeline.config.retry_policy, not rejected upfront, since they're not properties of
 the input row.
 """
 

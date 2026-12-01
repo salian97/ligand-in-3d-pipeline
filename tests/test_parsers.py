@@ -334,7 +334,7 @@ class StageAIntegrationTest(unittest.TestCase):
     def setUp(self):
         self._tmp = TemporaryDirectory()
         self.work = Path(self._tmp.name)
-        import config.cluster_settings as cs
+        import ln3d_pipeline.config.cluster_settings as cs
         self._cs = cs
         self._orig = (cs.STATE_DIR, cs.RUN_LEDGER_PATH, cs.MAX_PROTEIN_LENGTH)
         cs.STATE_DIR = self.work / "state"
