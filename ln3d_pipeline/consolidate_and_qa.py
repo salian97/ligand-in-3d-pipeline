@@ -233,7 +233,20 @@ def write_qa_report(
         writer.writeheader()
         for row in input_rows:
             pair = (row[LIGAND_ID_COLUMN], row[TARGET_ID_COLUMN])
-            if pair in cif_paths and by_pair.get(pair, {}).get("affinity_pred_value"):
+            # A structure on disk is the whole test. Affinity is deliberately
+            # NOT required here: Boltz predicts it only for a `ligand` chain, so
+            # a protein, antibody, DNA or RNA ligand completes without one, and
+            # demanding it used to send every such case to UNRESOLVED below --
+            # losing real results, and with them Stage E, which uploads only
+            # SUCCESS rows.
+            #
+            # Nothing is weakened by dropping the check, because the affinity
+            # expectation is already enforced upstream where it belongs:
+            # consolidate_case_result.consolidate_one refuses to write a row at
+            # all while a case that *asked* for affinity is still missing it
+            # (wants_affinity = record["affinity"] is not None). So a pair can
+            # only reach cif_paths having satisfied whatever it asked for.
+            if pair in cif_paths:
                 status, reason, round_ = "SUCCESS", "", ""
             elif pair in filtered:
                 status, reason, round_ = filtered[pair]["status"], filtered[pair]["reason"], filtered[pair]["round"]
