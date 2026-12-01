@@ -25,14 +25,22 @@ from ln3d_pipeline.framework.config import BoltzConfig
 from ln3d_pipeline.framework.yaml_generator import BoltzYAMLGenerator
 
 from config import cluster_settings
-from ln3d_pipeline.filtering import apply_filters, write_filtered_out_report
-from ln3d_pipeline.parsers import load_table
+from ln3d_pipeline.filtering import (
+    apply_filters,
+    fill_smiles_from_inchi,
+    write_filtered_out_report,
+)
+from ln3d_pipeline.parsers import load_table, order_columns
 from ln3d_pipeline.run_ledger import RunLedger
 from ln3d_pipeline.schema import (
+    LIGAND_CCD_COLUMN,
     LIGAND_ID_COLUMN,
+    LIGAND_SEQUENCE_COLUMN,
     LIGAND_SMILES_COLUMN,
+    LIGAND_TYPE_COLUMN,
     TARGET_ID_COLUMN,
     TARGET_SEQUENCE_COLUMN,
+    resolve_ligand_type,
 )
 
 
@@ -46,6 +54,21 @@ def run(run_dir: Path, input_db: Path) -> dict:
     # one spelling from one format, and none of it knows or cares that the
     # input might have been XML.
     frame = load_table(input_db)
+
+    # An InChI is a representation the schema accepts but Boltz cannot read,
+    # so convert it once, here, rather than teaching the YAML generator
+    # chemistry.
+    frame, n_from_inchi, n_bad_inchi = fill_smiles_from_inchi(frame)
+
+    # Write the routing decision into input.csv rather than leaving it
+    # implicit. A row that declares its type keeps it, normalised to the
+    # canonical spelling; a row that does not gets the type inferred from
+    # whichever representation it carries, and "" when even that is
+    # impossible -- which the representation filter then reports.
+    resolved = [resolve_ligand_type(row) for row in frame.to_dict("records")]
+    frame[LIGAND_TYPE_COLUMN] = [t.value if t is not None else "" for t in resolved]
+    frame = order_columns(frame)
+
     local_csv = run_dir / "input.csv"
     frame.to_csv(local_csv, index=False)
 
@@ -57,6 +80,9 @@ def run(run_dir: Path, input_db: Path) -> dict:
         protein_seq_column=TARGET_SEQUENCE_COLUMN,
         ligand_id_column=LIGAND_ID_COLUMN,
         ligand_smiles_column=LIGAND_SMILES_COLUMN,
+        ligand_type_column=LIGAND_TYPE_COLUMN,
+        ligand_sequence_column=LIGAND_SEQUENCE_COLUMN,
+        ligand_ccd_column=LIGAND_CCD_COLUMN,
         enable_msa=False,  # MSAs are patched in later by patch_msa_references.py
         verbose=True,
     )
@@ -73,6 +99,11 @@ def run(run_dir: Path, input_db: Path) -> dict:
 
     stats = generator.generate()
     stats["n_filtered_out"] = len(generator.data_processor.dropped_log)
+    stats["n_smiles_from_inchi"] = n_from_inchi
+    stats["n_unreadable_inchi"] = n_bad_inchi
+    stats["ligand_types"] = {
+        t.value: sum(1 for r in resolved if r is t) for t in {r for r in resolved if r}
+    }
 
     (run_dir / "stage_a_stats.json").write_text(json.dumps(stats, indent=2, default=str))
     (run_dir / "stage_a.SUCCESS").touch()

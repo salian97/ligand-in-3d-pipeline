@@ -1,5 +1,5 @@
 """
-Concrete DrugBank-vs-UniProt filter rules, applied in Stage A before YAML
+Concrete ligand/target filter rules, applied in Stage A before YAML
 generation.
 
 Every rejected row is logged with a reason via DataProcessor.drop_where, and
@@ -21,11 +21,50 @@ from rdkit import Chem
 from ln3d_pipeline.framework.data_processor import DataProcessor
 from ln3d_pipeline.run_ledger import RunLedger
 from ln3d_pipeline.schema import (
-    LIGAND_SMILES_COLUMN,
+    LIGAND_CCD_COLUMN,
     LIGAND_ID_COLUMN,
-    TARGET_SEQUENCE_COLUMN,
+    LIGAND_INCHI_COLUMN,
+    LIGAND_SMILES_COLUMN,
     TARGET_ID_COLUMN,
+    TARGET_SEQUENCE_COLUMN,
+    LigandType,
+    required_ligand_columns,
+    resolve_ligand_type,
 )
+
+
+def fill_smiles_from_inchi(frame):
+    """Give small-molecule rows that carry only an InChI an equivalent SMILES.
+
+    The schema accepts an InChI as a ligand representation, but Boltz accepts
+    only SMILES or a CCD code, so without this a row the schema calls valid
+    would reach the YAML generator with nothing it can build. Rows that
+    already have a SMILES or a CCD code are untouched, and an InChI RDKit
+    cannot read is left alone to be reported by the representation filter.
+
+    Returns (frame, n_converted, n_unreadable).
+    """
+    if LIGAND_INCHI_COLUMN not in frame.columns:
+        return frame, 0, 0
+    if LIGAND_SMILES_COLUMN not in frame.columns:
+        frame[LIGAND_SMILES_COLUMN] = ""
+
+    converted = unreadable = 0
+    for index, row in frame.iterrows():
+        if str(row.get(LIGAND_SMILES_COLUMN, "") or "").strip():
+            continue
+        if str(row.get(LIGAND_CCD_COLUMN, "") or "").strip():
+            continue
+        inchi = str(row.get(LIGAND_INCHI_COLUMN, "") or "").strip()
+        if not inchi:
+            continue
+        mol = Chem.MolFromInchi(inchi)
+        if mol is None:
+            unreadable += 1
+            continue
+        frame.at[index, LIGAND_SMILES_COLUMN] = Chem.MolToSmiles(mol)
+        converted += 1
+    return frame, converted, unreadable
 
 
 def _is_invalid_smiles(smiles) -> bool:
@@ -60,11 +99,14 @@ def apply_filters(
         f"protein sequence longer than {max_protein_length} residues",
     )
 
-    data_processor.drop_where(
-        LIGAND_SMILES_COLUMN,
-        _is_invalid_smiles,
-        "drug SMILES not parseable by RDKit",
-    )
+    # A row must carry the representation its ligand type calls for before
+    # anything can be built from it. Checked here, with a reason, rather than
+    # left to fail in the YAML generator, where it would be a crash.
+    _drop_without_ligand_representation(data_processor)
+
+    # Only rows that actually use a SMILES are asked to have a parseable one:
+    # a protein, nucleic-acid or CCD ligand has no SMILES to parse.
+    _drop_unparseable_smiles(data_processor)
 
     # Rule 5 needs both DrugBank ID and UniProt ID together, which
     # drop_where (single-column) can't express directly — see
@@ -72,6 +114,68 @@ def apply_filters(
     _drop_already_settled(data_processor, run_ledger)
 
     return data_processor
+
+
+def _drop_without_ligand_representation(data_processor: DataProcessor) -> None:
+    """Drop rows whose ligand type has no representation to build from.
+
+    A small molecule needs a SMILES, a CCD code or an InChI; a protein,
+    antibody, DNA or RNA ligand needs a sequence. A row that declares no type
+    and fills none of them cannot be routed at all.
+    """
+    df = data_processor.df
+    if df.empty:
+        return
+
+    def problem(row) -> str:
+        ligand_type = resolve_ligand_type(row)
+        if ligand_type is None:
+            return (
+                "row gives no usable ligand: it has no Ligand Type and none of "
+                "Ligand SMILES/Ligand CCD/Ligand InChI/Ligand Sequence is filled in"
+            )
+        needed = required_ligand_columns(ligand_type)
+        if any(str(row.get(column, "") or "").strip() for column in needed):
+            return ""
+        return (
+            f"Ligand Type '{ligand_type.value}' needs one of "
+            f"{', '.join(needed)}, and none is filled in"
+        )
+
+    problems = df.apply(problem, axis=1)
+    for (_, row), reason in zip(df.iterrows(), problems):
+        if reason:
+            data_processor.dropped_log.append(
+                {"row": row.to_dict(), "column": "Ligand Type", "reason": reason}
+            )
+    data_processor.df = df[problems == ""].reset_index(drop=True)
+
+
+def _drop_unparseable_smiles(data_processor: DataProcessor) -> None:
+    """Rule 3, restricted to rows whose ligand really is a SMILES.
+
+    An empty SMILES is not a bad SMILES -- for a CCD or macromolecular ligand
+    there is simply nothing there to parse, and RDKit returns an empty
+    molecule rather than None for "", which would read as valid anyway.
+    """
+    df = data_processor.df
+    if df.empty:
+        return
+
+    def is_bad(row) -> bool:
+        if resolve_ligand_type(row) is not LigandType.SMALL_MOLECULE:
+            return False
+        smiles = str(row.get(LIGAND_SMILES_COLUMN, "") or "").strip()
+        return bool(smiles) and _is_invalid_smiles(smiles)
+
+    mask = df.apply(is_bad, axis=1)
+    for _, row in df[mask].iterrows():
+        data_processor.dropped_log.append({
+            "row": row.to_dict(),
+            "column": LIGAND_SMILES_COLUMN,
+            "reason": "ligand SMILES not parseable by RDKit",
+        })
+    data_processor.df = df[~mask].reset_index(drop=True)
 
 
 def _drop_already_settled(data_processor: DataProcessor, run_ledger: RunLedger) -> None:

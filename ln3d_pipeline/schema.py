@@ -178,6 +178,21 @@ def infer_ligand_type(row: dict) -> LigandType:
     )
 
 
+def resolve_ligand_type(row: dict) -> Optional[LigandType]:
+    """infer_ligand_type, but None instead of an exception when the row does
+    not say and cannot be read.
+
+    Stage A uses this to fill the column in for every row it can, so the
+    resolved type is visible in the run's input.csv. A row it cannot resolve
+    is a filtering decision -- it gets dropped with a reason -- rather than
+    something that should stop the whole run.
+    """
+    try:
+        return infer_ligand_type(row)
+    except ValueError:
+        return None
+
+
 def required_ligand_columns(ligand_type: LigandType) -> tuple:
     """The representation columns a row of this type must fill at least one of."""
     return LIGAND_REPRESENTATION_COLUMNS[ligand_type]

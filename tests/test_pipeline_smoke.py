@@ -82,8 +82,15 @@ class PipelineSmokeTest(unittest.TestCase):
         with open(self.run_dir / "input.csv") as f:
             headings = next(csv.reader(f))
         self.assertEqual(
-            headings, ["Ligand ID", "Ligand SMILES", "Target ID", "Target Sequence"]
+            headings,
+            ["Ligand ID", "Ligand Type", "Ligand SMILES", "Target ID", "Target Sequence"],
         )
+        # Ligand Type was not in the input file at all: Stage A resolved it
+        # from the SMILES each row carries and recorded the decision.
+        with open(self.run_dir / "input.csv") as f:
+            self.assertTrue(
+                all(r["Ligand Type"] == "small_molecule" for r in csv.DictReader(f))
+            )
 
         # Spelling of a heading should not matter: case, spaces, underscores
         # and hyphens all fold away, which is what lets JSON and XML inputs
@@ -92,21 +99,23 @@ class PipelineSmokeTest(unittest.TestCase):
             self.assertEqual(canonical_heading(spelling), "Ligand ID")
         self.assertIsNone(canonical_heading("Some Source Specific Column"))
 
-    def test_rows_with_an_empty_required_column_are_reported_not_vanished(self):
+    def test_every_input_row_is_either_generated_or_explained(self):
         """Stage A must account for every input row. A ligand given as a CCD
-        code or a sequence rather than a SMILES cannot be modelled by this
-        build, but it has to leave a record of why it was dropped."""
+        code or a sequence is now modelled rather than dropped; one that gives
+        no representation at all still has to leave a reason behind."""
         from ln3d_pipeline.generate_yamls import run as stage_a_run
 
         db = self.work / "mixed.csv"
         with open(db, "w", newline="") as f:
             writer = csv.writer(f)
             writer.writerow(["Ligand ID", "Ligand SMILES", "Ligand CCD",
+                             "Ligand Sequence", "Ligand Type",
                              "Target ID", "Target Sequence"])
             writer.writerows([
-                ("LIG001", "CC(=O)Oc1ccccc1C(=O)O", "", "P00001", "MKVLWAALLVTFLAGCAKAK"),
-                ("LIG002", "", "HEM", "P00002", "MKVLWAALLVTFLAGCAKAK"),
-                ("LIG003", "", "ATP", "P00003", "MKVLWAALLVTFLAGCAKAK"),
+                ("LIG001", "CC(=O)Oc1ccccc1C(=O)O", "", "", "", "P00001", "MKVLWAALLVTFLAGCAKAK"),
+                ("LIG002", "", "HEM", "", "", "P00002", "MKVLWAALLVTFLAGCAKAK"),
+                ("LIG003", "", "", "GIVEQCCTSICSLYQLENYCN", "protein", "P00003", "MKVLWAALLVTFLAGCAKAK"),
+                ("LIG004", "", "", "", "", "P00004", "MKVLWAALLVTFLAGCAKAK"),
             ])
 
         stats = stage_a_run(self.run_dir, db)
@@ -114,12 +123,13 @@ class PipelineSmokeTest(unittest.TestCase):
         with open(self.run_dir / "filtered_out.csv") as f:
             dropped = list(csv.DictReader(f))
         self.assertEqual(
-            stats["total_files"] + len(dropped), 3,
+            stats["total_files"] + len(dropped), 4,
             "every input row must end up either generated or explained",
         )
-        self.assertEqual({d["Ligand ID"] for d in dropped}, {"LIG002", "LIG003"})
-        for entry in dropped:
-            self.assertIn("Ligand SMILES", entry["reason"])
+        # The SMILES, CCD and protein-sequence rows are all modellable now.
+        self.assertEqual(stats["total_files"], 3)
+        # Only the row that gives no ligand at all is dropped.
+        self.assertEqual([d["Ligand ID"] for d in dropped], ["LIG004"])
 
     def test_ligand_type_is_inferred_but_can_be_overridden(self):
         from ln3d_pipeline.schema import LigandType, infer_ligand_type
