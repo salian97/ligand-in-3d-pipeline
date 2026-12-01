@@ -56,6 +56,35 @@ of any single predictor's installation, licensing and hardware demands.
 `docs/environment.md` covers the Boltz-2 install this project was built and
 validated against.
 
+To see what is usable on your machine and what is missing:
+
+```sh
+ln3dp-doctor                 # or: python -m ln3d_pipeline.doctor
+```
+
+It reports every core requirement, every connector and every optional
+feature, with the exact command to install anything absent. `--strict` exits
+non-zero when something required is missing, for use in a job script.
+
+Optional connectors install as extras:
+
+| Extra | Installs | For |
+|---|---|---|
+| `mysql` | SQLAlchemy, PyMySQL | reading a database directly |
+| `validation` | PoseBusters, DockQ, PRODIGY | structure quality assessment (§2.10) |
+| `antibody` | HADDOCK3 | antibody–antigen docking (§2.9) |
+
+```sh
+pip install 'ln3d-pipeline[all]'
+```
+
+Two caveats the doctor will also tell you. **HADDOCK3 and PRODIGY require
+numpy ≥ 2, while Boltz-2 runs on numpy 1.26** — install `antibody` in a
+separate virtualenv from the one running Boltz, or the GPU stage breaks. And
+**proABC-2 has no extra**: it pins TensorFlow 1.14 and Python 3.7 and its
+repository is archived, so the published container is the only route
+(`apptainer pull ghcr.io/haddocking/proabc-2:latest`).
+
 ## The Boltz-2 framework
 
 The YAML generation and META-Farm orchestration layer lives in
