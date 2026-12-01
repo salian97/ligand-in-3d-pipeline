@@ -11,13 +11,34 @@ The project has two homes, and they are not equal:
 
 | | Role | Push here? |
 |---|---|---|
-| [Bitbucket](https://bitbucket.org/wishartlab/drugbank-in-3d-pipeline) (`origin`) | **Source of truth.** All development happens here. | Yes |
+| [Bitbucket](https://bitbucket.org/wishartlab/ligand-in-3d-pipeline) (`origin`) | **Source of truth.** All development happens here. | Yes |
 | [GitHub](https://github.com/salian97/ligand-in-3d-pipeline) (`github`) | Public, read-only mirror. Carries `main` and release tags only. | **No** |
 
 The mirror exists so the pipeline is publicly installable and so releases can
 be archived by Zenodo for a citable DOI. Pushing to it directly would make the
 two diverge, and the next mirror push would then be rejected. Always push to
 `origin`.
+
+### Authentication
+
+**Use SSH, not HTTPS.** Atlassian retired Bitbucket app passwords on 9 June
+2026, so git over HTTPS now fails with HTTP 410 for anyone still using one,
+and the API tokens that replaced them expire after at most a year. SSH keys
+are unaffected by both.
+
+Note the hostname: Bitbucket moved git-over-SSH off `bitbucket.org` and onto
+`ssh.bitbucket.org`, with the old host switched off for good on 10 December
+2026. `bitbucket.org` still serves the website and HTTPS; it just no longer
+answers SSH.
+
+```sh
+ssh-keygen -t ed25519 -C "$USER@$(hostname -s)"   # skip if you already have a key
+cat ~/.ssh/id_ed25519.pub                          # add this under Personal settings -> SSH keys
+ssh -T git@ssh.bitbucket.org                       # should say "authenticated via ssh key"
+```
+
+If an existing clone of yours still points at the old host, repoint it with
+`git remote set-url origin git@ssh.bitbucket.org:wishartlab/ligand-in-3d-pipeline.git`.
 
 ## Set-up on the cluster
 
@@ -40,8 +61,8 @@ python -c "from rdkit import Chem; print(Chem.MolFromSmiles('CCO'))"
 
 # 4. Install. requirements.txt deliberately does NOT list rdkit -- the
 #    wheelhouse ships a dummy rdkit wheel that refuses to install.
-git clone https://bitbucket.org/wishartlab/drugbank-in-3d-pipeline.git
-cd drugbank-in-3d-pipeline
+git clone git@ssh.bitbucket.org:wishartlab/ligand-in-3d-pipeline.git
+cd ligand-in-3d-pipeline
 pip install --no-index -r requirements.txt
 pip install --no-index boltz          # only needed if you will run predictions
 pip install -e . --no-deps            # optional; see pyproject.toml
