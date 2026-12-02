@@ -70,22 +70,26 @@ class FarmDiscoveryTest(unittest.TestCase):
         """The regression this registry exists for. A hardcoded
         'boltz2_farm*' glob could never have seen this directory."""
 
+        # A prefix belonging to no real backend. This test originally used
+        # "haddock3_farm" and started failing the moment HADDOCK3 was genuinely
+        # registered -- which is the mechanism working, but makes a poor
+        # fixture.
         class FakePredictor(Predictor):
             name = "fake"
             role = "a second backend"
-            farm_prefix = "haddock3_farm"
+            farm_prefix = "imaginary_farm"
 
             def availability(self):
                 return Availability(name=self.name, installed=True, version="0")
 
-        self._make("round_1/boltz2_farm", "round_1/haddock3_farm")
+        self._make("round_1/boltz2_farm", "round_1/imaginary_farm")
 
         before = [p.name for p in farm_directories(self.run_dir)]
         self.assertEqual(before, ["boltz2_farm"], "not registered yet")
 
         PREDICTORS["fake"] = FakePredictor()
         after = [p.name for p in farm_directories(self.run_dir)]
-        self.assertEqual(sorted(after), ["boltz2_farm", "haddock3_farm"])
+        self.assertEqual(sorted(after), ["boltz2_farm", "imaginary_farm"])
 
     def test_a_farm_matched_by_two_prefixes_is_returned_once(self):
         class OverlappingPredictor(Predictor):
@@ -112,15 +116,19 @@ class RegistryTest(unittest.TestCase):
         self.assertIn('"boltz2_farm"', source)
         self.assertEqual(PREDICTORS["boltz"].farm_prefix, "boltz2_farm")
 
-    def test_boltz_currently_handles_every_ligand_type(self):
-        """Until the HADDOCK3 connector lands, everything routes to Boltz-2 --
-        which is itself manuscript edit item 1, since section 2.9 says
-        antibodies do not."""
-        for ligand_type in ("small_molecule", "protein", "antibody", "dna", "rna"):
+    def test_only_boltz_handles_the_non_antibody_types(self):
+        for ligand_type in ("small_molecule", "protein", "dna", "rna"):
             with self.subTest(ligand_type=ligand_type):
                 self.assertEqual(
                     [p.name for p in predictors_for(ligand_type)], ["boltz"]
                 )
+
+    def test_haddock3_declares_antibodies(self):
+        """What a connector declares is what the TOOL can do. The pipeline's
+        actual routing still sends antibodies to Boltz-2 until the farm work
+        lands -- which is manuscript edit item 1, and is why both appear
+        here for now."""
+        self.assertIn("haddock3", [p.name for p in predictors_for("antibody")])
 
     def test_a_connector_restricted_to_some_types_applies_only_to_those(self):
         class SmallMoleculeOnly(Validator):
