@@ -4,7 +4,7 @@ Structure quality assessment: PoseBusters, DockQ and PRODIGY.
 These are the cheap half of the connector interface. A validator reads a
 structure that already exists on disk and reports columns about it -- no
 scheduler, no GPU, no retry policy, no farm. They run against
-`consolidated/cif/` after a run has finished, which is why they could be
+`consolidated/structures/` after a run has finished, which is why they could be
 built before the predictor half of the interface was settled.
 
 Each covers a different claim in section 2.10 of the paper, and each applies

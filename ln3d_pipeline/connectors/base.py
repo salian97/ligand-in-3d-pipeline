@@ -271,7 +271,7 @@ class Validator(Connector):
     """A tool that reads a finished structure and reports columns about it.
 
     Validators need no scheduler, no GPU and no retry policy: they run inside
-    Stage D against `consolidated/cif/`, which is why they are the cheap half
+    Stage D against `consolidated/structures/`, which is why they are the cheap half
     of this interface and the half that gets filled in first.
     """
 
