@@ -59,7 +59,8 @@ validated against.
 To see what is usable on your machine and what is missing:
 
 ```sh
-ln3dp-doctor                 # or: python -m ln3d_pipeline.doctor
+python -m ln3d_pipeline.doctor    # always works from a checkout
+ln3dp-doctor                      # short form, after `pip install -e . --no-deps`
 ```
 
 It reports every core requirement, every connector and every optional
