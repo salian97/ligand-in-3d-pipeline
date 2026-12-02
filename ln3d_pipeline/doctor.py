@@ -82,6 +82,8 @@ def report() -> Tuple[List[str], bool]:
         detail = connector.role
         if connector.paper_section:
             detail = f"{detail}  (paper {connector.paper_section})"
+        if connector.environment.value != "in_process":
+            detail = f"[{connector.environment.value}] {detail}"
         connector_rows.append((state.name, detail, state.status, state.installed))
         if not state.installed and state.remedy:
             remedies.append((state.name, state.remedy))
