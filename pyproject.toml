@@ -72,7 +72,12 @@ mysql = ["SQLAlchemy>=2", "PyMySQL>=1"]
 
 # Structure quality assessment (paper section 2.10). All pure Python, all
 # post-hoc on finished structures, so none of them needs a GPU or a scheduler.
-validation = ["posebusters>=0.6", "DockQ>=2", "prodigy-prot>=2"]
+# prodigy-prot is pinned below 2.5 deliberately: from 2.5 it requires
+# numpy>=2, while Boltz-2 in the Alliance wheelhouse runs on numpy 1.26 and
+# DockQ requires numpy<2. Installed unpinned and on its own, it silently
+# upgrades numpy and breaks the GPU stage. Verified: these three install
+# together into the Boltz venv leaving numpy at 1.26.4.
+validation = ["posebusters>=0.6", "DockQ>=2", "prodigy-prot>=2,<2.5", "biopython>=1.80"]
 
 # Antibody-antigen docking (paper section 2.9). haddock3 ships a pre-built CNS
 # for linux-x86_64 and CNS is free for non-profit use, so no licence request is

@@ -212,6 +212,38 @@ sbatch slurm/stage_e_upload.sh --run-dir <run_dir> --uploader rest
 (defaults to `--uploader dryrun`, which writes what it would have uploaded
 to `<run_dir>/would_upload.csv` without contacting anything).
 
+## Assessing the structures
+
+Structure quality assessment (§2.10) runs as a separate stage, after
+consolidation and against the structures already on disk. It needs no GPU, no
+Slurm allocation and no network, so it is cheap to re-run:
+
+```sh
+python -m ln3d_pipeline.validate --run-dir <run_dir>
+python -m ln3d_pipeline.validate --run-dir <run_dir> --reference-dir refs/
+```
+
+Three tools, each routed by `Ligand Type`, writing one row per structure to
+`consolidated/validation.csv`:
+
+| Tool | Reports | Applies to | Needs a reference? |
+|---|---|---|---|
+| **PoseBusters** | pose physical validity — geometry, stereochemistry, ring planarity, internal clashes | small molecules | no |
+| **PRODIGY** | predicted binding free energy and *K*<sub>d</sub> | protein, antibody | no |
+| **DockQ** | interface quality and CAPRI class | all macromolecular | **yes** |
+
+That routing is not cosmetic: PRODIGY models protein–protein interfaces and
+raises when handed a one-residue small-molecule chain, so it is never offered
+one. DockQ compares against an experimental counterpart — supply
+`--reference-dir` holding `<Ligand ID>_<Target ID>.cif` or `.pdb`; structures
+without one record that and the stage carries on.
+
+Every structure gets a row whether or not anything ran, and a tool that
+declines (DockQ with no reference) is recorded separately from one that
+failed, so a column of blanks is never mistaken for a column of measurements.
+Install with `pip install 'ln3d-pipeline[validation]'`; `ln3dp-doctor` reports
+which are present.
+
 ## How a run works
 
 1. **Stage A** (`ln3d_pipeline/generate_yamls.py`) -- reads the input

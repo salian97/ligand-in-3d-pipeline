@@ -131,10 +131,21 @@ class RegistryTest(unittest.TestCase):
         self.assertTrue(connector.applies_to("small_molecule"))
         self.assertFalse(connector.applies_to("antibody"))
 
-    def test_no_validators_are_registered_yet(self):
-        """Guards the sequencing: validators arrive with their own phase, and
-        an empty registry here is a fact, not an oversight."""
-        self.assertEqual(VALIDATORS, {})
+    def test_the_validators_are_registered(self):
+        self.assertEqual(
+            sorted(VALIDATORS), ["dockq", "posebusters", "prodigy"]
+        )
+
+    def test_validators_route_by_ligand_type(self):
+        """Routing is not cosmetic. prodigy-prot scores protein-protein
+        interfaces and raises deep inside Biopython when handed a
+        one-residue small-molecule chain, so it must never be offered one."""
+        from ln3d_pipeline.connectors import validators_for
+
+        self.assertEqual([v.name for v in validators_for("small_molecule")], ["posebusters"])
+        self.assertEqual(sorted(v.name for v in validators_for("protein")), ["dockq", "prodigy"])
+        self.assertEqual(sorted(v.name for v in validators_for("antibody")), ["dockq", "prodigy"])
+        self.assertEqual([v.name for v in validators_for("dna")], ["dockq"])
 
 
 class AvailabilityTest(unittest.TestCase):
