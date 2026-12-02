@@ -59,7 +59,8 @@ validated against.
 To see what is usable on your machine and what is missing:
 
 ```sh
-ln3dp-doctor                 # or: python -m ln3d_pipeline.doctor
+python -m ln3d_pipeline.doctor    # always works from a checkout
+ln3dp-doctor                      # short form, after `pip install -e . --no-deps`
 ```
 
 It reports every core requirement, every connector and every optional
@@ -78,12 +79,37 @@ Optional connectors install as extras:
 pip install 'ln3d-pipeline[all]'
 ```
 
-Two caveats the doctor will also tell you. **HADDOCK3 and PRODIGY require
-numpy ≥ 2, while Boltz-2 runs on numpy 1.26** — install `antibody` in a
-separate virtualenv from the one running Boltz, or the GPU stage breaks. And
-**proABC-2 has no extra**: it pins TensorFlow 1.14 and Python 3.7 and its
-repository is archived, so the published container is the only route
-(`apptainer pull ghcr.io/haddocking/proabc-2:latest`).
+### How each tool is reached
+
+Not every tool can share this project's environment, and the reasons differ.
+`ln3dp-doctor` tags each one with how it is reached, and prints the command
+to set it up:
+
+| Mode | Isolates | Tools |
+|---|---|---|
+| in-process | nothing — shares our interpreter | Boltz-2, PoseBusters, DockQ, PRODIGY |
+| `[venv]` | Python packages | **HADDOCK3** |
+| `[container]` | OS libraries **and the interpreter** | **proABC-2** |
+
+**HADDOCK3 needs its own virtualenv** because it requires numpy ≥ 2, while
+Boltz-2 here runs on 1.26 and DockQ pins numpy < 2. Same interpreter,
+incompatible packages — so `pip install 'ln3d-pipeline[antibody]'` goes into a
+*separate* venv, never the one running Boltz.
+
+**proABC-2 cannot use a virtualenv at all.** It pins TensorFlow 1.14 and
+Python 3.7; this cluster has no Python 3.7, so there is no interpreter to
+build a venv around. Its published container is the only route, and it must be
+pulled on a login node since compute nodes have no internet.
+
+This is the same arrangement every workflow system of this kind uses —
+Nextflow declares a container per process, Snakemake an environment per rule —
+and it is why `ln3d_pipeline` itself depends only on pandas, pyyaml, numpy,
+requests and openpyxl. The orchestrator stays light; the tools stay apart.
+
+One consequence worth knowing if you extend this: a subprocess that inherits
+`PYTHONPATH` or `VIRTUAL_ENV` finds our packages first, which silently undoes
+the isolation. Every call into another environment goes through a helper that
+scrubs those first.
 
 ## The Boltz-2 framework
 

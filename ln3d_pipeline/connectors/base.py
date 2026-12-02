@@ -23,10 +23,114 @@ Importing Boltz pulls in torch and CUDA, which is not something a command
 whose whole job is to print a table should do.
 """
 
+import os
+import shutil
+import subprocess
 from dataclasses import dataclass
+from enum import Enum
 from importlib.metadata import PackageNotFoundError, version
 from importlib.util import find_spec
-from typing import Optional, Tuple
+from pathlib import Path
+from typing import Dict, Optional, Sequence, Tuple
+
+
+class ExecutionEnvironment(str, Enum):
+    """How a connector's tool is reached.
+
+    Not every tool can share our interpreter, and the reasons differ. This is
+    the same axis every established workflow system carries -- Nextflow's
+    per-process `container`, Snakemake's per-rule `conda:` -- and it is here
+    for the same reason: tools that will not coexist have to be kept apart,
+    and the pipeline has to know which kind of apart.
+    """
+
+    #: Importable alongside us. Boltz-2 and the three validators, all verified
+    #: to coexist with numpy 1.26.
+    IN_PROCESS = "in_process"
+
+    #: Its own virtualenv, invoked as a subprocess. For a conflict that is
+    #: only about Python package versions -- HADDOCK3 needs numpy >= 2 while
+    #: Boltz-2 runs on 1.26, but both are happy on Python 3.11.
+    VENV = "venv"
+
+    #: A container. For a conflict a virtualenv cannot fix, because it is not
+    #: only about packages: ProABC-2 pins Python 3.7, and this cluster has no
+    #: Python 3.7 at all, so there is no interpreter to build a venv around.
+    CONTAINER = "container"
+
+
+#: Environment variables that silently undo isolation.
+#:
+#: Snakemake deactivates these for any job using an isolated environment, and
+#: the reason applies exactly here: `module load` sets PYTHONPATH and our own
+#: virtualenv sets VIRTUAL_ENV, so a subprocess that inherits our environment
+#: finds our packages first. For HADDOCK3 that means numpy 1.26 arriving
+#: through the side door, and the separate venv having bought nothing.
+LEAKY_VARIABLES = (
+    "PYTHONPATH",
+    "PYTHONHOME",
+    "PYTHONSTARTUP",
+    "VIRTUAL_ENV",
+    "CONDA_PREFIX",
+    "R_LIBS",
+    "R_LIBS_USER",
+    "PERL5LIB",
+)
+
+
+def clean_environment(extra: Optional[Dict[str, str]] = None) -> Dict[str, str]:
+    """A subprocess environment with this process's Python context removed.
+
+    Drops the search-path variables above, and takes our virtualenv's bin
+    directory off PATH so the child does not find our interpreter first.
+    """
+    environment = {k: v for k, v in os.environ.items() if k not in LEAKY_VARIABLES}
+
+    active_venv = os.environ.get("VIRTUAL_ENV")
+    if active_venv:
+        our_bin = str(Path(active_venv) / "bin")
+        path_entries = [p for p in environment.get("PATH", "").split(os.pathsep) if p != our_bin]
+        environment["PATH"] = os.pathsep.join(path_entries)
+
+    if extra:
+        environment.update(extra)
+    return environment
+
+
+def venv_python(venv) -> Optional[Path]:
+    """The interpreter inside a virtualenv, or None if there is not one."""
+    candidate = Path(venv).expanduser() / "bin" / "python"
+    return candidate if candidate.is_file() else None
+
+
+def run_in_venv(venv, arguments: Sequence[str], **kwargs) -> subprocess.CompletedProcess:
+    """Run a command inside another virtualenv, with our context scrubbed."""
+    executable = Path(venv).expanduser() / "bin" / arguments[0]
+    command = [str(executable), *arguments[1:]]
+    kwargs.setdefault("capture_output", True)
+    kwargs.setdefault("text", True)
+    return subprocess.run(command, env=clean_environment(), check=False, **kwargs)
+
+
+def apptainer_executable() -> Optional[str]:
+    """Apptainer, if it is on PATH. On a cluster it usually needs a module."""
+    return shutil.which("apptainer") or shutil.which("singularity")
+
+
+def run_in_container(image, arguments: Sequence[str], binds=(), **kwargs) -> subprocess.CompletedProcess:
+    """Run a command inside a container image, with our context scrubbed."""
+    runtime = apptainer_executable()
+    if runtime is None:
+        raise FileNotFoundError(
+            "apptainer is not on PATH -- on an Alliance cluster, `module load apptainer`"
+        )
+    command = [runtime, "exec"]
+    for source in binds:
+        command += ["--bind", str(source)]
+    command += [str(Path(image).expanduser()), *arguments]
+    kwargs.setdefault("capture_output", True)
+    kwargs.setdefault("text", True)
+    return subprocess.run(command, env=clean_environment(), check=False, **kwargs)
 
 
 class ValidationSkipped(Exception):
@@ -102,6 +206,8 @@ class Connector:
     ligand_types: Tuple[str, ...] = ()
     #: The pyproject extra that installs it, if one does.
     extra: str = ""
+    #: How this tool is reached. See ExecutionEnvironment.
+    environment: ExecutionEnvironment = ExecutionEnvironment.IN_PROCESS
 
     def applies_to(self, ligand_type) -> bool:
         return not self.ligand_types or str(ligand_type) in self.ligand_types
