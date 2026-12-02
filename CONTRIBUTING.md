@@ -65,13 +65,24 @@ git clone git@ssh.bitbucket.org:wishartlab/ligand-in-3d-pipeline.git
 cd ligand-in-3d-pipeline
 pip install --no-index -r requirements.txt
 pip install --no-index boltz          # only needed if you will run predictions
-pip install -e . --no-deps            # optional; see pyproject.toml
+pip install -e . --no-deps --no-build-isolation   # see the note below
 ```
+
+That last `pip install -e .` is what creates the `ln3dp-doctor` command.
+Without it the module still works (`python -m ln3d_pipeline.doctor`), but the
+short command will not exist, because console scripts are written into the
+venv's `bin/` at install time.
+
+Both flags matter here. `--no-deps` stops pip re-resolving pandas and numpy,
+which could upgrade numpy and break Boltz-2; `--no-build-isolation` uses the
+setuptools already installed rather than downloading one, which matters on a
+node with no internet.
 
 Check what you ended up with:
 
 ```sh
-python -m ln3d_pipeline.doctor
+ln3dp-doctor                      # after pip install -e .
+python -m ln3d_pipeline.doctor    # always works, no install needed
 ```
 
 That lists every core requirement, connector and optional feature, and prints
