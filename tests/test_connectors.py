@@ -338,3 +338,39 @@ class RoutingTest(unittest.TestCase):
             route_for("antibody")
         self.assertIn("haddock3", str(caught.exception))
         self.assertIn("greedy", str(caught.exception))
+
+
+class HaddockReasonCodeTest(unittest.TestCase):
+    """Stage C's decision table has to know a backend's reason codes before
+    that backend runs.
+
+    `retry_policy.decide` raises on an unmapped code rather than guessing, so
+    a HADDOCK3 farm reporting a code that is not in the table does not mark
+    one case oddly -- it stops Stage C for the whole round. The table
+    therefore has to lead the runner rather than follow it, and this test is
+    what keeps the two in step.
+    """
+
+    def test_every_haddock_reason_has_a_decision(self):
+        from ln3d_pipeline.config.retry_policy import Decision, decide
+
+        for reason in ("CNS_FAILURE", "UNSUPPORTED_ANTIBODY", "NO_RESTRAINTS"):
+            with self.subTest(reason=reason):
+                self.assertEqual(decide(reason), Decision.PERMANENT_FAIL)
+
+    def test_an_unmapped_code_still_stops_the_round(self):
+        """The property the table relies on. If this ever starts returning a
+        default, adding a backend stops being safe."""
+        from ln3d_pipeline.config.retry_policy import decide
+
+        with self.assertRaises(ValueError):
+            decide("SOME_FUTURE_BACKEND_CODE")
+
+    def test_a_broken_deployment_is_distinguishable_from_a_bad_case(self):
+        """CNS failing is one problem, not 258 of them. The decision is the
+        same -- do not retry -- but the reporting should not be."""
+        from ln3d_pipeline.config.retry_policy import SYSTEMIC_REASONS
+
+        self.assertIn("CNS_FAILURE", SYSTEMIC_REASONS)
+        self.assertNotIn("UNSUPPORTED_ANTIBODY", SYSTEMIC_REASONS)
+        self.assertNotIn("OOM", SYSTEMIC_REASONS)
