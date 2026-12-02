@@ -1,0 +1,109 @@
+"""
+The connector registry: which external tools this pipeline knows about.
+
+Registering a connector here is what makes it visible to the rest of the
+pipeline -- to `ln3dp-doctor`, to per-ligand-type routing, and, for a
+predictor, to Stage D's search for farm directories. A backend that is not
+registered is a backend whose results consolidation never finds, which is
+precisely the failure this registry exists to prevent: before it, Stage D
+globbed for the literal string "boltz2_farm", so any other backend's output
+would have been silently invisible.
+
+Adding a connector:
+
+1. Write the class in its own module here, subclassing Predictor or
+   Validator from `base`.
+2. Add it to PREDICTORS or VALIDATORS below.
+3. If it installs from PyPI, add its extra to pyproject.toml and set
+   `extra` on the class so the doctor can print the install command.
+"""
+
+from pathlib import Path
+from typing import Dict, List, Tuple
+
+from ln3d_pipeline.connectors.base import (
+    Availability,
+    Connector,
+    Predictor,
+    Validator,
+    distribution_version,
+    module_is_importable,
+)
+from ln3d_pipeline.connectors.boltz import BoltzPredictor
+
+#: Backends that produce structures. Keyed by connector name.
+PREDICTORS: Dict[str, Predictor] = {
+    connector.name: connector
+    for connector in (BoltzPredictor(),)
+}
+
+#: Tools that assess finished structures. Keyed by connector name.
+#: Filled in by the validation connectors (PoseBusters, DockQ, PRODIGY).
+VALIDATORS: Dict[str, Validator] = {}
+
+
+def all_connectors() -> List[Connector]:
+    """Every registered connector, predictors first."""
+    return list(PREDICTORS.values()) + list(VALIDATORS.values())
+
+
+def predictors_for(ligand_type) -> List[Predictor]:
+    """The backends that handle this ligand type."""
+    return [p for p in PREDICTORS.values() if p.applies_to(ligand_type)]
+
+
+def validators_for(ligand_type) -> List[Validator]:
+    """The validators that apply to a structure of this ligand type."""
+    return [v for v in VALIDATORS.values() if v.applies_to(ligand_type)]
+
+
+def farm_prefixes() -> Tuple[str, ...]:
+    """Directory-name prefixes under which registered backends build farms.
+
+    Stage D globs each of these. A prefix missing from here is a farm that
+    consolidation cannot see, so this is deliberately derived from the
+    registry rather than written out again at each call site.
+    """
+    return tuple(
+        predictor.farm_prefix
+        for predictor in PREDICTORS.values()
+        if predictor.farm_prefix
+    )
+
+
+def farm_directories(run_dir) -> List[Path]:
+    """Every farm directory in a run, whichever backend built it.
+
+    Matches `round_*/<prefix>*` for each registered prefix, so a round's
+    retry variants (`..._standard`, `..._oom_retry`) are included alongside
+    the original. Sorted and de-duplicated, because two prefixes could in
+    principle match the same directory.
+    """
+    run_dir = Path(run_dir)
+    found = set()
+    for prefix in farm_prefixes():
+        found.update(run_dir.glob(f"round_*/{prefix}*"))
+    return sorted(found)
+
+
+def availability_report() -> List[Availability]:
+    """One Availability per registered connector, in registry order."""
+    return [connector.availability() for connector in all_connectors()]
+
+
+__all__ = [
+    "Availability",
+    "Connector",
+    "PREDICTORS",
+    "Predictor",
+    "VALIDATORS",
+    "Validator",
+    "all_connectors",
+    "availability_report",
+    "distribution_version",
+    "farm_directories",
+    "farm_prefixes",
+    "module_is_importable",
+    "predictors_for",
+    "validators_for",
+]

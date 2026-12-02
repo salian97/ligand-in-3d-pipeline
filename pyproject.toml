@@ -69,7 +69,33 @@ rdkit = ["rdkit>=2024.03"]
 # SQLAlchemy speaks). Both are in the Alliance wheelhouse, so on a cluster
 # `pip install --no-index SQLAlchemy PyMySQL` works offline.
 mysql = ["SQLAlchemy>=2", "PyMySQL>=1"]
+
+# Structure quality assessment (paper section 2.10). All pure Python, all
+# post-hoc on finished structures, so none of them needs a GPU or a scheduler.
+validation = ["posebusters>=0.6", "DockQ>=2", "prodigy-prot>=2"]
+
+# Antibody-antigen docking (paper section 2.9). haddock3 ships a pre-built CNS
+# for linux-x86_64 and CNS is free for non-profit use, so no licence request is
+# needed; commercial use does need one.
+#
+# proABC-2 is deliberately NOT here. It pins TensorFlow 1.14 and Python 3.7,
+# its repository was archived in January 2026, and its web service is
+# discontinued, so the published container is the only route:
+#     apptainer pull ghcr.io/haddocking/proabc-2:latest
+#
+# WARNING: haddock3 and prodigy-prot both require numpy>=2, while Boltz-2 in
+# the Alliance wheelhouse runs on numpy 1.26. Install this extra in a SEPARATE
+# virtualenv from the one running Boltz, or you will break the GPU stage.
+antibody = ["haddock3>=2026"]
+
+all = ["ln3d-pipeline[rdkit,mysql,validation]"]
 dev = ["pytest>=8"]
+
+[project.scripts]
+# Reports which connectors are usable here and how to install the rest. This
+# is what stands in for "bundling" the external tools, which this project
+# deliberately does not do -- see ln3d_pipeline/doctor.py.
+ln3dp-doctor = "ln3d_pipeline.doctor:main"
 
 [project.urls]
 Homepage = "https://github.com/salian97/ligand-in-3d-pipeline"
