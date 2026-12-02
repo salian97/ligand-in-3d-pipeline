@@ -62,7 +62,7 @@ class FarmDiscoveryTest(unittest.TestCase):
         )
 
     def test_directories_that_are_not_farms_are_ignored(self):
-        self._make("round_1/boltz2_farm", "round_1/retry_yamls", "consolidated/cif")
+        self._make("round_1/boltz2_farm", "round_1/retry_yamls", "consolidated/structures")
         found = [p.name for p in farm_directories(self.run_dir)]
         self.assertEqual(found, ["boltz2_farm"])
 
