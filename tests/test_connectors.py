@@ -249,3 +249,53 @@ class DoctorTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RoutingTest(unittest.TestCase):
+    """Which backend a ligand type goes to, and that the answer is single.
+
+    This is manuscript edit item 1 made real: section 2.9 says antibodies
+    "are not suitable for modeling by Boltz-2" and go to HADDOCK3, and until
+    Boltz's ligand_types were written out explicitly the code sent them to
+    Boltz anyway.
+    """
+
+    def setUp(self):
+        self._saved = dict(PREDICTORS)
+
+    def tearDown(self):
+        PREDICTORS.clear()
+        PREDICTORS.update(self._saved)
+
+    def test_antibodies_go_to_haddock3_and_nothing_else_does(self):
+        from ln3d_pipeline.connectors import route_for
+
+        self.assertEqual(route_for("antibody").name, "haddock3")
+        for ligand_type in ("small_molecule", "protein", "dna", "rna"):
+            with self.subTest(ligand_type=ligand_type):
+                self.assertEqual(route_for(ligand_type).name, "boltz")
+
+    def test_an_unclaimed_type_routes_nowhere_rather_than_guessing(self):
+        from ln3d_pipeline.connectors import route_for
+
+        self.assertIsNone(route_for("peptoid"))
+
+    def test_two_backends_claiming_one_type_is_an_error_not_a_coin_toss(self):
+        """A subdirectory is submitted to a single backend, so an ambiguous
+        route cannot be placed. Picking the first would send some antibodies
+        to the wrong tool and say nothing."""
+        from ln3d_pipeline.connectors import route_for
+
+        class Greedy(Predictor):
+            name = "greedy"
+            farm_prefix = "greedy_farm"
+            ligand_types = ("antibody",)
+
+            def availability(self):
+                return Availability(name=self.name, installed=True)
+
+        PREDICTORS["greedy"] = Greedy()
+        with self.assertRaises(ValueError) as caught:
+            route_for("antibody")
+        self.assertIn("haddock3", str(caught.exception))
+        self.assertIn("greedy", str(caught.exception))

@@ -174,13 +174,14 @@ class DataProcessor:
         """Get the processed dataframe."""
         return self.df.copy()
     
-    def get_grouped_data(self, group_column: str):
+    def get_grouped_data(self, group_column):
         """
-        Get data grouped by specified column.
-        
+        Get data grouped by one column, or by several.
+
         Args:
-            group_column: Column to group by
-            
+            group_column: a column name, or a list of them. With a list the
+                yielded key is a tuple, in the same order.
+
         Yields:
             (group_key, group_dataframe) tuples
         """

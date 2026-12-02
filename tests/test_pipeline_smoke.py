@@ -514,3 +514,70 @@ class LigandTypeStageDMatrixTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BackendGroupingTest(unittest.TestCase):
+    """A subdirectory must never mix backends.
+
+    Grouping used to key on Target ID alone, so an antibody and a small
+    molecule sharing a target landed in one chunk -- which becomes
+    unsubmittable the moment they route to different tools.
+    """
+
+    def setUp(self):
+        self._tmp = TemporaryDirectory()
+        self.work = Path(self._tmp.name)
+        self._saved = (cs.STATE_DIR, cs.RUN_LEDGER_PATH, cs.MAX_PROTEIN_LENGTH,
+                       cs.GENERATE_CONFORMERS)
+        cs.STATE_DIR = self.work / "state"
+        cs.RUN_LEDGER_PATH = cs.STATE_DIR / "run_ledger.csv"
+        cs.MAX_PROTEIN_LENGTH = 500
+        cs.GENERATE_CONFORMERS = False
+
+        # Deliberately the hard case: one target, two ligand types that route
+        # to different backends.
+        self.input_csv = self.work / "shared_target.csv"
+        with open(self.input_csv, "w", newline="") as handle:
+            writer = csv.writer(handle)
+            writer.writerow(["Ligand ID", "Ligand Type", "Ligand SMILES",
+                             "Ligand Sequence", "Target ID", "Target Sequence"])
+            target = "MKVLWAALLVTFLAGCAKAKAVLVPVLYLLVCAAGL"
+            writer.writerow(["SM1", "small_molecule", "CC(=O)Oc1ccccc1C(=O)O", "", "P00001", target])
+            writer.writerow(["AB1", "antibody", "", "QVQLVESGGGLVQPGGSLRLSCAAS", "P00001", target])
+
+    def tearDown(self):
+        (cs.STATE_DIR, cs.RUN_LEDGER_PATH, cs.MAX_PROTEIN_LENGTH,
+         cs.GENERATE_CONFORMERS) = self._saved
+        self._tmp.cleanup()
+
+    def test_one_target_two_backends_gives_two_subdirectories(self):
+        from ln3d_pipeline.generate_yamls import run as stage_a_run
+
+        run_dir = self.work / "run"
+        stage_a_run(run_dir, self.input_csv, generate_conformers=False)
+
+        with open(run_dir / "subdirectory_key.csv") as handle:
+            rows = list(csv.DictReader(handle))
+
+        self.assertIn("backend", rows[0], "subdirectory_key must record the backend")
+        self.assertEqual(len(rows), 2, "the shared target must split by backend")
+        self.assertEqual(
+            sorted(r["backend"] for r in rows), ["boltz", "haddock3"]
+        )
+        self.assertEqual({r["target_id"] for r in rows}, {"P00001"},
+                         "both halves still belong to the same target")
+
+    def test_an_unroutable_ligand_type_fails_loudly_before_any_yaml(self):
+        """Better a clear error in Stage A than a confusing one inside a farm."""
+        from ln3d_pipeline.generate_yamls import run as stage_a_run
+
+        bad = self.work / "bad.csv"
+        with open(bad, "w", newline="") as handle:
+            writer = csv.writer(handle)
+            writer.writerow(["Ligand ID", "Ligand Type", "Ligand Sequence",
+                             "Target ID", "Target Sequence"])
+            writer.writerow(["X1", "peptoid", "MKVLW", "P00001", "MKVLWAALLVTFLAGCAKA"])
+
+        with self.assertRaises(Exception) as caught:
+            stage_a_run(self.work / "run-bad", bad, generate_conformers=False)
+        self.assertIn("peptoid", str(caught.exception).lower())
