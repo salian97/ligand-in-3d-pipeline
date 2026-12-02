@@ -109,12 +109,51 @@ class RegistryTest(unittest.TestCase):
         self.assertIn("boltz", PREDICTORS)
         self.assertIsInstance(PREDICTORS["boltz"], BoltzPredictor)
 
-    def test_the_boltz_farm_prefix_matches_what_prepare_farm_builds(self):
-        """If these drift, Stage D stops finding round 1's farm. prepare_farm
-        writes run_dir/round_1/boltz2_farm."""
-        source = (REPO_ROOT / "ln3d_pipeline" / "prepare_farm.py").read_text()
-        self.assertIn('"boltz2_farm"', source)
-        self.assertEqual(PREDICTORS["boltz"].farm_prefix, "boltz2_farm")
+    def test_a_farm_is_built_where_stage_d_will_look_for_it(self):
+        """The drift this guards against: prepare_farm naming a directory one
+        thing while the registry tells Stage D to glob for another.
+
+        It used to be checked by grepping prepare_farm.py for the literal
+        "boltz2_farm". That string is now gone -- the path is derived from
+        farm_prefix -- so the check became behavioural, which is what it
+        should have been.
+        """
+        from ln3d_pipeline.connectors import farm_directories
+        from ln3d_pipeline.prepare_farm import build_farm
+
+        for name, predictor in PREDICTORS.items():
+            with self.subTest(backend=name), TemporaryDirectory() as tmp:
+                run_dir = Path(tmp)
+                yaml_root = run_dir / "yamls"
+                (yaml_root / "0000").mkdir(parents=True)
+                (yaml_root / "0000" / "0_L1_T1.yaml").write_text("sequences: []\n")
+
+                farm_dir = run_dir / "round_1" / predictor.farm_prefix
+                build_farm(farm_dir, yaml_root, run_dir / "out",
+                           predictor=predictor, subdir_names=["0000"])
+
+                found = [p.name for p in farm_directories(run_dir)]
+                self.assertIn(
+                    farm_dir.name, found,
+                    f"Stage D cannot see the farm {name} just built",
+                )
+
+    def test_only_a_gpu_backend_requests_a_gpu(self):
+        """An empty or zero --gpus-per-node is a submission error, so a CPU
+        backend must have no such directive at all -- and asking for a GPU it
+        never uses would queue HADDOCK3 behind GPU work and idle the card."""
+        from ln3d_pipeline.prepare_farm import write_job_script
+
+        with TemporaryDirectory() as tmp:
+            boltz_script = Path(tmp) / "boltz.sh"
+            write_job_script(boltz_script, PREDICTORS["boltz"].resources())
+            self.assertIn("--gpus-per-node=", boltz_script.read_text())
+
+            haddock_script = Path(tmp) / "haddock.sh"
+            write_job_script(haddock_script, PREDICTORS["haddock3"].resources())
+            text = haddock_script.read_text()
+            self.assertNotIn("--gpus-per-node", text)
+            self.assertIn("--cpus-per-task=", text)
 
     def test_only_boltz_handles_the_non_antibody_types(self):
         for ligand_type in ("small_molecule", "protein", "dna", "rna"):

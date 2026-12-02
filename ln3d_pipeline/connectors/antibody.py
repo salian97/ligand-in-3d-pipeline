@@ -33,6 +33,7 @@ from ln3d_pipeline.connectors.base import (
     Availability,
     Connector,
     ExecutionEnvironment,
+    FarmResources,
     Predictor,
     apptainer_executable,
     venv_python,
@@ -70,6 +71,18 @@ class Haddock3Predictor(Predictor):
     @property
     def venv(self) -> Path:
         return Path(cluster_settings.HADDOCK3_VENV).expanduser()
+
+    def resources(self) -> FarmResources:
+        # gpu_spec stays None. HADDOCK3's docking modules are CPU-parallel --
+        # rigid-body docking, semi-flexible refinement, then refinement in
+        # explicit solvent -- so a GPU request would only make these jobs
+        # queue behind GPU work and then idle the card.
+        return FarmResources(
+            cpus_per_task=cluster_settings.HADDOCK3_CPUS_PER_TASK,
+            mem=cluster_settings.HADDOCK3_MEM_PER_TASK,
+            runtime=cluster_settings.HADDOCK3_RUNTIME,
+            gpu_spec=None,
+        )
 
     def availability(self) -> Availability:
         venv = self.venv

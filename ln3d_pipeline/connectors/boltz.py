@@ -14,8 +14,10 @@ AlphaFold3; neither is implemented yet, so Boltz-2 currently handles all five
 ligand types. That gap is tracked as item 1 of the manuscript edit list.
 """
 
+from ln3d_pipeline.config import cluster_settings
 from ln3d_pipeline.connectors.base import (
     Availability,
+    FarmResources,
     Predictor,
     distribution_version,
     module_is_importable,
@@ -42,6 +44,16 @@ class BoltzPredictor(Predictor):
     # but it does have the software to manage YAML file generation and
     # Boltz-2 calls" (section 2.8).
     extra = ""
+
+    def resources(self) -> FarmResources:
+        # Read when called, not at import, so a test or a future caller that
+        # overrides a setting is not ignored -- see cluster_settings' header.
+        return FarmResources(
+            cpus_per_task=cluster_settings.CPUS_PER_TASK,
+            mem=cluster_settings.MEM_PER_TASK,
+            runtime=cluster_settings.RUNTIME_FARM_JOB,
+            gpu_spec=cluster_settings.GPU_SPEC,
+        )
 
     def availability(self) -> Availability:
         installed_version = distribution_version("boltz")

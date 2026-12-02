@@ -140,3 +140,11 @@ HADDOCK3_VENV = os.environ.get("LN3DP_HADDOCK3_VENV", "~/envs/haddock3")
 #     module load apptainer
 #     apptainer pull ~/containers/proabc-2.sif docker://ghcr.io/haddocking/proabc-2:latest
 PROABC2_IMAGE = os.environ.get("LN3DP_PROABC2_IMAGE", "~/containers/proabc-2.sif")
+
+# HADDOCK3's farm jobs. CPU-only by design -- see Haddock3Predictor.resources()
+# -- so no GPU_SPEC equivalent exists here. Starting points pending real timing
+# data from this pipeline's own antibody runs; HADDOCK3 parallelises across
+# cores, so CPUS_PER_TASK is the dial that matters.
+HADDOCK3_CPUS_PER_TASK = int(os.environ.get("LN3DP_HADDOCK3_CPUS", "16"))
+HADDOCK3_MEM_PER_TASK = os.environ.get("LN3DP_HADDOCK3_MEM", "32G")
+HADDOCK3_RUNTIME = os.environ.get("LN3DP_HADDOCK3_RUNTIME", "12:00:00")

@@ -219,6 +219,24 @@ class Connector:
         return f"<{type(self).__name__} {self.name}>"
 
 
+@dataclass(frozen=True)
+class FarmResources:
+    """What one backend's farm jobs ask the scheduler for.
+
+    Per-backend because the two differ in kind, not degree: Boltz-2 wants a
+    GPU and a great deal of host memory, while HADDOCK3 is CPU-parallel and
+    asking for a GPU would queue it behind GPU jobs for no benefit, and waste
+    the card if it were granted.
+    """
+
+    cpus_per_task: int
+    mem: str
+    runtime: str
+    #: None means request no GPU at all -- the directive is omitted, not set
+    #: to zero, because an empty --gpus-per-node is a submission error.
+    gpu_spec: Optional[str] = None
+
+
 class Predictor(Connector):
     """A backend that turns prepared inputs into predicted structures.
 
@@ -238,6 +256,15 @@ class Predictor(Connector):
 
     #: Directory-name prefix for this backend's farms under `round_N/`.
     farm_prefix: str = ""
+
+    def resources(self) -> FarmResources:
+        """Scheduler resources for this backend's farm jobs.
+
+        Deliberately not defaulted: a backend that inherited Boltz-2's GPU
+        request by accident would queue behind GPU jobs forever, or hold a
+        card it never uses.
+        """
+        raise NotImplementedError(f"{type(self).__name__} must declare resources()")
 
 
 class Validator(Connector):
