@@ -55,7 +55,7 @@ jobs:
           # use SQLite through SQLAlchemy, needing no server, and without the
           # extra they would skip themselves silently -- which looks like a
           # pass and is not one.
-          pip install -e ".[rdkit,mysql]"
+          pip install -e ".[rdkit,mysql,validation]"
 
       - name: Show versions
         run: pip list
