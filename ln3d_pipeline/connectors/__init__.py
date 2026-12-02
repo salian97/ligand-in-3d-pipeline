@@ -21,13 +21,18 @@ Adding a connector:
 from pathlib import Path
 from typing import Dict, List, Tuple
 
+from ln3d_pipeline.connectors.antibody import Haddock3Predictor, ProABC2Tool
 from ln3d_pipeline.connectors.base import (
     Availability,
     Connector,
+    ExecutionEnvironment,
     Predictor,
     Validator,
+    clean_environment,
     distribution_version,
     module_is_importable,
+    run_in_container,
+    run_in_venv,
 )
 from ln3d_pipeline.connectors.boltz import BoltzPredictor
 from ln3d_pipeline.connectors.validators import (
@@ -39,7 +44,7 @@ from ln3d_pipeline.connectors.validators import (
 #: Backends that produce structures. Keyed by connector name.
 PREDICTORS: Dict[str, Predictor] = {
     connector.name: connector
-    for connector in (BoltzPredictor(),)
+    for connector in (BoltzPredictor(), Haddock3Predictor())
 }
 
 #: Tools that assess finished structures. Keyed by connector name.
@@ -52,9 +57,19 @@ VALIDATORS: Dict[str, Validator] = {
 }
 
 
+#: Tools that are neither predictors nor validators: they produce no
+#: structure and assess none, but something else needs them. Registered so
+#: `ln3dp-doctor` reports them in their own right, rather than a missing one
+#: surfacing as a confusing failure in the tool that depends on it.
+TOOLS: Dict[str, Connector] = {
+    connector.name: connector
+    for connector in (ProABC2Tool(),)
+}
+
+
 def all_connectors() -> List[Connector]:
     """Every registered connector, predictors first."""
-    return list(PREDICTORS.values()) + list(VALIDATORS.values())
+    return list(PREDICTORS.values()) + list(VALIDATORS.values()) + list(TOOLS.values())
 
 
 def predictors_for(ligand_type) -> List[Predictor]:
@@ -104,6 +119,11 @@ def availability_report() -> List[Availability]:
 __all__ = [
     "Availability",
     "Connector",
+    "ExecutionEnvironment",
+    "TOOLS",
+    "clean_environment",
+    "run_in_container",
+    "run_in_venv",
     "PREDICTORS",
     "Predictor",
     "VALIDATORS",

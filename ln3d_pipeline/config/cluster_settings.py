@@ -115,3 +115,28 @@ MSA_PRECOMPUTE_WORKERS = 8
 GENERATE_CONFORMERS = True
 N_CONFORMERS = 10
 CONFORMER_SEED = 42
+
+# --- Antibody-antigen docking (ln3d_pipeline.connectors.antibody) ---
+# Two tools that cannot share this project's environment, for different
+# reasons, so each is reached through its own -- see the ExecutionEnvironment
+# docstring in ln3d_pipeline/connectors/base.py.
+#
+# HADDOCK3 needs numpy >= 2 while Boltz-2 here runs on 1.26, so it gets its
+# own virtualenv:
+#
+#     module load python/3.11.5
+#     virtualenv ~/envs/haddock3 && source ~/envs/haddock3/bin/activate
+#     pip install haddock3            # ships a pre-built CNS for linux-x86_64
+#
+# Put it somewhere with inode headroom: a venv is 10-20k files, and
+# def-gksw is at ~90% of its file quota.
+HADDOCK3_VENV = os.environ.get("LN3DP_HADDOCK3_VENV", "~/envs/haddock3")
+
+# ProABC-2 pins TensorFlow 1.14 and Python 3.7. This cluster has no Python 3.7
+# module at all, so no virtualenv can be built for it -- the published
+# container is the only route. Pull it on a LOGIN node; compute nodes have no
+# internet. One .sif file, which is also kind to the inode quota:
+#
+#     module load apptainer
+#     apptainer pull ~/containers/proabc-2.sif docker://ghcr.io/haddocking/proabc-2:latest
+PROABC2_IMAGE = os.environ.get("LN3DP_PROABC2_IMAGE", "~/containers/proabc-2.sif")
