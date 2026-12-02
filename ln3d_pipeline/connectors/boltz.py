@@ -30,10 +30,12 @@ class BoltzPredictor(Predictor):
     paper_section = "2.8, 2.9"
     farm_prefix = "boltz2_farm"
 
-    # Empty: Boltz-2 is today the route for every ligand type. When the
-    # HADDOCK3 connector lands, `antibody` moves to it and this becomes an
-    # explicit list rather than a silence.
-    ligand_types = ()
+    # Explicit, and notably WITHOUT `antibody`. Section 2.9 says antibodies
+    # "are not suitable for modeling by Boltz-2" because antibody-antigen
+    # recognition involves flexible, multi-domain interfaces and induced-fit
+    # loop rearrangements; they route to HADDOCK3 instead. Until this list was
+    # written out, Boltz-2 silently claimed them -- manuscript edit item 1.
+    ligand_types = ("small_molecule", "protein", "dna", "rna")
 
     # Not an extra. Boltz is installed separately under its own licence, and
     # the paper says as much -- "The Ln3DP does not come bundled with Boltz-2
