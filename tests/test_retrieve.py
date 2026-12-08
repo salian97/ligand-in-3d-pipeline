@@ -279,3 +279,103 @@ class CachedStructureTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class NoDownloadTest(unittest.TestCase):
+    """Surveying what exists without fetching it."""
+
+    def setUp(self):
+        self._tmp = TemporaryDirectory()
+        self.cache = Path(self._tmp.name)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_a_hit_is_recorded_without_fetching_coordinates(self):
+        source = FakeSource(a_hit())
+        result = retrieve_one("P00698", "", self.cache, [source], download=False)
+        self.assertEqual(result.status, "found")
+        self.assertIsNotNone(result.hit)
+        self.assertEqual(source.downloads, 0)
+        self.assertEqual(list(self.cache.iterdir()), [])
+
+    def test_found_counts_as_success_for_the_exit_code(self):
+        self.assertTrue(RetrievalResult("P1", "found", hit=a_hit()).ok)
+
+    def test_provenance_is_still_written(self):
+        """The manifest is the entire point of a survey."""
+        result = retrieve_one("P00698", "", self.cache, [FakeSource(a_hit())],
+                              download=False)
+        row = manifest_row(result)
+        self.assertEqual(row["source"], "fake")
+        self.assertEqual(row["identifier"], "1abc_A")
+        self.assertEqual(row["path"], "", "nothing was written, so no path")
+
+
+class FakeUniProt:
+    """Stands in for UniProtSource, counting lookups."""
+
+    def __init__(self, sequence=None):
+        self.sequence_value = sequence
+        self.asked = []
+
+    def sequence(self, accession):
+        self.asked.append(accession)
+        return self.sequence_value
+
+
+class QuerySourceTest(unittest.TestCase):
+    """Which sequence the structure's fit was judged against.
+
+    The 2,790-target survey of 2026-12-08 reported `query_match: unchecked`
+    for all 2,763 hits, because its input was built from the run ledger --
+    which stores pairs, not sequences. The fit check was correct and simply
+    had nothing to compare. This is the fallback that gives it something.
+    """
+
+    def setUp(self):
+        self._tmp = TemporaryDirectory()
+        self.cache = Path(self._tmp.name)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_a_declared_sequence_is_used_and_the_fallback_stays_out_of_it(self):
+        """The input's own sequence is what the run will model, so it wins.
+
+        The hit carries its own sequence here deliberately, so that
+        `_reference_for` short-circuits: otherwise UniProt is consulted
+        anyway, legitimately, to get the residue numbering the PDB path
+        needs, and the fallback could not be told apart from it.
+        """
+        uniprot = FakeUniProt("MLEICLKLVG")
+        hit = a_hit(sequence="KVFGRCELAA")
+        result = retrieve_one("P00698", "KVFGRCELAA", self.cache,
+                              [FakeSource(hit)], uniprot, download=False)
+        self.assertEqual(result.query_source, "input")
+        self.assertEqual(uniprot.asked, [], "the declared sequence needs no fallback")
+
+    def test_a_missing_sequence_falls_back_to_the_canonical_entry(self):
+        uniprot = FakeUniProt("KVFGRCELAA")
+        result = retrieve_one("P00698", "", self.cache,
+                              [FakeSource(a_hit())], uniprot, download=False)
+        self.assertEqual(result.query_source, "uniprot")
+        self.assertIn("P00698", uniprot.asked)
+
+    def test_the_manifest_says_which_sequence_was_judged_against(self):
+        """An 'exact' fit against a canonical entry and an 'exact' fit against
+        the construct being modelled are different claims, and the verdict
+        alone cannot tell them apart."""
+        uniprot = FakeUniProt("KVFGRCELAA")
+        result = retrieve_one("P00698", "", self.cache,
+                              [FakeSource(a_hit())], uniprot, download=False)
+        self.assertEqual(manifest_row(result)["query_source"], "uniprot")
+
+    def test_a_target_uniprot_does_not_know_is_still_retrieved(self):
+        """An unknown accession makes the fit uncheckable, not the structure
+        unusable."""
+        result = retrieve_one("P00698", "", self.cache,
+                              [FakeSource(a_hit())], FakeUniProt(None), download=False)
+        self.assertEqual(result.status, "found")
+        self.assertEqual(result.query_source, "")
+        self.assertEqual(manifest_row(result)["query_match"], "unchecked")

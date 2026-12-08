@@ -69,8 +69,16 @@ DEFAULT_WORKERS = 4
 MANIFEST_FIELDS = [
     TARGET_ID_COLUMN, "status", "source", "identifier", "format", "path",
     "method", "resolution", "confidence", "coverage", "query_coverage",
-    "query_match", "uniprot_from", "uniprot_to", "retrieved", "url",
+    "query_match", "query_source", "uniprot_from", "uniprot_to",
+    "retrieved", "url",
 ]
+
+#: Where the sequence the fit was judged against came from. The distinction
+#: matters: "exact" against a construct the run will actually model means
+#: something different from "exact" against the canonical UniProt entry, and
+#: a reader cannot tell them apart from the verdict alone.
+QUERY_FROM_INPUT = "input"
+QUERY_FROM_UNIPROT = "uniprot"
 
 
 @dataclass
@@ -81,10 +89,13 @@ class RetrievalResult:
     status: str
     hit: Optional[StructureHit] = None
     path: Optional[Path] = None
+    query_source: str = ""
 
     @property
     def ok(self) -> bool:
-        return self.status in ("ok", "cached")
+        # "found" means resolved but deliberately not downloaded
+        # (--no-download), which is a success for a survey.
+        return self.status in ("ok", "cached", "found")
 
 
 def looks_like_accession(target_id: str) -> bool:
@@ -129,6 +140,7 @@ def retrieve_one(
     sources=None,
     uniprot: Optional[UniProtSource] = None,
     recorded: Optional[dict] = None,
+    download: bool = True,
 ) -> RetrievalResult:
     """Resolve and download one target's structure.
 
@@ -138,6 +150,11 @@ def retrieve_one(
     different responses -- `no_accession` is a data question for whoever
     built the input, `not_found` is simply a target nobody has solved, and
     `failed` is worth retrying later.
+
+    `download=False` resolves and records without fetching coordinates. A
+    survey -- "how many of our targets have a solved structure at all?" --
+    needs only the manifest, and downloading gigabytes of structures to
+    answer it would waste our disk and a public archive's bandwidth alike.
 
     `recorded` is this target's row from a previous manifest, if there is
     one. **A cached file is only treated as done when its provenance was
@@ -155,8 +172,21 @@ def retrieve_one(
     if not looks_like_accession(target_id):
         return RetrievalResult(target_id, "no_accession")
 
+    query, query_source = sequence, QUERY_FROM_INPUT if sequence else ""
+    if not query:
+        # Nothing to judge the structure's fit against. Rather than report
+        # every target as "unchecked", fall back to the canonical UniProt
+        # sequence: "does this structure cover the whole protein?" is a
+        # weaker question than "does it cover the construct we are
+        # modelling", but it is a real one, and it is the question section
+        # 2.4's hierarchy is actually choosing between. The manifest records
+        # which sequence was used so the two cannot be confused.
+        canonical = (uniprot if uniprot is not None else UniProtSource()).sequence(target_id)
+        if canonical:
+            query, query_source = canonical, QUERY_FROM_UNIPROT
+
     try:
-        hit = resolve_structure(target_id, sequence, sources, uniprot)
+        hit = resolve_structure(target_id, query, sources, uniprot)
     except Exception as exc:  # noqa: BLE001 - one target must not stop the rest
         return RetrievalResult(target_id, f"failed: {type(exc).__name__}: {exc}")
 
@@ -165,16 +195,22 @@ def retrieve_one(
 
     # The coordinates are already here; only the record was missing.
     if existing is not None:
-        return RetrievalResult(target_id, "ok", hit=hit, path=existing)
+        return RetrievalResult(target_id, "ok", hit=hit, path=existing,
+                               query_source=query_source)
+
+    if not download:
+        return RetrievalResult(target_id, "found", hit=hit, query_source=query_source)
 
     try:
         source = next(s for s in (sources or default_sources()) if s.name == hit.source)
         content = source.download(hit)
     except Exception as exc:  # noqa: BLE001
-        return RetrievalResult(target_id, f"failed: download: {exc}", hit=hit)
+        return RetrievalResult(target_id, f"failed: download: {exc}", hit=hit,
+                               query_source=query_source)
 
     if not content:
-        return RetrievalResult(target_id, "failed: download returned nothing", hit=hit)
+        return RetrievalResult(target_id, "failed: download returned nothing",
+                               hit=hit, query_source=query_source)
 
     # Write to a temporary name and rename into place, so an interrupted run
     # cannot leave a half-written file that the next run then treats as
@@ -184,7 +220,8 @@ def retrieve_one(
     partial.write_bytes(content)
     partial.rename(destination)
 
-    return RetrievalResult(target_id, "ok", hit=hit, path=destination)
+    return RetrievalResult(target_id, "ok", hit=hit, path=destination,
+                           query_source=query_source)
 
 
 def manifest_row(result: RetrievalResult) -> dict:
@@ -202,6 +239,7 @@ def manifest_row(result: RetrievalResult) -> dict:
         "confidence": hit.confidence or "", "coverage": hit.coverage or "",
         "query_coverage": "" if hit.query_coverage is None else round(hit.query_coverage, 4),
         "query_match": hit.query_match or "unchecked",
+        "query_source": result.query_source,
         "uniprot_from": hit.uniprot_range[0] if hit.uniprot_range else "",
         "uniprot_to": hit.uniprot_range[1] if hit.uniprot_range else "",
         "retrieved": hit.retrieved, "url": hit.url,
@@ -287,7 +325,7 @@ def summarise(results, previous: Optional[Dict[str, dict]] = None
 
 
 def run(run_dir: Path, *, workers: int = DEFAULT_WORKERS,
-        structure_dir: Optional[Path] = None) -> list:
+        structure_dir: Optional[Path] = None, download: bool = True) -> list:
     run_dir = Path(run_dir)
     cache_dir = Path(structure_dir) if structure_dir else run_dir / "structures"
     cache_dir.mkdir(parents=True, exist_ok=True)
@@ -309,7 +347,7 @@ def run(run_dir: Path, *, workers: int = DEFAULT_WORKERS,
     with ThreadPoolExecutor(max_workers=workers) as pool:
         futures = {
             pool.submit(retrieve_one, tid, seq, cache_dir, sources, uniprot,
-                        previous.get(tid)): tid
+                        previous.get(tid), download): tid
             for tid, seq in targets.items()
         }
         for done, future in enumerate(as_completed(futures), start=1):
@@ -348,12 +386,16 @@ def main() -> int:
     parser.add_argument("--workers", type=int, default=DEFAULT_WORKERS,
                         help=f"Concurrent requests (default: {DEFAULT_WORKERS}; "
                              f"these are free public services)")
+    parser.add_argument("--no-download", action="store_true",
+                        help="Resolve and record without fetching coordinates. "
+                             "For surveying what exists.")
     parser.add_argument("--structure-dir", type=Path, default=None,
                         help="Where to cache structures (default: <run_dir>/structures). "
                              "Point several runs at one directory to share the cache.")
     args = parser.parse_args()
 
-    results = run(args.run_dir, workers=args.workers, structure_dir=args.structure_dir)
+    results = run(args.run_dir, workers=args.workers,
+                  structure_dir=args.structure_dir, download=not args.no_download)
     return 0 if any(r.ok for r in results) else 1
 
 
