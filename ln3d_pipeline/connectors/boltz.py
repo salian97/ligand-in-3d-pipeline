@@ -55,6 +55,32 @@ class BoltzPredictor(Predictor):
             gpu_spec=cluster_settings.GPU_SPEC,
         )
 
+    def write_runner(self, farm_dir, out_dir, **options) -> None:
+        """The batch runner this pipeline has always used.
+
+        One `boltz predict` per *directory* of YAMLs rather than per file, so
+        the checkpoint load and imports are paid once per batch instead of
+        once per case, then a per-file consolidation pass because Boltz can
+        skip one unembeddable case and still exit 0 for the batch.
+
+        Deliberately a thin delegation: this behaviour predates the connector
+        interface and the golden farm tests pin it, so wrapping it must not
+        change a byte of the generated script.
+        """
+        from pathlib import Path as _Path
+
+        from ln3d_pipeline.framework.meta_farm_integration import MetaFarmIntegration
+
+        MetaFarmIntegration.create_batch_case_script(
+            output_path=str(_Path(farm_dir) / "single_case.sh"),
+            out_dir=str(out_dir),
+            # The YAMLs already carry precomputed `msa:` references, so the
+            # compute node never needs the MSA server -- which is just as
+            # well, since it has no internet.
+            boltz_extra_args=options.get("boltz_extra_args", ""),
+            quota_guard_threshold_pct=options.get("quota_guard_threshold_pct"),
+        )
+
     def availability(self) -> Availability:
         installed_version = distribution_version("boltz")
         if installed_version is None and module_is_importable("boltz"):
