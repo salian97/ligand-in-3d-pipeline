@@ -87,6 +87,40 @@ It deliberately reuses Stage A's own parsing, type resolution and filter
 rules rather than reimplementing them, so its answer cannot drift from what
 a real run would do.
 
+## Finding an existing structure instead of predicting one
+
+Paper section 2.4 describes an experimental-first hierarchy: use a solved
+structure where one exists, a predicted one where it does not, and a homology
+model as the last resort. Run it over a prepared run directory:
+
+```sh
+python -m ln3d_pipeline.retrieve <run_dir>          # on a LOGIN node
+```
+
+The hierarchy is RCSB PDB (via PDBe SIFTS), then the AlphaFold Protein
+Structure Database, then the SWISS-MODEL Repository — all public web APIs, so
+nothing is installed and nothing is licensed. **It must run where there is
+internet**, which is the same constraint that puts MSA precompute on a login
+node.
+
+Work is per distinct target, keyed on UniProt accession. It writes
+`<run_dir>/structures/<Target ID>.cif` and a manifest at
+`<run_dir>/structures.csv` carrying, for each target: which service, which
+entry, the experimental method, the resolution or model confidence, and
+`query_coverage` — how much of *your* sequence the structure actually
+contains. Re-running resumes from the cache; `--structure-dir` points several
+runs at one shared cache.
+
+**Read `query_coverage` before using a retrieved structure.** Asking a
+service for an accession returns a structure of that protein, which is not
+the same as a structure of the sequence you asked about. Measured against the
+example database: ABL1 (P00519) is 1130 residues and its best solved
+structure spans residues 6–512, so a retrieved structure covers **44.9%** of
+the target. Nothing is discarded on that basis — whether 44.9% is usable
+depends on whether the binding site is among the residues present, which the
+pipeline cannot know — but the number is recorded so the decision is made
+with it in hand.
+
 Optional connectors install as extras:
 
 | Extra | Installs | For |
@@ -306,7 +340,9 @@ which are present.
    which is CPU-only and needs no GPU.
 2. MSA precompute + patch (`ln3d_pipeline.framework.precompute_msas`,
    `patch_msa_references`) run from the login node, since compute nodes
-   have no internet access.
+   have no internet access. **Structure retrieval**
+   (`ln3d_pipeline/retrieve.py`) runs here too, for the same reason — see
+   below.
 3. **Stage B** (`ln3d_pipeline/prepare_farm.py`) builds and submits a
    META-Farm batch-mode farm for round 1, excluding any protein whose MSA
    failed to precompute (`msa_excluded_subdirs.csv`).
