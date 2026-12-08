@@ -101,6 +101,7 @@ dev = ["pytest>=8"]
 # is what stands in for "bundling" the external tools, which this project
 # deliberately does not do -- see ln3d_pipeline/doctor.py.
 ln3dp-doctor = "ln3d_pipeline.doctor:main"
+ln3dp-check = "ln3d_pipeline.check:main"
 
 [project.urls]
 Homepage = "https://github.com/salian97/ligand-in-3d-pipeline"

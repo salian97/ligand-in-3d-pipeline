@@ -67,6 +67,112 @@ It reports every core requirement, every connector and every optional
 feature, with the exact command to install anything absent. `--strict` exits
 non-zero when something required is missing, for use in a job script.
 
+To see what *your input file* would do, without running anything:
+
+```sh
+python -m ln3d_pipeline.check my_pairs.xlsx    # always works from a checkout
+ln3dp-check my_pairs.xlsx                      # short form, after `pip install -e .`
+ln3dp-check 'mysql+pymysql://user@host/db' --sql-query extract.sql
+```
+
+It reports how many pairs would be modelled, how many would be dropped and
+why (with example identifiers), which backend each ligand type routes to,
+and the sequence-length distribution that drives cost. It writes nothing and
+takes seconds, so an unfamiliar database can be checked before a run is
+started rather than after one has failed. Exits 0 if at least one pair would
+be modelled, 1 otherwise. `--ignore-ledger` counts pairs already settled in
+previous runs as runnable; `--filtered-out FILE` writes the full drop list.
+
+It deliberately reuses Stage A's own parsing, type resolution and filter
+rules rather than reimplementing them, so its answer cannot drift from what
+a real run would do.
+
+`--online` additionally cross-checks each distinct small molecule against
+PubChem by InChIKey (paper section 2.2), comparing molecular formula, weight,
+InChI and SMILES. It needs internet, so a login node. Two comparisons are
+deliberately not literal: molecular weight allows 0.5 Da, so that rounding
+between databases passes while a salt form reported against its free base is
+flagged; and SMILES are compared only after RDKit canonicalises both sides,
+since two toolkits write the same molecule differently. **Disagreements are
+advisory** — they are reported, never corrected, and never make an input
+unusable, because what to do about them is a curation decision for whoever
+maintains the database.
+
+## Finding an existing structure instead of predicting one
+
+Paper section 2.4 describes an experimental-first hierarchy: use a solved
+structure where one exists, a predicted one where it does not, and a homology
+model as the last resort. Run it over a prepared run directory:
+
+```sh
+python -m ln3d_pipeline.retrieve <run_dir>          # on a LOGIN node
+```
+
+The hierarchy is RCSB PDB (via PDBe SIFTS), then the AlphaFold Protein
+Structure Database, then the SWISS-MODEL Repository — all public web APIs, so
+nothing is installed and nothing is licensed. **It must run where there is
+internet**, which is the same constraint that puts MSA precompute on a login
+node.
+
+Work is per distinct target, keyed on UniProt accession. It writes
+`<run_dir>/structures/<Target ID>.cif` and a manifest at
+`<run_dir>/structures.csv` carrying, for each target: which service, which
+entry, the experimental method, the resolution or model confidence, and
+`query_coverage` — how much of *your* sequence the structure actually
+contains. Re-running resumes from the cache; `--structure-dir` points several
+runs at one shared cache.
+
+**Read `query_coverage` before using a retrieved structure.** Asking a
+service for an accession returns a structure of that protein, which is not
+the same as a structure of the sequence you asked about. Measured against the
+example database: ABL1 (P00519) is 1130 residues and its best solved
+structure spans residues 6–512, so a retrieved structure covers **44.9%** of
+the target. Nothing is discarded on that basis — whether 44.9% is usable
+depends on whether the binding site is among the residues present, which the
+pipeline cannot know — but the number is recorded so the decision is made
+with it in hand.
+
+`query_source` says which sequence that coverage was measured against:
+`input` when the run declares a `Target Sequence`, which is the sequence it
+will actually model, and `uniprot` when it does not and the canonical entry
+for the accession was used instead. The second is a weaker claim — it answers
+"does this structure cover the whole protein?" rather than "does it cover the
+construct we are modelling?" — so the two are never reported as the same
+thing. Where UniProt knows nothing of the accession either, `query_match` is
+`unchecked` and the structure is still retrieved.
+
+`--no-download` resolves and records without fetching coordinates, for
+answering "how many of our targets have a solved structure at all?" without
+pulling gigabytes from a public archive.
+
+### Surveying a dataset before committing to a run
+
+The same question, asked of a dataset you have not run yet:
+
+```sh
+ln3dp-check mydata.csv --structures                      # on a LOGIN node
+ln3dp-check mydata.csv --structures --structure-sample 200
+```
+
+It reports how many targets already have a structure, which tier each came
+from, and — separately — **how much of each target that structure covers**.
+The two are easy to conflate and a dataset can be 99% resolved while still
+being mostly fragments, so they are never reported as one number. Nothing is
+downloaded, nothing is written, and a target with no structure is not a
+problem: it simply gets predicted.
+
+It surveys the targets that would *actually be modelled*, after filtering, so
+the answer describes the run you would get rather than the file you have.
+`--structure-sample N` surveys a deterministic subset, which is what you want
+on a large dataset — the same input gives the same answer twice.
+
+**On rate limits.** UniProt answers a burst of concurrent requests with
+`429 Retry-After: 60`, and on a shared login node that limit is per *cluster
+IP*, not per user — the quota being spent belongs to everyone. Canonical
+sequences are therefore fetched in batches of 100, turning a 2,790-target
+survey from 2,790 requests into 28, and `Retry-After` is honoured when a
+service states one.
+
 Optional connectors install as extras:
 
 | Extra | Installs | For |
@@ -110,6 +216,147 @@ One consequence worth knowing if you extend this: a subprocess that inherits
 `PYTHONPATH` or `VIRTUAL_ENV` finds our packages first, which silently undoes
 the isolation. Every call into another environment goes through a helper that
 scrubs those first.
+
+## Choosing a prediction backend
+
+Most rows need no choice: the ligand type picks the backend, as it always
+has. Small molecules and nucleic acids go to Boltz-2, paired antibodies to
+HADDOCK3.
+
+Proteins are the exception, and it is deliberate. A protein target or a
+protein–protein complex can be modelled by **either Boltz-2 or AlphaFold2**,
+and which one is a scientific decision rather than a property of the data —
+someone reproducing earlier AlphaFold2 work, or comparing the two, needs to
+be able to say so. An optional `Prediction Backend` column does that, per
+row:
+
+| `Ligand Type` | Left empty | `boltz` | `alphafold2` | `haddock3` |
+|---|---|---|---|---|
+| `small_molecule` | Boltz-2 | ✅ | ❌ no ligand pathway | ❌ |
+| `protein` | Boltz-2 | ✅ | ✅ | ❌ |
+| `antibody`, paired, epitope known | HADDOCK3 | ✅ | ❌ | ✅ |
+| `antibody`, paired, no epitope | Boltz-2 | ✅ | ❌ | ✅ |
+| `antibody`, single-domain | Boltz-2 | ✅ | ❌ | ✅ |
+| `dna` / `rna` | Boltz-2 | ✅ | ❌ no nucleic-acid pathway | ❌ |
+
+**An antibody goes to HADDOCK3 only when the row knows where the interface
+is.** HADDOCK3 is *information-driven* docking, and almost all of its
+advantage is bought with epitope knowledge. On the same 82 SAbDab complexes
+(Giulini et al., *Bioinformatics* 2024), a true paratope and epitope give
+0.66 top-1 and 0.92 top-10; a vague epitope gives 0.28/0.60; and with no
+epitope at all — BonvinLab's "All Surface" scenario — it collapses to **0.075
+top-1**. Modern co-folding reaches roughly 0.38 at a single seed. So a row
+that cannot say where the antigen is contacted goes to Boltz-2: HADDOCK3
+would be about five times worse, and HADDOCK's own developers advise
+preferring AlphaFold-type methods when no epitope is known.
+
+Supply the epitope with the optional `Epitope Residues` column (and the
+paratope with `Paratope Residues`); both take selections like
+`31-35,50,52-56`. Filling `Epitope Residues` is what moves a paired antibody
+onto the docking route.
+
+**Single-domain antibodies go to Boltz-2 either way.** Camelid VHH,
+nanobodies, VNAR and human dAbs have no light chain, and the split is made on
+exactly that — the chain count in `Ligand Sequence`, where `|` separates
+chains — rather than on any attempt to recognise a VHH. The reason is
+concrete: ProABC-2, which supplies HADDOCK3's paratope restraints, requires a
+light-chain FASTA, so every single-domain class fails there in the same way.
+A sequence-hallmark test would be worse: the Kabat 37/44/45/47 tetrad leaks in
+both directions, and a humanised VHH loses the signature by construction,
+which is why OPIG uses a random forest for it rather than a rule.
+
+It is *not* that single-domain antibodies are easier to co-fold — they are
+harder, with AlphaFold3 scoring 38.1% on conventional antibodies against
+31.4% on nanobodies. The decision rests on HADDOCK3 being weak in the regime
+this pipeline actually runs it: with no known epitope, BonvinLab's own
+"All Surface" scenario scores 7.5% top-1 against AlphaFold-type methods'
+32.5% on the same complexes, and HADDOCK's developers advise preferring the
+latter when no epitope is available. `ln3dp-check` reports the split, so a
+row that went somewhere unexpected explains itself — including single-domain
+rows that name an epitope the run will not use, since Boltz-2 takes no
+restraints and silently discarding supplied information would be worse.
+
+**AlphaFold2 models proteins and nothing else** — there is no small-molecule
+pathway and no binding affinity. Asking for it on a small-molecule row is
+impossible rather than merely unwise, so `ln3dp-check` refuses it up front
+with the reason, instead of the run failing inside a farm job hours later.
+Rows that leave the column empty behave exactly as they did before the
+column existed.
+
+AlphaFold2 needs its own virtualenv, and not by preference: jaxlib ships its
+own CUDA 12 runtime and cannot share an interpreter with Boltz-2's torch.
+`ln3dp-doctor` prints the exact setup commands, and there are **two** of them.
+
+**Install `alphafold_colabfold`, not `alphafold`.** DeepMind's distribution
+cannot be installed on this cluster at all: the wheel is in the Alliance
+wheelhouse, but none of its pinned dependencies are available for Python 3.11
+— `dm-tree 0.1.6` ships only cp37 and cp310 builds, and `tensorflow 2.11.0`
+and `scipy 1.7.0` are absent entirely. `alphafold_colabfold` 2.3.4 is the
+same network and the same CC BY 4.0 weights with ColabFold's data pipeline,
+and it is the variant built for precomputed MSAs, which is this pipeline's
+default mode.
+
+**Then pin the stack, or complexes will fail and single chains will not.**
+Installed plainly it resolves to numpy 2.4.2 and jax 0.10.2, and in that
+combination AlphaFold2's monomer path works while every multimer raises
+inside `msa_pairing.py` — numpy 2.0 removed `np.string_` and stopped
+accepting `np.sum(generator)`. A farm built on the default install would
+fold single chains happily for hours and fail every protein–protein case.
+jax 0.10 in turn *requires* numpy ≥ 2, so the working combination is a
+matched older set: `numpy<2`, `jax==0.4.28`,
+`jaxlib==0.4.28+cuda12.cudnn89`, `dm_haiku==0.0.11`.
+
+One compatibility shim remains: biopython 1.80 removed `Bio.Data.SCOPData`,
+whose only use in AlphaFold2 is a single residue dictionary that still exists
+in `Bio.Data.PDBData`, so it is aliased before `alphafold.data` is imported.
+
+### MSAs: reuse or native
+
+Stock AlphaFold2 builds its own alignments with jackhmmer and HHblits against
+UniRef90, MGnify and BFD — roughly **1–6 CPU-hours per sequence**, which is
+why ColabFold exists. This pipeline already computes MSAs for Boltz-2 and
+caches them by sequence hash, so by default AlphaFold2 is handed those
+instead and no sequence database is read at all.
+
+That default is far cheaper, but the reason to prefer it is scientific:
+feeding both backends the **same** alignment isolates the model as the
+variable, which is what makes an AlphaFold2-against-Boltz-2 comparison mean
+anything. The native pipeline stays available for anyone who needs stock
+AlphaFold2 behaviour, and the mode used is recorded per case so the two can
+never be confused in a results table.
+
+The format conversion is lossless, which was verified rather than assumed:
+a3m encodes insertions relative to the query as **lowercase letters**, and
+AlphaFold2 derives its deletion matrix from that casing. Flattening it would
+produce a valid a3m that AlphaFold2 reads happily and folds slightly worse,
+with nothing in any log to say so.
+
+**Multimers are paired, and AlphaFold2 does the pairing.** AlphaFold2-multimer
+infers which chains touch by seeing how their alignments co-vary *within* an
+organism. Hand it two independent alignments and it still returns a confident
+structure, built without the one signal that makes multimer prediction work.
+
+Our cache has no organisms in it: ColabFold stores a numeric pairing key per
+row instead — a dense index, `-1` meaning "pairs with nothing", and emphatically
+not an NCBI taxon id despite looking like one. The obvious move is to pair the
+rows ourselves and hand over a pre-paired alignment. This pipeline does the
+opposite: it renders each key **as a species identifier** in the row's
+description, which is exactly where AlphaFold2's `msa_pairing` looks, and lets
+AlphaFold2's own tested code do the pairing. Each key occurs at most once per
+chain, so each synthetic species holds one row per chain and the pairing comes
+out identical to ColabFold's.
+
+The reason for preferring that is narrow and worth stating: a mistake in our
+own pairing would not crash, it would return a slightly worse structure with
+nothing in any log. Keeping our code out of that path is the point.
+
+Checked three ways rather than assumed — against a real two-chain cache
+(6,077 shared keys, every one encoding to a distinct species), against a
+synthetic two-chain case run through AlphaFold2's real `pair_and_merge`, and
+by asking the installed AlphaFold2's own `msa_identifiers` to read the keys
+back. A key too large for AlphaFold2's five-character species field is
+refused rather than truncated, because truncating would silently merge two
+organisms and pair the wrong rows.
 
 ## The Boltz-2 framework
 
@@ -169,7 +416,11 @@ Plus **one representation of the ligand**, which depends on its type:
 | `protein`, `antibody`, `dna`, `rna` | `Ligand Sequence` |
 
 Everything else is optional: `Ligand Name`, `Ligand InChIKey`,
-`Ligand Molecular Weight`, `Ligand Molecular Formula`. `Ligand Type` is
+`Ligand Molecular Weight`, `Ligand Molecular Formula`, and — for antibody
+rows — `Epitope Residues` and `Paratope Residues`, which take selections like
+`31-35,50,52-56`. Those two are not merely metadata: `Epitope Residues`
+**changes which backend runs the row**, because HADDOCK3 is only worth using
+when the interface is known. See the routing table above. `Ligand Type` is
 itself optional and inferred from whichever representation a row carries --
 **except antibodies, which must be declared**, because an antibody and an
 ordinary protein drug are indistinguishable by inspection and route to
@@ -286,7 +537,9 @@ which are present.
    which is CPU-only and needs no GPU.
 2. MSA precompute + patch (`ln3d_pipeline.framework.precompute_msas`,
    `patch_msa_references`) run from the login node, since compute nodes
-   have no internet access.
+   have no internet access. **Structure retrieval**
+   (`ln3d_pipeline/retrieve.py`) runs here too, for the same reason — see
+   below.
 3. **Stage B** (`ln3d_pipeline/prepare_farm.py`) builds and submits a
    META-Farm batch-mode farm for round 1, excluding any protein whose MSA
    failed to precompute (`msa_excluded_subdirs.csv`).

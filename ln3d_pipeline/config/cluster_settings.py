@@ -132,13 +132,26 @@ CONFORMER_SEED = 42
 # def-gksw is at ~90% of its file quota.
 HADDOCK3_VENV = os.environ.get("LN3DP_HADDOCK3_VENV", "~/envs/haddock3")
 
-# ProABC-2 pins TensorFlow 1.14 and Python 3.7. This cluster has no Python 3.7
-# module at all, so no virtualenv can be built for it -- the published
-# container is the only route. Pull it on a LOGIN node; compute nodes have no
-# internet. One .sif file, which is also kind to the inode quota:
+# ProABC-2 is optional: it predicts the antibody paratope that becomes
+# HADDOCK3's restraints, and only for *conventional* antibodies, since it
+# needs both a heavy and a light chain.
 #
-#     module load apptainer
-#     apptainer pull ~/containers/proabc-2.sif docker://ghcr.io/haddocking/proabc-2:latest
+# v1.0.1 (verified 2026-12-08) runs on Python 3.10-3.13 with no TensorFlow,
+# so it gets an ordinary virtualenv. It needs its own only because it caps at
+# pandas<3 while this project runs pandas 3. Install from git -- PyPI still
+# serves 0.1.2, which is the old TensorFlow 1.14 / Python 3.7 release:
+#
+#     module load python/3.11.5 hmmer
+#     virtualenv ~/envs/proabc2
+#     ~/envs/proabc2/bin/pip install \
+#         'proabc-2 @ git+https://github.com/haddocking/proABC-2@v1.0.1'
+#
+# It also needs IgBLAST, which has no Lmod module on this cluster. Stage the
+# NCBI tarball from a LOGIN node; compute nodes have no internet.
+PROABC2_VENV = os.environ.get("LN3DP_PROABC2_VENV", "~/envs/proabc2")
+
+# The v0.1.2 container, kept only so a deployment that already pulled it is
+# not broken. Superseded by PROABC2_VENV above.
 PROABC2_IMAGE = os.environ.get("LN3DP_PROABC2_IMAGE", "~/containers/proabc-2.sif")
 
 # HADDOCK3's farm jobs. CPU-only by design -- see Haddock3Predictor.resources()
@@ -148,3 +161,54 @@ PROABC2_IMAGE = os.environ.get("LN3DP_PROABC2_IMAGE", "~/containers/proabc-2.sif
 HADDOCK3_CPUS_PER_TASK = int(os.environ.get("LN3DP_HADDOCK3_CPUS", "16"))
 HADDOCK3_MEM_PER_TASK = os.environ.get("LN3DP_HADDOCK3_MEM", "32G")
 HADDOCK3_RUNTIME = os.environ.get("LN3DP_HADDOCK3_RUNTIME", "12:00:00")
+
+# -- AlphaFold2 (paper section 2.4) ------------------------------------------
+#
+# A separate virtualenv, for the GPU stack rather than for numpy: jaxlib ships
+# its own CUDA 12 runtime and cannot share an interpreter with Boltz-2's torch.
+#
+# **Two installs, both required.** Verified 2026-12-08 on Nibi; neither is
+# obvious and skipping either leaves a venv that looks fine and is not:
+#
+#   1. `pip install --no-index alphafold==2.3.2` cannot succeed here at all.
+#      The wheel is in the wheelhouse but none of its pinned dependencies are
+#      installable on Python 3.11 -- dm-tree 0.1.6 ships only cp37/cp310
+#      builds, and tensorflow 2.11.0 and scipy 1.7.0 are absent entirely.
+#      alphafold_colabfold 2.3.4 is the same model and the same weights with
+#      ColabFold's data pipeline, and is the variant built for precomputed
+#      MSAs, which is this pipeline's default mode.
+#
+#   2. Its default dependency resolution is broken in a way that only shows
+#      on complexes. Plainly installed it pulls numpy 2.4.2 and jax 0.10.2,
+#      and in that combination AlphaFold2's monomer path works while every
+#      multimer raises inside msa_pairing.py -- numpy 2.0 removed `np.string_`
+#      and stopped accepting `np.sum(generator)`. jax 0.10 in turn requires
+#      numpy >= 2, so the fix is a matched older stack.
+#
+#     module load python/3.11.5
+#     virtualenv --no-download ~/envs/alphafold2
+#     ~/envs/alphafold2/bin/pip install --no-index alphafold_colabfold==2.3.4
+#     ~/envs/alphafold2/bin/pip install --no-index 'numpy<2' jax==0.4.28 \
+#         jaxlib==0.4.28+cuda12.cudnn89.computecanada dm_haiku==0.0.11
+#
+# About 2.7 GB and ~12 minutes, most of it TensorFlow and jaxlib. Put it on a
+# filesystem with inode headroom: a venv is tens of thousands of small files.
+ALPHAFOLD2_VENV = os.environ.get("LN3DP_ALPHAFOLD2_VENV", "~/envs/alphafold2")
+
+# Model parameters -- about 3.8 GB, downloaded once on a LOGIN node. These are
+# CC BY 4.0, unlike AlphaFold3's, which are gated and non-redistributable.
+ALPHAFOLD2_PARAMS = os.environ.get("LN3DP_ALPHAFOLD2_PARAMS", "~/alphafold2_params")
+
+# Only needed for MSA_MODE_NATIVE. The reuse mode feeds AlphaFold2 the MSAs
+# this pipeline already computes, and then no database is read at all.
+ALPHAFOLD2_DATABASES = os.environ.get(
+    "LN3DP_ALPHAFOLD2_DATABASES",
+    "/cvmfs/bio.data.computecanada.ca/content/databases/Core/alphafold2_dbs/2024_01",
+)
+
+# AlphaFold2's farm jobs. Less host memory than Boltz-2 (which holds a
+# diffusion model and an affinity module); the GPU is the binding constraint.
+ALPHAFOLD2_CPUS_PER_TASK = int(os.environ.get("LN3DP_ALPHAFOLD2_CPUS", "8"))
+ALPHAFOLD2_MEM_PER_TASK = os.environ.get("LN3DP_ALPHAFOLD2_MEM", "64G")
+ALPHAFOLD2_RUNTIME = os.environ.get("LN3DP_ALPHAFOLD2_RUNTIME", "4:00:00")
+ALPHAFOLD2_GPU_SPEC = os.environ.get("LN3DP_ALPHAFOLD2_GPU", "h100:1")
