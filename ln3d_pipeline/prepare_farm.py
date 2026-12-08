@@ -79,7 +79,8 @@ def write_table_dat(
     return len(subdir_names)
 
 
-def write_job_script(path: Path, resources: FarmResources) -> None:
+def write_job_script(path: Path, resources: FarmResources,
+                    dependency: Optional[str] = None) -> None:
     """
     Write job_script.sh with the full SBATCH/module/venv setup this pipeline
     needs. Deliberately not built on
@@ -97,13 +98,23 @@ def write_job_script(path: Path, resources: FarmResources) -> None:
     lives in its own. The job runs this pipeline's orchestration and
     consolidation code; the backend's own environment is entered by the
     runner script, per-command.
+
+    `dependency` is a raw Slurm dependency expression such as
+    `afterok:123:124`. It exists for one case and it is structural rather
+    than cosmetic: HADDOCK3 docks coordinates that a **GPU** farm produces,
+    and a CPU docking farm cannot fold them itself. Holding the docking farm
+    behind the folding farm is what lets the two run with the resources each
+    actually needs. `afterok` rather than `afterany` deliberately -- docking
+    against structures that were never written is not a degraded run, it is
+    a meaningless one.
     """
     module_lines = "".join(f"module load {m}\n" for m in MODULES)
     gpu_line = f"#SBATCH --gpus-per-node={resources.gpu_spec}\n" if resources.gpu_spec else ""
+    dependency_line = f"#SBATCH --dependency={dependency}\n" if dependency else ""
     content = f"""#!/bin/bash
 #SBATCH -A {SLURM_ACCOUNT}
 #SBATCH -t {resources.runtime}
-{gpu_line}#SBATCH --cpus-per-task={resources.cpus_per_task}
+{dependency_line}{gpu_line}#SBATCH --cpus-per-task={resources.cpus_per_task}
 #SBATCH --mem={resources.mem}
 #SBATCH --mail-user={MAIL_USER}
 #SBATCH --mail-type={MAIL_TYPE}
@@ -126,6 +137,7 @@ def build_farm(
     predictor=None,
     subdir_names: Optional[List[str]] = None,
     mem: Optional[str] = None,
+    dependency: Optional[str] = None,
 ) -> int:
     """
     Build a complete farm directory (table.dat, single_case.sh,
@@ -159,7 +171,7 @@ def build_farm(
     predictor.write_runner(
         farm_dir, out_dir, quota_guard_threshold_pct=QUOTA_GUARD_THRESHOLD_PCT
     )
-    write_job_script(farm_dir / "job_script.sh", resources)
+    write_job_script(farm_dir / "job_script.sh", resources, dependency=dependency)
     MetaFarmIntegration.create_config_h(
         output_path=str(farm_dir / "config.h"),
         whole_node=False,
