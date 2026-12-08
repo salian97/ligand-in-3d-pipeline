@@ -20,34 +20,44 @@ protein--protein complex or a protein on its own, and is simply not
 available for a small-molecule ligand. The pipeline refuses that combination
 up front, in `ln3dp-check`, rather than discovering it inside a farm job.
 
-**Its own virtualenv, and not by preference.** Installed here it resolves to
-numpy 2.4.2 and scipy 1.17.1, while Boltz-2 in this environment runs on numpy
-1.26.4 and scipy 1.13.1 -- the same major-version conflict that gives HADDOCK3
-its own venv. So it is reached as a subprocess through `run_in_venv`, which
-scrubs PYTHONPATH and VIRTUAL_ENV so our packages cannot leak back in through
-the side door.
+**Which AlphaFold2, specifically, and with which dependencies.** Both halves
+of that sentence are findings rather than preferences, and both cost real
+time to establish. Verified on Nibi, 2026-12-08:
 
-**Which AlphaFold2, specifically.** `alphafold_colabfold`, not DeepMind's
-`alphafold` -- and that is a finding rather than a preference. Verified on
-Nibi 2026-12-08: `pip install --no-index alphafold==2.3.2` fails outright.
-The wheel is in the Alliance wheelhouse but **none of its pinned dependencies
-are installable on Python 3.11** -- dm-tree 0.1.6 ships only cp37 and cp310
-builds, and tensorflow 2.11.0 and scipy 1.7.0 are absent from the wheelhouse
-entirely.
+1. `pip install --no-index alphafold==2.3.2` cannot succeed here. The wheel
+   is in the Alliance wheelhouse but **none of its pinned dependencies are
+   installable on Python 3.11** -- dm-tree 0.1.6 ships only cp37 and cp310
+   builds, and tensorflow 2.11.0 and scipy 1.7.0 are absent entirely. Every
+   pin was checked individually. What installs is `alphafold_colabfold`
+   2.3.4: the same network and the same CC BY 4.0 weights with ColabFold's
+   data pipeline, and the variant built to consume precomputed MSAs, which
+   is this pipeline's default mode.
 
-`alphafold_colabfold` 2.3.4 is the same network and the same weights with
-ColabFold's data pipeline and unpinned dependencies. It is also the variant
-built for precomputed MSAs, which is this pipeline's default mode, so the
-substitution runs with rather than against the grain. It is worth stating in
-the manuscript all the same: "AlphaFold2" and "AlphaFold2 via ColabFold" are
-the same model but not the same software, and most of the field runs the
-latter.
+2. **Its default dependency resolution is broken, and quietly.** Installed
+   plainly, it pulls numpy 2.4.2 and jax 0.10.2, and in that combination
+   AlphaFold2's *monomer* path works while its **multimer path raises** --
+   `np.string_` was removed in numpy 2.0, and `np.sum(generator)` stopped
+   being accepted. Both live in `msa_pairing.py`, reached only when folding
+   a complex. A farm built on the default install would therefore fold
+   single chains happily for hours and fail every protein--protein case.
+   jax 0.10 in turn *requires* numpy >= 2, so the fix is a matched older
+   stack: **numpy < 2, jax 0.4.28, jaxlib 0.4.28+cuda12, dm-haiku 0.0.11**.
+   `ln3dp-doctor` prints the exact command.
 
-One compatibility shim is needed and is narrow enough to be safe: biopython
-1.80 removed `Bio.Data.SCOPData`, whose single use in AlphaFold2 is one
-3-letter-to-1-letter residue dictionary in `mmcif_parsing.py`. The same
+**Its own virtualenv.** Not for the usual numpy reason -- pinned as above it
+runs on numpy 1.26.4, the same as this project. It is the GPU stack that
+cannot be shared: AlphaFold2 needs jaxlib built against CUDA 12, Boltz-2
+needs torch's own CUDA runtime, and two frameworks each shipping their own
+CUDA libraries in one interpreter is the conflict. So it is reached as a
+subprocess through `run_in_venv`, which scrubs PYTHONPATH and VIRTUAL_ENV so
+our packages cannot leak back in through the side door.
+
+One compatibility shim is still needed and is narrow enough to be safe:
+biopython 1.80 removed `Bio.Data.SCOPData`, whose single use in AlphaFold2 is
+one 3-letter-to-1-letter residue dictionary in `mmcif_parsing.py`. The same
 mapping lives in `Bio.Data.PDBData`, and no biopython below 1.80 has a
-Python 3.11 build, so aliasing it is the only route.
+Python 3.11 build, so aliasing it is the only route. It is applied in
+`af2_runner._install_compatibility_shims`.
 
 **The MSA decision.** Stock AlphaFold2 builds its own alignments with
 jackhmmer and HHblits against UniRef90, MGnify and BFD -- roughly 1-6 CPU
@@ -71,23 +81,35 @@ have been silently zeroed and every prediction quietly degraded. Measured
 against real cached alignments, 1,968 of 16,383 rows in one and 12,117 of
 13,076 in another carry lowercase, and it survives the round trip.
 
-**Known limitation, monomer versus multimer.** The CSV's `key` column is
-ColabFold's taxonomy pairing key -- the thing that lets a multimer's chains
-be aligned against the *same* organism's homologues rather than an arbitrary
-mixture. AlphaFold2-multimer does its own pairing, from species parsed out
-of UniProt-style a3m headers, and those keys are numeric taxonomy ids rather
-than UniProt headers. So this bridge is correct for a single chain, and for
-a multimer it currently hands over unpaired alignments. The keys are carried
-into the a3m headers rather than dropped so that the pairing can be
-reconstructed, but doing so is the farm runner's work and is not done yet.
-Until it is, a multimer in reuse mode is weaker than stock AlphaFold2, and
-that must be said plainly rather than discovered in a results table.
+**Multimer pairing.** AlphaFold2-multimer pairs each chain's alignment by
+species, and that pairing is most of what makes multimer prediction work.
+The cache has no species: ColabFold stores a numeric pairing key instead.
+Rather than pairing the rows ourselves, the key is rendered *as* a species
+identifier in each row's description, which is where AlphaFold2's own
+`msa_pairing` looks -- so its tested code does the pairing and reproduces
+ColabFold's exactly. See `af2_runner.pairing_description`, which explains
+why that is sound rather than a trick.
+
+The conversion helpers live in `af2_runner` rather than here, because the
+farm's prepare step runs them as a standalone script under an interpreter
+that cannot import this package. They are re-exported below so callers and
+tests have one obvious place to find them.
 """
 
 from pathlib import Path
 from typing import Iterable, Tuple
 
 from ln3d_pipeline.config import cluster_settings
+from ln3d_pipeline.connectors.af2_runner import (  # re-exported; see header
+    GAP_CHARACTERS,
+    UNPAIRED_KEY,
+    UnsupportedByAlphaFold,
+    a3m_is_lossless,
+    check_alignment_widths,
+    msa_csv_to_a3m,
+    pairing_description,
+    read_msa_csv,
+)
 from ln3d_pipeline.connectors.antibody import venv_distribution_version
 from ln3d_pipeline.connectors.base import (
     Availability,
@@ -97,6 +119,21 @@ from ln3d_pipeline.connectors.base import (
     venv_python,
 )
 
+__all__ = [
+    "GAP_CHARACTERS",
+    "MSA_MODES",
+    "MSA_MODE_NATIVE",
+    "MSA_MODE_REUSE",
+    "UNPAIRED_KEY",
+    "AlphaFold2Predictor",
+    "UnsupportedByAlphaFold",
+    "a3m_is_lossless",
+    "check_alignment_widths",
+    "msa_csv_to_a3m",
+    "pairing_description",
+    "read_msa_csv",
+]
+
 #: Give AlphaFold2 the alignments this pipeline already computed. Default.
 MSA_MODE_REUSE = "reuse"
 #: Let AlphaFold2 run jackhmmer/HHblits against the CVMFS databases.
@@ -104,233 +141,10 @@ MSA_MODE_NATIVE = "native"
 
 MSA_MODES = (MSA_MODE_REUSE, MSA_MODE_NATIVE)
 
-#: Gap characters an aligned sequence may carry. The query never does: it is
-#: the sequence everything else is aligned *to*.
-GAP_CHARACTERS = "-."
-
-
-class UnsupportedByAlphaFold(Exception):
-    """Raised for a case AlphaFold2 cannot model, with the reason."""
-
-
-def msa_csv_to_a3m(csv_path, a3m_path, query_name: str = "query") -> int:
-    """Convert one cached MSA from Boltz's CSV to a3m. Returns rows written.
-
-    Lossless, and deliberately so -- see this module's header. The sequences
-    are copied byte for byte, lowercase included, because that casing *is*
-    the insertion record AlphaFold2 reads.
-
-    **The query is the first row.** That had to be established by reading
-    real cache files rather than assumed: the `key` column is not a row
-    index but ColabFold's *taxonomy pairing key*, used to pair sequences
-    across chains of a multimer. A monomer alignment carries `-1` on every
-    single row, so treating any particular key as the query would have
-    failed on exactly the ordinary case.
-
-    AlphaFold2 folds whichever sequence comes first in an a3m, so getting
-    this wrong does not raise -- it returns a confident structure of a
-    homologue. The first row is therefore checked for gap characters, which
-    a query cannot contain, since it is what everything else is aligned to.
-    """
-    import csv
-
-    query = None
-    query_key = ""
-    rows = []
-    with open(csv_path, newline="") as handle:
-        for row in csv.DictReader(handle):
-            sequence = (row.get("sequence") or "").strip()
-            if not sequence:
-                continue
-            key = (row.get("key") or "").strip()
-            if query is None:
-                query, query_key = sequence, key
-            else:
-                rows.append((key, sequence))
-
-    if query is None:
-        raise UnsupportedByAlphaFold(f"{csv_path} contains no sequences")
-
-    gaps = [character for character in GAP_CHARACTERS if character in query]
-    if gaps:
-        raise UnsupportedByAlphaFold(
-            f"the first sequence in {csv_path} contains gap characters "
-            f"({''.join(gaps)}), so it is an aligned homologue rather than the "
-            f"query. AlphaFold2 folds the first sequence of an a3m, so this file "
-            f"would produce a structure of the wrong protein."
-        )
-
-    check_alignment_widths([("", query)] + rows, str(csv_path))
-
-    Path(a3m_path).parent.mkdir(parents=True, exist_ok=True)
-    with open(a3m_path, "w") as handle:
-        # The pairing key is carried into the header rather than dropped.
-        # AlphaFold2's monomer pipeline ignores headers, but discarding the
-        # keys here would make this conversion one-way, and multimer pairing
-        # is the open question this bridge still has to answer.
-        handle.write(f">{query_name} key={query_key}\n{query}\n")
-        for index, (key, sequence) in enumerate(rows, start=1):
-            handle.write(f">seq{index} key={key}\n{sequence}\n")
-    return len(rows) + 1
-
-
-#: Rows carrying this key were not paired to anything by ColabFold.
-UNPAIRED_KEY = "-1"
-
-
-def read_msa_csv(csv_path):
-    """[(pairing key, sequence)] from one cached alignment, query first."""
-    import csv
-
-    rows = []
-    with open(csv_path, newline="") as handle:
-        for row in csv.DictReader(handle):
-            sequence = (row.get("sequence") or "").strip()
-            if sequence:
-                rows.append(((row.get("key") or "").strip(), sequence))
-    if not rows:
-        raise UnsupportedByAlphaFold(f"{csv_path} contains no sequences")
-    return rows
-
-
-def _alignment_width(sequence: str) -> int:
-    """Columns this sequence occupies, ignoring lowercase insertions.
-
-    a3m's rule: an uppercase letter or a gap is a column of the alignment,
-    a lowercase letter is an insertion *between* columns and occupies none.
-    Padding a chain's slot requires the column count, not the string length.
-    """
-    return sum(1 for character in sequence if not character.islower())
-
-
-def check_alignment_widths(rows, source: str = "") -> int:
-    """Every row must occupy the same number of columns. Returns that width.
-
-    Worth its own check because of how it fails otherwise. AlphaFold2 builds
-    its deletion matrix by stacking the rows into one array, so a ragged
-    alignment surfaces as
-
-        ValueError: setting an array element with a sequence. The requested
-        array has an inhomogeneous shape after 1 dimensions.
-
-    from inside numpy, naming neither the file nor the row. That error cost
-    real time to trace back to a malformed fixture, and a user hitting it on
-    a cached alignment would have nothing at all to go on.
-    """
-    widths = {}
-    for index, (_, sequence) in enumerate(rows):
-        widths.setdefault(_alignment_width(sequence), index)
-    if len(widths) > 1:
-        expected = _alignment_width(rows[0][1])
-        bad_width, bad_index = next(
-            (w, i) for w, i in widths.items() if w != expected
-        )
-        raise UnsupportedByAlphaFold(
-            f"{source or 'this alignment'} is ragged: row 0 spans {expected} "
-            f"columns but row {bad_index} spans {bad_width}. Every row of an "
-            f"a3m must align to the query, counting gaps but not lowercase "
-            f"insertions."
-        )
-    return next(iter(widths), 0)
-
-
-def paired_a3m(chains, query_names=None) -> str:
-    """Combine per-chain alignments into one paired a3m for a multimer.
-
-    This is the question left open when the format bridge was written, and
-    the answer came from measuring real cache files rather than reasoning
-    about them. The CSV `key` column is **ColabFold's pairing index**: a
-    dense 0..N-1 integer assigned across the paired block, with `-1` for
-    rows that pair with nothing. Measured on a real two-chain case, both
-    chains carried exactly 6,077 non-`-1` keys and **all 6,077 were shared**,
-    so rows with equal keys are the same organism's homologue in each chain
-    and pair directly.
-
-    It is emphatically *not* an NCBI taxon id, despite looking like one, and
-    must not be described as such anywhere a reader might believe it.
-
-    Why pairing matters: AlphaFold2-multimer infers which chains contact
-    which by seeing how their alignments co-vary *within* an organism.
-    Hand it unpaired alignments and it still returns a structure -- a
-    confident one -- built without the signal that makes multimer prediction
-    work at all.
-
-    The layout is ColabFold's: a `#lengths\\tcardinalities` header, the
-    concatenated queries, then one concatenated row per shared key, then
-    each chain's unpaired rows with the other chains' slots left as gaps.
-    """
-    if not chains:
-        raise UnsupportedByAlphaFold("a multimer needs at least one chain")
-
-    for index, rows in enumerate(chains):
-        check_alignment_widths(rows, f"chain {index}")
-    queries = [rows[0][1] for rows in chains]
-    widths = [_alignment_width(query) for query in queries]
-    names = list(query_names or []) or [f"chain{i}" for i in range(len(chains))]
-
-    # Which keys every chain has. Pairing is only meaningful where all of
-    # them do -- a key present in two chains of three pairs those two and
-    # leaves a hole, which AlphaFold2 reads as a gap rather than as absence.
-    by_key = []
-    for rows in chains:
-        mapping = {}
-        for key, sequence in rows[1:]:
-            if key != UNPAIRED_KEY and key not in mapping:
-                mapping[key] = sequence
-        by_key.append(mapping)
-
-    shared = set(by_key[0])
-    for mapping in by_key[1:]:
-        shared &= set(mapping)
-    # Numeric order, so the output is stable and diffable rather than
-    # dependent on set iteration order.
-    ordered = sorted(shared, key=lambda k: (len(k), k))
-
-    lines = [
-        "#" + ",".join(str(w) for w in widths) + "\t" + ",".join("1" for _ in widths),
-        ">" + "\t".join(names),
-        "".join(queries),
-    ]
-
-    for key in ordered:
-        lines.append(f">pair_{key}")
-        lines.append("".join(mapping[key] for mapping in by_key))
-
-    for index, rows in enumerate(chains):
-        for position, (key, sequence) in enumerate(rows[1:], start=1):
-            if key != UNPAIRED_KEY and key in shared:
-                continue  # already emitted in the paired block
-            slots = ["-" * width for width in widths]
-            slots[index] = sequence
-            lines.append(f">{names[index]}_unpaired_{position}")
-            lines.append("".join(slots))
-
-    return "\n".join(lines) + "\n"
-
-
-def a3m_is_lossless(csv_path, a3m_path) -> bool:
-    """Whether every sequence survived the conversion unchanged, case included.
-
-    Exists because the failure this guards against is silent: flattened case
-    produces a valid a3m that AlphaFold2 reads happily and folds slightly
-    worse, with nothing in any log to say so.
-    """
-    import csv
-
-    with open(csv_path, newline="") as handle:
-        original = sorted(
-            (row.get("sequence") or "").strip()
-            for row in csv.DictReader(handle)
-            if (row.get("sequence") or "").strip()
-        )
-
-    converted = []
-    with open(a3m_path) as handle:
-        for line in handle:
-            line = line.strip()
-            if line and not line.startswith(">"):
-                converted.append(line)
-    return original == sorted(converted)
+#: Failures that will recur on every case in the batch, so the batch stops
+#: rather than reporting a few hundred identical per-case skips. These are
+#: the codes `retry_policy.SYSTEMIC_REASONS` already treats that way.
+SYSTEMIC_CASE_REASONS = ("MISSING_PARAMS", "AF2_IMPORT_FAILURE")
 
 
 class AlphaFold2Predictor(Predictor):
@@ -425,12 +239,14 @@ class AlphaFold2Predictor(Predictor):
             "module load python/3.11.5\n"
             f"    virtualenv --no-download {self.venv}\n"
             f"    {self.venv}/bin/pip install --no-index alphafold_colabfold==2.3.4\n"
-            "    NOT `alphafold==2.3.2`: its pins are uninstallable on Python 3.11\n"
-            "    (dm-tree 0.1.6 has no cp311 build; tensorflow 2.11 and scipy 1.7 are\n"
-            "    not in the wheelhouse). alphafold_colabfold is the same weights with\n"
-            "    ColabFold's data pipeline, and is built for precomputed MSAs.\n"
-            "    Keep it OUT of this project's venv: it resolves to numpy 2.4 /\n"
-            "    scipy 1.17, and Boltz-2 here runs on numpy 1.26 / scipy 1.13.\n"
+            f"    {self.venv}/bin/pip install --no-index 'numpy<2' jax==0.4.28 \\\n"
+            "        jaxlib==0.4.28+cuda12.cudnn89.computecanada dm_haiku==0.0.11\n"
+            "    Both lines are required. NOT `alphafold==2.3.2`: its pins are\n"
+            "    uninstallable on Python 3.11. And NOT the default dependency\n"
+            "    resolution, which gives numpy 2 + jax 0.10 -- that folds single\n"
+            "    chains fine and raises on every multimer, inside msa_pairing.\n"
+            "    Keep it OUT of this project's venv: jaxlib ships its own CUDA\n"
+            "    runtime and cannot share an interpreter with Boltz-2's torch.\n"
             f"    Download the CC BY 4.0 parameters (~3.8 GB) to {self.params} on a\n"
             "    LOGIN node; compute nodes have no internet.\n"
             "    Override these with LN3DP_ALPHAFOLD2_VENV and LN3DP_ALPHAFOLD2_PARAMS."
@@ -445,3 +261,166 @@ class AlphaFold2Predictor(Predictor):
             detail=detail,
             remedy=remedy,
         )
+
+    def write_runner(self, farm_dir, out_dir, **options) -> None:
+        """Write AlphaFold2's `single_case.sh` into `farm_dir`.
+
+        Per *case* rather than per directory, which is the one structural
+        difference from Boltz-2's runner. Boltz folds a whole directory in one
+        invocation to amortise its checkpoint load; AlphaFold2 has no such
+        batch mode, so the loop lives in the shell. The contract with Stage C
+        is unchanged -- `table.dat` and `STATUSES/status.*` -- which is what
+        makes a second backend cheap.
+
+        Each case is prepared by **this** project's interpreter and folded by
+        AlphaFold2's, with the leaky variables scrubbed in between. `env -u`
+        rather than inheritance is the shell equivalent of
+        `base.clean_environment`, and it is not optional: `module load` sets
+        PYTHONPATH and our virtualenv sets VIRTUAL_ENV, so an inherited
+        environment would put this project's numpy ahead of AlphaFold2's and
+        the separate venv would have bought nothing.
+
+        A case that fails is logged to `RESULTS/skipped.$METAJOB_ID.log` with
+        its reason and the batch carries on -- the Phase 2 lesson that a
+        per-case failure inside a successful batch must not be invisible.
+        A *systemic* failure is different: no parameters, or AlphaFold2 not
+        importable, will recur on every remaining case, so the batch stops and
+        reports that reason instead of grinding out hundreds of identical
+        skips.
+        """
+        farm_dir = Path(farm_dir)
+        runner = Path(__file__).resolve().parent / "af2_runner.py"
+        python = self.venv / "bin" / "python"
+        work_root = Path(out_dir) / "af2_inputs"
+
+        quota_threshold = options.get("quota_guard_threshold_pct")
+        if quota_threshold is not None:
+            quota_open = f'''
+# Quota guard: live inode usage, not a cached site quota report. A batch that
+# dies mid-write from a full filesystem is worse than one not run at all.
+INODE_PCT=`df --output=ipcent {out_dir} 2>/dev/null | tail -1 | tr -dc '0-9'`
+if [ -n "$INODE_PCT" ] && [ "$INODE_PCT" -ge {quota_threshold} ]; then
+  echo "Case $ID: deferred - inode usage at ${{INODE_PCT}}% (>= {quota_threshold}%)" >> LOGS/log.$METAJOB_ID
+  echo $ID 1 DEFERRED_QUOTA >> STATUSES/status.$METAJOB_ID
+else
+'''
+            quota_close = "\nfi\n"
+        else:
+            quota_open = ""
+            quota_close = ""
+
+        model = options.get("af2_model", "")
+        recycles = int(options.get("af2_recycles", 3))
+
+        script = f'''#!/bin/bash
+# A single case = one directory batch of YAML files, folded by AlphaFold2.
+# Generated by ln3d_pipeline.connectors.alphafold.
+
+TABLE1=$1
+i1=$2
+
+# Total number of cases:
+if test -z $N_cases
+  then
+  N_cases=`cat "$TABLE1" | wc -l`
+  fi
+
+# Exit if case ID is out of range
+if test $i1 -lt 1 -o $i1 -gt $N_cases
+  then
+  exit
+  fi
+
+# Extract the $i1-th line from table
+LINE=`sed -n ${{i1}}p $TABLE1`
+
+ID=`echo "$LINE" | cut -d" " -f1`
+SUBDIR=`echo "$LINE" | cut -d" " -f2-`
+SUBDIR_NAME=`basename "$SUBDIR"`
+
+METAJOB_ID=${{SLURM_ARRAY_JOB_ID}}_${{SLURM_ARRAY_TASK_ID}}
+
+mkdir -p LOGS RESULTS STATUSES
+
+echo "Case $ID: folding directory $SUBDIR with AlphaFold2"
+{quota_open}
+WORK_DIR={work_root}/$SUBDIR_NAME
+N_FOLDED=0
+STATUS=0
+REASON="OK"
+LAST_REASON=""
+
+for YAML_FILE in "$SUBDIR"/*.yaml; do
+  [ -e "$YAML_FILE" ] || continue
+  STEM=`basename "$YAML_FILE" .yaml`
+
+  # Prepare in THIS project's environment: it is what can read the cached
+  # alignments and knows the a3m conversion.
+  PREP_OUT=$( python3 {runner} prepare --yaml "$YAML_FILE" --work-dir "$WORK_DIR" 2>&1 )
+  if [ $? -ne 0 ]; then
+    CASE_REASON=`echo "$PREP_OUT" | grep -o 'REASON=[A-Z_]*' | head -1 | cut -d= -f2`
+    [ -z "$CASE_REASON" ] && CASE_REASON="EXCEPTION"
+    echo -e "$STEM\\t$CASE_REASON" >> RESULTS/skipped.$METAJOB_ID.log
+    echo "$PREP_OUT" >> LOGS/log.$METAJOB_ID
+    LAST_REASON="$CASE_REASON"
+    continue
+  fi
+  CASE_JSON=`echo "$PREP_OUT" | tail -1`
+
+  # Fold in AlphaFold2's own environment, with ours scrubbed. Inheriting it
+  # would put this project's packages ahead of AlphaFold2's.
+  FOLD_OUT=$( env -u PYTHONPATH -u PYTHONHOME -u VIRTUAL_ENV -u CONDA_PREFIX \\
+      {python} {runner} predict \\
+      --case-json "$CASE_JSON" \\
+      --params {self.params} \\
+      --out-dir {out_dir}/$SUBDIR_NAME \\
+      --results-csv RESULTS/results.$METAJOB_ID.csv \\
+      --model "{model}" \\
+      --recycles {recycles} 2>&1 )
+  FOLD_STATUS=$?
+  echo "$FOLD_OUT" >> LOGS/log.$METAJOB_ID
+
+  if [ $FOLD_STATUS -eq 0 ]; then
+    N_FOLDED=$((N_FOLDED + 1))
+  else
+    CASE_REASON=`echo "$FOLD_OUT" | grep -o 'REASON=[A-Z_]*' | head -1 | cut -d= -f2`
+    [ -z "$CASE_REASON" ] && CASE_REASON="EXCEPTION"
+    echo -e "$STEM\\t$CASE_REASON" >> RESULTS/skipped.$METAJOB_ID.log
+    LAST_REASON="$CASE_REASON"
+    # Systemic: every remaining case fails the same way, so stop here and
+    # report it rather than filling the log with identical skips.
+    case "$CASE_REASON" in
+      {"|".join(SYSTEMIC_CASE_REASONS)})
+        STATUS=1
+        REASON="$CASE_REASON"
+        break
+        ;;
+    esac
+  fi
+
+  # The prepared a3m files are large and regenerable. Deleting them as we go
+  # keeps peak inode use proportional to concurrency rather than to the size
+  # of the batch.
+  rm -rf "$WORK_DIR/$STEM"
+done
+
+rmdir "$WORK_DIR" 2>/dev/null
+
+# A batch that folded nothing is a failure even though the loop above exited
+# cleanly: without this it would be recorded OK and never retried.
+if [ $STATUS -eq 0 ] && [ $N_FOLDED -eq 0 ]; then
+  STATUS=1
+  if [ -n "$LAST_REASON" ]; then REASON="$LAST_REASON"; else REASON="NO_OUTPUT"; fi
+fi
+
+echo $ID $STATUS $REASON >> STATUSES/status.$METAJOB_ID
+{quota_close}
+# Deliberately no trailing "exit": task.run invokes this script with `source`,
+# so an exit here would end task.run's own loop after one batch instead of
+# ending this case -- which once turned every one of 358 metajobs into "one
+# batch per job" in production.
+'''
+        farm_dir.mkdir(parents=True, exist_ok=True)
+        script_path = farm_dir / "single_case.sh"
+        script_path.write_text(script)
+        script_path.chmod(0o755)

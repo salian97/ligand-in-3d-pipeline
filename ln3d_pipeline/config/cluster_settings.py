@@ -151,23 +151,32 @@ HADDOCK3_RUNTIME = os.environ.get("LN3DP_HADDOCK3_RUNTIME", "12:00:00")
 
 # -- AlphaFold2 (paper section 2.4) ------------------------------------------
 #
-# A separate virtualenv, and not by preference: the wheelhouse build resolves to
-# numpy 2.4.2 and scipy 1.17.1, while Boltz-2 here runs on numpy 1.26.4 and
-# scipy 1.13.1. Same interpreter, incompatible majors -- the same conflict that
-# gives HADDOCK3 its own venv above.
+# A separate virtualenv, for the GPU stack rather than for numpy: jaxlib ships
+# its own CUDA 12 runtime and cannot share an interpreter with Boltz-2's torch.
 #
-# **Install alphafold_colabfold, not alphafold.** Verified 2026-12-08 on Nibi:
-# `pip install --no-index alphafold==2.3.2` fails. The wheel is in the
-# wheelhouse but none of its pinned dependencies are installable on Python
-# 3.11 -- dm-tree 0.1.6 ships only cp37/cp310 builds, and tensorflow 2.11.0
-# and scipy 1.7.0 are absent entirely. alphafold_colabfold 2.3.4 is the same
-# model and weights with ColabFold's data pipeline and unpinned dependencies,
-# and it is also the variant built for precomputed MSAs, which is this
-# pipeline's default mode:
+# **Two installs, both required.** Verified 2026-12-08 on Nibi; neither is
+# obvious and skipping either leaves a venv that looks fine and is not:
+#
+#   1. `pip install --no-index alphafold==2.3.2` cannot succeed here at all.
+#      The wheel is in the wheelhouse but none of its pinned dependencies are
+#      installable on Python 3.11 -- dm-tree 0.1.6 ships only cp37/cp310
+#      builds, and tensorflow 2.11.0 and scipy 1.7.0 are absent entirely.
+#      alphafold_colabfold 2.3.4 is the same model and the same weights with
+#      ColabFold's data pipeline, and is the variant built for precomputed
+#      MSAs, which is this pipeline's default mode.
+#
+#   2. Its default dependency resolution is broken in a way that only shows
+#      on complexes. Plainly installed it pulls numpy 2.4.2 and jax 0.10.2,
+#      and in that combination AlphaFold2's monomer path works while every
+#      multimer raises inside msa_pairing.py -- numpy 2.0 removed `np.string_`
+#      and stopped accepting `np.sum(generator)`. jax 0.10 in turn requires
+#      numpy >= 2, so the fix is a matched older stack.
 #
 #     module load python/3.11.5
 #     virtualenv --no-download ~/envs/alphafold2
 #     ~/envs/alphafold2/bin/pip install --no-index alphafold_colabfold==2.3.4
+#     ~/envs/alphafold2/bin/pip install --no-index 'numpy<2' jax==0.4.28 \
+#         jaxlib==0.4.28+cuda12.cudnn89.computecanada dm_haiku==0.0.11
 #
 # About 2.7 GB and ~12 minutes, most of it TensorFlow and jaxlib. Put it on a
 # filesystem with inode headroom: a venv is tens of thousands of small files.
