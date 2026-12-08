@@ -256,6 +256,16 @@ class Predictor(Connector):
     #: Directory-name prefix for this backend's farms under `round_N/`.
     farm_prefix: str = ""
 
+    #: Whether this backend produces structures from sequence, as opposed
+    #: to consuming structures someone else produced. False means it must be
+    #: submitted *after* the backends that do, and held behind their jobs.
+    #:
+    #: Stated rather than inferred from the registry order: "boltz" happens
+    #: to sort before "haddock3", which is luck -- "alphafold2" sorts first
+    #: and a backend named "aardvark3" would silently break the ordering
+    #: that makes docking possible at all.
+    produces_structures_for_docking: bool = True
+
     #: Whether `write_runner` is actually implemented. False means this
     #: backend can be routed to but cannot yet be *run*.
     #:

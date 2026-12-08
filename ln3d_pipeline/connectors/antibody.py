@@ -162,6 +162,10 @@ class Haddock3Predictor(Predictor):
     # reads this and refuses the input before any work is done.
     runner_implemented = False
 
+    # HADDOCK3 docks coordinates; it does not fold. This is what holds its
+    # farm behind the folding farms in Stage B.
+    produces_structures_for_docking = False
+
     @property
     def venv(self) -> Path:
         return Path(cluster_settings.HADDOCK3_VENV).expanduser()

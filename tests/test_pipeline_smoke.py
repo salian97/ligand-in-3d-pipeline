@@ -653,3 +653,60 @@ class BackendGroupingTest(unittest.TestCase):
         with self.assertRaises(Exception) as caught:
             stage_a_run(self.work / "run-bad", bad, generate_conformers=False)
         self.assertIn("peptoid", str(caught.exception).lower())
+
+
+class ApoCaseIdentityTest(unittest.TestCase):
+    """`<n>__<target>`: a case with no ligand.
+
+    The empty slot is kept rather than collapsing to two fields, and the
+    reason is a real ambiguity rather than taste. `_P` marks the first case
+    in every chunk, so it is common; a two-field `0_P00001_P` reads equally
+    well as (file 0, ligand P00001, pilot) and (file 0, target P00001,
+    pilot). With three fields it cannot be ambiguous, because an underscore
+    is already forbidden inside an identifier.
+    """
+
+    def test_an_ordinary_stem_parses_exactly_as_before(self):
+        """The regression this shape exists to prevent."""
+        from ln3d_pipeline.schema import parse_case_stem
+
+        case = parse_case_stem("0_DB00001_P00001_P")
+        self.assertEqual(case.ligand_id, "DB00001")
+        self.assertEqual(case.target_id, "P00001")
+        self.assertTrue(case.is_pilot)
+        self.assertFalse(case.is_apo)
+
+    def test_an_apo_pilot_stem_parses_as_apo_not_as_a_ligand_called_P(self):
+        from ln3d_pipeline.schema import parse_case_stem
+
+        case = parse_case_stem("0__P00001_P")
+        self.assertIsNone(case.ligand_id)
+        self.assertEqual(case.target_id, "P00001")
+        self.assertTrue(case.is_pilot)
+        self.assertTrue(case.is_apo)
+
+    def test_the_ledger_key_stays_a_two_tuple(self):
+        """Everything downstream joins on `.pair`. If an apo case changed
+        its shape, the ledger and every consumer would need migrating."""
+        from ln3d_pipeline.schema import parse_case_stem
+
+        self.assertEqual(parse_case_stem("0__P00001").pair, ("", "P00001"))
+        self.assertEqual(parse_case_stem("0_DB1_P1").pair, ("DB1", "P1"))
+
+    def test_none_is_distinguishable_from_an_empty_ligand_id(self):
+        """`ligand_id is None` means "no ligand"; `.pair` flattens it to ""
+        only for the join key. Code that cares can tell them apart without
+        comparing strings."""
+        from ln3d_pipeline.schema import parse_case_stem
+
+        apo = parse_case_stem("0__P00001")
+        self.assertIsNone(apo.ligand_id)
+        self.assertEqual(apo.pair[0], "")
+
+    def test_a_structure_key_works_as_a_target_id(self):
+        """Prefold cases are named by their sequence key, which is hex."""
+        from ln3d_pipeline.schema import parse_case_stem
+
+        case = parse_case_stem("12__a1b2c3d4e5f6a7b8")
+        self.assertTrue(case.is_apo)
+        self.assertEqual(case.target_id, "a1b2c3d4e5f6a7b8")

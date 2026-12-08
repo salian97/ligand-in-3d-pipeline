@@ -180,10 +180,23 @@ class AffinityRuleTest(unittest.TestCase):
         case = YAMLBuilder.build_complex([target], [ligand], include_affinity=False)
         self.assertNotIn("properties", case)
 
-    def test_a_case_needs_at_least_one_ligand(self):
+    def test_a_ligand_free_case_is_valid_and_carries_no_affinity(self):
+        """Folding an *unbound* partner is how HADDOCK3 gets its coordinates.
+
+        An antibody Fv on its own, or a lone antigen chain, is a legitimate
+        Boltz-2 case. It must carry no affinity block, because there is no
+        binder -- Boltz rejects an affinity block whose binder is not a
+        `ligand` chain.
+        """
         target = YAMLBuilder.build_entity("protein", "A", sequence=TARGET)
+        case = YAMLBuilder.build_complex([target], [], include_affinity=True)
+        self.assertEqual(len(case["sequences"]), 1)
+        self.assertNotIn("properties", case)
+
+    def test_a_case_with_no_entities_at_all_is_still_refused(self):
+        """Permitting an empty ligand list must not permit an empty case."""
         with self.assertRaises(ValueError):
-            YAMLBuilder.build_complex([target], [])
+            YAMLBuilder.build_complex([], [])
 
 
 class EntityValidationTest(unittest.TestCase):

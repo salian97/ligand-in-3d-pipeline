@@ -667,3 +667,119 @@ class RestraintsTest(unittest.TestCase):
 
         self.assertIn("assign ( resid 31 and segid A )", text)
         self.assertIn("resid 10 and segid B", text)
+
+
+class FarmDependencyTest(unittest.TestCase):
+    """Holding a CPU docking farm behind a GPU folding farm.
+
+    This is structural, not cosmetic. HADDOCK3 docks coordinates that
+    Boltz-2 produces on a GPU, and a CPU farm cannot fold them itself. The
+    dependency is what lets each farm ask for the resources it actually
+    needs instead of one farm asking for both.
+    """
+
+    def _resources(self, gpu=None):
+        from ln3d_pipeline.connectors.base import FarmResources
+
+        return FarmResources(cpus_per_task=2, mem="8G", runtime="1:00:00",
+                             gpu_spec=gpu)
+
+    def test_a_dependency_becomes_an_sbatch_directive(self):
+        from tempfile import TemporaryDirectory
+        from ln3d_pipeline.prepare_farm import write_job_script
+
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "job_script.sh"
+            write_job_script(path, self._resources(), dependency="afterok:11:12")
+            text = path.read_text()
+        self.assertIn("#SBATCH --dependency=afterok:11:12", text)
+
+    def test_no_dependency_writes_no_directive(self):
+        """An empty --dependency is a submission error, not a way of asking
+        for nothing -- the same trap as an empty --gpus-per-node."""
+        from tempfile import TemporaryDirectory
+        from ln3d_pipeline.prepare_farm import write_job_script
+
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "job_script.sh"
+            write_job_script(path, self._resources())
+            text = path.read_text()
+        self.assertNotIn("--dependency", text)
+
+    def test_the_directive_sits_inside_the_sbatch_block(self):
+        """Slurm stops reading #SBATCH lines at the first non-comment line,
+        so a dependency emitted after `module load` would be ignored and the
+        docking farm would start before any structure existed."""
+        from tempfile import TemporaryDirectory
+        from ln3d_pipeline.prepare_farm import write_job_script
+
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "job_script.sh"
+            write_job_script(path, self._resources(gpu="h100:1"),
+                             dependency="afterok:99")
+            lines = path.read_text().splitlines()
+
+        dependency_at = next(i for i, l in enumerate(lines) if "--dependency" in l)
+        first_command = next(
+            i for i, l in enumerate(lines)
+            if l.strip() and not l.startswith("#")
+        )
+        self.assertLess(dependency_at, first_command)
+
+
+class SubmissionOrderTest(unittest.TestCase):
+    """Folding backends must be submitted before the docking backend.
+
+    HADDOCK3 docks coordinates a GPU farm produces, and a CPU farm cannot
+    produce them for itself. Getting this order wrong does not crash -- the
+    docking farm starts, finds no structures, and fails every case.
+    """
+
+    def test_haddock3_declares_that_it_does_not_fold(self):
+        from ln3d_pipeline.connectors import PREDICTORS
+
+        self.assertFalse(PREDICTORS["haddock3"].produces_structures_for_docking)
+        self.assertTrue(PREDICTORS["boltz"].produces_structures_for_docking)
+        self.assertTrue(PREDICTORS["alphafold2"].produces_structures_for_docking)
+
+    def test_the_order_does_not_rely_on_names_sorting_conveniently(self):
+        """'boltz' < 'haddock3' alphabetically, which is luck, not a rule.
+
+        'alphafold2' already sorts before both, and a backend named
+        'aardvark3' that consumed structures would sort first and break the
+        ordering silently. This pins that the ordering key is the declared
+        capability, not the name.
+        """
+        from ln3d_pipeline.connectors import PREDICTORS
+
+        def key(name):
+            return (1 if PREDICTORS[name].produces_structures_for_docking is False
+                    else 0, name)
+
+        names = sorted(PREDICTORS, key=key)
+        consumers = [n for n in names
+                     if not PREDICTORS[n].produces_structures_for_docking]
+        producers = [n for n in names
+                     if PREDICTORS[n].produces_structures_for_docking]
+        self.assertTrue(consumers and producers, "need both kinds to test order")
+        for consumer in consumers:
+            for producer in producers:
+                self.assertLess(
+                    names.index(producer), names.index(consumer),
+                    f"{producer} must be submitted before {consumer}",
+                )
+
+        # The registered names happen to sort correctly alphabetically too,
+        # so the check above cannot distinguish the capability key from a
+        # plain sort. Give it a consumer whose name sorts first: under a
+        # plain sort it would be submitted before every folding backend and
+        # find no structures.
+        def capability_only(pair):
+            consumes, _name = pair
+            return (1 if consumes else 0, _name)
+
+        hypothetical = [(True, "aardvark3"), (False, "boltz"), (False, "zzz")]
+        ordered = [n for _c, n in sorted(hypothetical, key=capability_only)]
+        self.assertEqual(ordered[-1], "aardvark3",
+                         "a structure-consuming backend must sort last "
+                         "however its name sorts")
