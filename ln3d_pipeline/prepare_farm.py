@@ -329,12 +329,31 @@ def main() -> None:
     n_cases_total = 0
     per_backend = {}
 
-    for backend in sorted(by_backend):
+    # Order matters, and not for tidiness. HADDOCK3 docks *coordinates*,
+    # which a GPU folding farm produces, and a CPU docking farm cannot
+    # produce for itself. So every structure-producing backend is built and
+    # submitted first, and the docking farm is held behind their jobs with a
+    # Slurm dependency.
+    #
+    # `sorted` happened to put "boltz" before "haddock3" alphabetically,
+    # which is luck rather than a guarantee: "alphafold2" sorts first and a
+    # backend named "aardvark3" would break it. The order is stated here
+    # instead.
+    def submission_order(name):
+        return (1 if PREDICTORS[name].produces_structures_for_docking is False else 0, name)
+
+    for backend in sorted(by_backend, key=submission_order):
         predictor = PREDICTORS[backend]
         farm_dir = run_dir / "round_1" / predictor.farm_prefix
+        dependency = None
+        if predictor.produces_structures_for_docking is False and job_ids:
+            # afterok, not afterany: docking against structures that were
+            # never written is not a degraded run, it is a meaningless one.
+            dependency = "afterok:" + ":".join(job_ids)
         n_cases = build_farm(
             farm_dir, yaml_root, backend_output_dir(run_dir, backend),
             predictor=predictor, subdir_names=by_backend[backend],
+            dependency=dependency,
         )
         ids = submit_farm(farm_dir, n_cases)
 
@@ -344,6 +363,7 @@ def main() -> None:
         per_backend[backend] = {
             "farm_dir": str(farm_dir), "n_cases": n_cases, "job_ids": ids,
             "n_subdirs": len(by_backend[backend]),
+            "dependency": dependency or "",
         }
 
     state = state_mod.init(run_dir, run_id=run_dir.name, max_rounds=args.max_rounds)

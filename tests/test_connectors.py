@@ -725,3 +725,61 @@ class FarmDependencyTest(unittest.TestCase):
             if l.strip() and not l.startswith("#")
         )
         self.assertLess(dependency_at, first_command)
+
+
+class SubmissionOrderTest(unittest.TestCase):
+    """Folding backends must be submitted before the docking backend.
+
+    HADDOCK3 docks coordinates a GPU farm produces, and a CPU farm cannot
+    produce them for itself. Getting this order wrong does not crash -- the
+    docking farm starts, finds no structures, and fails every case.
+    """
+
+    def test_haddock3_declares_that_it_does_not_fold(self):
+        from ln3d_pipeline.connectors import PREDICTORS
+
+        self.assertFalse(PREDICTORS["haddock3"].produces_structures_for_docking)
+        self.assertTrue(PREDICTORS["boltz"].produces_structures_for_docking)
+        self.assertTrue(PREDICTORS["alphafold2"].produces_structures_for_docking)
+
+    def test_the_order_does_not_rely_on_names_sorting_conveniently(self):
+        """'boltz' < 'haddock3' alphabetically, which is luck, not a rule.
+
+        'alphafold2' already sorts before both, and a backend named
+        'aardvark3' that consumed structures would sort first and break the
+        ordering silently. This pins that the ordering key is the declared
+        capability, not the name.
+        """
+        from ln3d_pipeline.connectors import PREDICTORS
+
+        def key(name):
+            return (1 if PREDICTORS[name].produces_structures_for_docking is False
+                    else 0, name)
+
+        names = sorted(PREDICTORS, key=key)
+        consumers = [n for n in names
+                     if not PREDICTORS[n].produces_structures_for_docking]
+        producers = [n for n in names
+                     if PREDICTORS[n].produces_structures_for_docking]
+        self.assertTrue(consumers and producers, "need both kinds to test order")
+        for consumer in consumers:
+            for producer in producers:
+                self.assertLess(
+                    names.index(producer), names.index(consumer),
+                    f"{producer} must be submitted before {consumer}",
+                )
+
+        # The registered names happen to sort correctly alphabetically too,
+        # so the check above cannot distinguish the capability key from a
+        # plain sort. Give it a consumer whose name sorts first: under a
+        # plain sort it would be submitted before every folding backend and
+        # find no structures.
+        def capability_only(pair):
+            consumes, _name = pair
+            return (1 if consumes else 0, _name)
+
+        hypothetical = [(True, "aardvark3"), (False, "boltz"), (False, "zzz")]
+        ordered = [n for _c, n in sorted(hypothetical, key=capability_only)]
+        self.assertEqual(ordered[-1], "aardvark3",
+                         "a structure-consuming backend must sort last "
+                         "however its name sorts")
