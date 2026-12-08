@@ -148,3 +148,37 @@ PROABC2_IMAGE = os.environ.get("LN3DP_PROABC2_IMAGE", "~/containers/proabc-2.sif
 HADDOCK3_CPUS_PER_TASK = int(os.environ.get("LN3DP_HADDOCK3_CPUS", "16"))
 HADDOCK3_MEM_PER_TASK = os.environ.get("LN3DP_HADDOCK3_MEM", "32G")
 HADDOCK3_RUNTIME = os.environ.get("LN3DP_HADDOCK3_RUNTIME", "12:00:00")
+
+# -- AlphaFold2 (paper section 2.4) ------------------------------------------
+#
+# A separate virtualenv, and not by preference: alphafold 2.3.2 pins
+# numpy~=1.21.0 and scipy==1.7.0, while Boltz-2 here runs on numpy 1.26.4 and
+# scipy 1.13.1. Same interpreter, incompatible pins, so the two cannot share
+# an environment:
+#
+#     module load python/3.11.5
+#     virtualenv --no-download ~/envs/alphafold2
+#     ~/envs/alphafold2/bin/pip install --no-index alphafold==2.3.2
+#
+# It is in the Alliance wheelhouse but NOT on PyPI (which carries an unrelated
+# 2.0.0), so --no-index is required here and users elsewhere must build it
+# from DeepMind's repository.
+ALPHAFOLD2_VENV = os.environ.get("LN3DP_ALPHAFOLD2_VENV", "~/envs/alphafold2")
+
+# Model parameters -- about 3.8 GB, downloaded once on a LOGIN node. These are
+# CC BY 4.0, unlike AlphaFold3's, which are gated and non-redistributable.
+ALPHAFOLD2_PARAMS = os.environ.get("LN3DP_ALPHAFOLD2_PARAMS", "~/alphafold2_params")
+
+# Only needed for MSA_MODE_NATIVE. The reuse mode feeds AlphaFold2 the MSAs
+# this pipeline already computes, and then no database is read at all.
+ALPHAFOLD2_DATABASES = os.environ.get(
+    "LN3DP_ALPHAFOLD2_DATABASES",
+    "/cvmfs/bio.data.computecanada.ca/content/databases/Core/alphafold2_dbs/2024_01",
+)
+
+# AlphaFold2's farm jobs. Less host memory than Boltz-2 (which holds a
+# diffusion model and an affinity module); the GPU is the binding constraint.
+ALPHAFOLD2_CPUS_PER_TASK = int(os.environ.get("LN3DP_ALPHAFOLD2_CPUS", "8"))
+ALPHAFOLD2_MEM_PER_TASK = os.environ.get("LN3DP_ALPHAFOLD2_MEM", "64G")
+ALPHAFOLD2_RUNTIME = os.environ.get("LN3DP_ALPHAFOLD2_RUNTIME", "4:00:00")
+ALPHAFOLD2_GPU_SPEC = os.environ.get("LN3DP_ALPHAFOLD2_GPU", "h100:1")

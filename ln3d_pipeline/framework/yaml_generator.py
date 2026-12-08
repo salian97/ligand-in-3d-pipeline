@@ -228,33 +228,48 @@ class BoltzYAMLGenerator:
     def _assign_backends(self) -> None:
         """Label every row with the backend that will run it.
 
-        Done once, up front, so an unroutable ligand type is a clear error
-        before any YAML is written rather than a confusing failure inside a
-        farm hours later.
+        Done once, up front, so an unroutable row is a clear error before any
+        YAML is written rather than a confusing failure inside a farm hours
+        later.
+
+        Keyed on `(ligand type, requested backend)` rather than ligand type
+        alone. Since AlphaFold2 joined the registry a ligand type no longer
+        determines a backend on its own -- a protein complex can go to
+        Boltz-2 or to AlphaFold2 -- so a row's `Prediction Backend` is part
+        of its route. Rows that name nothing keep the behaviour they have
+        always had.
         """
-        from ln3d_pipeline.connectors import route_for
+        from ln3d_pipeline.connectors import resolve_backend
+        from ln3d_pipeline.schema import PREDICTION_BACKEND_COLUMN
 
         frame = self.data_processor.df
         types = frame[self.config.ligand_type_column].fillna("").astype(str)
+        if PREDICTION_BACKEND_COLUMN in frame.columns:
+            requested = frame[PREDICTION_BACKEND_COLUMN].fillna("").astype(str).str.strip()
+        else:
+            requested = types.map(lambda _: "")
 
         routes = {}
-        unroutable = set()
-        for ligand_type in types.unique():
-            predictor = route_for(ligand_type)
+        refusals = {}
+        for key in set(zip(types, requested)):
+            predictor, reason = resolve_backend(key[0], key[1])
             if predictor is None:
-                unroutable.add(ligand_type)
+                refusals[key] = reason
             else:
-                routes[ligand_type] = predictor.name
+                routes[key] = predictor.name
 
-        if unroutable:
+        if refusals:
+            detail = "; ".join(
+                f"ligand type {t!r} with backend {b!r}: {why}" if b
+                else f"ligand type {t!r}: {why}"
+                for (t, b), why in sorted(refusals.items())
+            )
             raise ValueError(
-                "no backend handles ligand type(s): "
-                + ", ".join(repr(t) for t in sorted(unroutable))
-                + ". Registered backends and what they take are listed by "
-                "`ln3dp-doctor`."
+                f"no backend will run some rows -- {detail}. Registered backends "
+                f"and what they take are listed by `ln3dp-doctor`."
             )
 
-        frame[BACKEND_COLUMN] = types.map(routes)
+        frame[BACKEND_COLUMN] = [routes[key] for key in zip(types, requested)]
 
     def generate(self) -> Dict[str, Any]:
         """

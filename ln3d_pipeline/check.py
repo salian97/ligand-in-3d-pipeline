@@ -66,6 +66,9 @@ class CheckReport:
 
     ligand_types: Dict[str, int] = field(default_factory=dict)
     backends: Dict[str, int] = field(default_factory=dict)
+    #: label -> why nothing will run it, so the report can explain a refusal
+    #: rather than only count it.
+    routing_reasons: Dict[str, str] = field(default_factory=dict)
     unroutable: Dict[str, int] = field(default_factory=dict)
 
     #: reason -> (count, example "ligand/target" identifiers)
@@ -229,7 +232,8 @@ def _summarise_drops(data_processor, report: CheckReport) -> None:
 
 
 def _summarise_survivors(frame, report: CheckReport) -> None:
-    from ln3d_pipeline.connectors import route_for
+    from ln3d_pipeline.connectors import resolve_backend
+    from ln3d_pipeline.schema import PREDICTION_BACKEND_COLUMN
 
     report.would_run = len(frame)
     if report.would_run == 0:
@@ -238,19 +242,37 @@ def _summarise_survivors(frame, report: CheckReport) -> None:
     report.distinct_targets = frame[TARGET_ID_COLUMN].nunique()
     report.distinct_ligands = frame[LIGAND_ID_COLUMN].nunique()
 
+    # Counted per (ligand type, requested backend), because a row can now
+    # name its own backend and a type alone no longer settles the route.
+    # Catching an impossible pairing here is the point of this command: a
+    # user asking AlphaFold2 to model a small molecule has asked for
+    # something that does not exist, and should be told in seconds rather
+    # than by a farm job failing hours in.
+    if PREDICTION_BACKEND_COLUMN in frame.columns:
+        requested = frame[PREDICTION_BACKEND_COLUMN].fillna("").astype(str).str.strip()
+    else:
+        requested = frame[LIGAND_TYPE_COLUMN].map(lambda _: "")
+
     backends: Counter = Counter()
     unroutable: Counter = Counter()
-    for ligand_type, count in Counter(frame[LIGAND_TYPE_COLUMN].fillna("")).items():
-        predictor = route_for(ligand_type)
+    reasons: Dict[str, str] = {}
+    pairs = Counter(zip(frame[LIGAND_TYPE_COLUMN].fillna(""), requested))
+    for (ligand_type, wanted), count in pairs.items():
+        predictor, reason = resolve_backend(ligand_type, wanted)
         if predictor is None:
-            unroutable[ligand_type or "(undetermined)"] += count
+            label = f"{ligand_type or '(undetermined)'}"
+            if wanted:
+                label += f" -> {wanted}"
+            unroutable[label] += count
+            reasons[label] = reason
         else:
             backends[predictor.name] += count
     report.backends = dict(backends)
     report.unroutable = dict(unroutable)
+    report.routing_reasons = reasons
     if unroutable:
-        report.problems.append(
-            "no backend handles ligand type(s): " + ", ".join(sorted(unroutable))
+        report.problems.extend(
+            f"{label}: {reasons[label]}" for label in sorted(unroutable)
         )
 
     lengths = sorted(len(str(s)) for s in frame[TARGET_SEQUENCE_COLUMN].fillna(""))
@@ -293,7 +315,10 @@ def render(report: CheckReport) -> List[str]:
         for name, count in sorted(report.backends.items(), key=lambda kv: -kv[1]):
             lines.append(f"  {count:>8}  {name}")
         for name, count in sorted(report.unroutable.items()):
-            lines.append(f"  {count:>8}  {name}  -- NO BACKEND HANDLES THIS")
+            lines.append(f"  {count:>8}  {name}  -- NOTHING WILL RUN THIS")
+            why = report.routing_reasons.get(name, "")
+            if why:
+                lines.append(f"            {why}")
         lines.append("")
 
     if report.dropped:
@@ -393,7 +418,12 @@ def main() -> int:
         _write_dropped(report, args.filtered_out)
         print(f"\nFull list of dropped rows: {args.filtered_out}")
 
-    return 0 if report.would_run else 1
+    # `usable`, not `would_run`. A row counted in would_run has survived
+    # filtering, which is not the same as having somewhere to go: a row whose
+    # requested backend cannot model it stops the generator outright. Exiting
+    # 0 while printing "would not produce a usable run" told a script the
+    # opposite of what it told a reader.
+    return 0 if report.usable else 1
 
 
 def _write_dropped(report: CheckReport, path: Path) -> None:

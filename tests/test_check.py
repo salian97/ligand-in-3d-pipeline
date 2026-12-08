@@ -232,3 +232,75 @@ class OnlineCrossCheckTest(unittest.TestCase):
         self.assertIn("ABC-D-E", text)
         self.assertIn("Ligand Molecular Weight", text)
         self.assertIn("advisory", text)
+
+
+class BackendSelectionTest(unittest.TestCase):
+    """Choosing a backend per row, which AlphaFold2 made necessary.
+
+    Before it there was one backend per ligand type and the route was a
+    lookup. A protein complex can now go to Boltz-2 or AlphaFold2, so the
+    input has to be able to say which, and an impossible pairing has to be
+    caught here rather than inside a farm job hours later.
+    """
+
+    def setUp(self):
+        self._tmp = TemporaryDirectory()
+        self.dir = Path(self._tmp.name)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def _write(self, rows: str) -> Path:
+        path = self.dir / "input.csv"
+        path.write_text(
+            "Ligand ID,Ligand Type,Ligand SMILES,Ligand Sequence,Target ID,"
+            "Target Sequence,Prediction Backend\n" + rows
+        )
+        return path
+
+    def test_a_row_can_name_its_backend(self):
+        report = check(self._write(
+            "L1,protein,,MKTAYIAK,P00698,KVFGRCELAA,alphafold2\n"
+            "L2,protein,,MKTAYIAK,P00519,MLEICLKLVG,\n"
+        ), use_ledger=False)
+        self.assertEqual(report.backends, {"alphafold2": 1, "boltz": 1})
+        self.assertTrue(report.usable)
+
+    def test_asking_alphafold2_for_a_small_molecule_is_a_problem(self):
+        """AlphaFold2 has no ligand pathway, so this is impossible rather
+        than merely unwise."""
+        report = check(self._write(
+            "L1,small_molecule,CCO,,P00698,KVFGRCELAA,alphafold2\n"
+        ), use_ledger=False)
+        self.assertFalse(report.usable)
+        self.assertTrue(any("small_molecule" in p for p in report.problems))
+
+    def test_an_unroutable_row_makes_the_exit_code_non_zero(self):
+        """The report said the run was not usable while exiting 0, which
+        told a script the opposite of what it told a reader."""
+        import sys
+        from unittest.mock import patch
+        from ln3d_pipeline.check import main
+
+        path = self._write("L1,small_molecule,CCO,,P00698,KVFGRCELAA,alphafold2\n")
+        with patch.object(sys, "argv", ["ln3dp-check", str(path), "--ignore-ledger"]):
+            self.assertEqual(main(), 1)
+
+    def test_a_clean_input_still_exits_zero(self):
+        import sys
+        from unittest.mock import patch
+        from ln3d_pipeline.check import main
+
+        path = self._write("L1,protein,,MKTAYIAK,P00698,KVFGRCELAA,alphafold2\n")
+        with patch.object(sys, "argv", ["ln3dp-check", str(path), "--ignore-ledger"]):
+            self.assertEqual(main(), 0)
+
+    def test_an_input_with_no_backend_column_behaves_as_before(self):
+        """The column is optional and nothing that predates it may change."""
+        path = self.dir / "legacy.csv"
+        path.write_text(
+            "Ligand ID,Ligand Type,Ligand Sequence,Target ID,Target Sequence\n"
+            "L1,protein,MKTAYIAK,P00698,KVFGRCELAA\n"
+        )
+        report = check(path, use_ledger=False)
+        self.assertEqual(report.backends, {"boltz": 1})

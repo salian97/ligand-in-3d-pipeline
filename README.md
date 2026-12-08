@@ -189,6 +189,64 @@ One consequence worth knowing if you extend this: a subprocess that inherits
 the isolation. Every call into another environment goes through a helper that
 scrubs those first.
 
+## Choosing a prediction backend
+
+Most rows need no choice: the ligand type picks the backend, as it always
+has. Small molecules and nucleic acids go to Boltz-2, antibodies to HADDOCK3.
+
+Proteins are the exception, and it is deliberate. A protein target or a
+protein–protein complex can be modelled by **either Boltz-2 or AlphaFold2**,
+and which one is a scientific decision rather than a property of the data —
+someone reproducing earlier AlphaFold2 work, or comparing the two, needs to
+be able to say so. An optional `Prediction Backend` column does that, per
+row:
+
+| `Ligand Type` | Left empty | `boltz` | `alphafold2` | `haddock3` |
+|---|---|---|---|---|
+| `small_molecule` | Boltz-2 | ✅ | ❌ no ligand pathway | ❌ |
+| `protein` | Boltz-2 | ✅ | ✅ | ❌ |
+| `antibody` | HADDOCK3 | ❌ | ❌ | ✅ |
+| `dna` / `rna` | Boltz-2 | ✅ | ❌ no nucleic-acid pathway | ❌ |
+
+**AlphaFold2 models proteins and nothing else** — there is no small-molecule
+pathway and no binding affinity. Asking for it on a small-molecule row is
+impossible rather than merely unwise, so `ln3dp-check` refuses it up front
+with the reason, instead of the run failing inside a farm job hours later.
+Rows that leave the column empty behave exactly as they did before the
+column existed.
+
+AlphaFold2 needs its own virtualenv, and not by preference: `alphafold 2.3.2`
+pins `numpy~=1.21.0` and `scipy==1.7.0`, while Boltz-2 here runs on numpy
+1.26.4 and scipy 1.13.1. `ln3dp-doctor` prints the exact setup commands.
+
+### MSAs: reuse or native
+
+Stock AlphaFold2 builds its own alignments with jackhmmer and HHblits against
+UniRef90, MGnify and BFD — roughly **1–6 CPU-hours per sequence**, which is
+why ColabFold exists. This pipeline already computes MSAs for Boltz-2 and
+caches them by sequence hash, so by default AlphaFold2 is handed those
+instead and no sequence database is read at all.
+
+That default is far cheaper, but the reason to prefer it is scientific:
+feeding both backends the **same** alignment isolates the model as the
+variable, which is what makes an AlphaFold2-against-Boltz-2 comparison mean
+anything. The native pipeline stays available for anyone who needs stock
+AlphaFold2 behaviour, and the mode used is recorded per case so the two can
+never be confused in a results table.
+
+The format conversion is lossless, which was verified rather than assumed:
+a3m encodes insertions relative to the query as **lowercase letters**, and
+AlphaFold2 derives its deletion matrix from that casing. Flattening it would
+produce a valid a3m that AlphaFold2 reads happily and folds slightly worse,
+with nothing in any log to say so.
+
+**Known limitation.** For a multimer, AlphaFold2 pairs each chain's
+alignment by species. The cache stores ColabFold's numeric taxonomy pairing
+keys rather than UniProt-style headers, so reuse mode currently hands over
+*unpaired* alignments for multi-chain cases. The keys are carried into the
+a3m headers so the pairing can be reconstructed, but that work is not done
+yet — until it is, a multimer in reuse mode is weaker than stock AlphaFold2.
+
 ## The Boltz-2 framework
 
 The YAML generation and META-Farm orchestration layer lives in
