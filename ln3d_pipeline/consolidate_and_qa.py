@@ -87,25 +87,51 @@ def results_by_pair(best_by_case: Dict[str, dict]) -> Dict[str, dict]:
     return by_pair
 
 
-def copy_cifs(by_pair: Dict[tuple, dict], consolidated_dir: Path) -> Dict[tuple, str]:
-    """Copy each pair's .cif into consolidated/cif/<DrugBankID>_<UniProtID>.cif
-    (matching the naming convention the old consolidate_boltz_results.py
-    already established). Returns {pair: dest_path} for pairs actually
-    copied; a pair with no result row or a missing source .cif is simply
-    absent here, not raised, since Stage D must finish and report even when
-    some cases are incomplete."""
-    cif_dir = consolidated_dir / "cif"
-    cif_dir.mkdir(parents=True, exist_ok=True)
+#: Structure formats a backend may produce. Boltz-2 writes mmCIF; HADDOCK3
+#: writes PDB. Anything else is copied through unchanged rather than refused,
+#: because a backend added later should not need this list edited.
+STRUCTURE_SUFFIXES = (".cif", ".pdb")
+
+
+def copy_structures(by_pair: Dict[tuple, dict], consolidated_dir: Path) -> Dict[tuple, str]:
+    """Collect each pair's predicted structure under
+    consolidated/structures/<LigandID>_<TargetID><ext>, keeping the source
+    extension.
+
+    The extension is preserved rather than normalised because the formats are
+    not interchangeable: Boltz-2 emits mmCIF, HADDOCK3 emits PDB, and
+    rewriting one as the other would mean a conversion step that can lose
+    information for no gain. Downstream readers already handle both -- DockQ
+    parses mmCIF natively, and Biopython picks a parser by suffix.
+
+    The directory is `structures/`, not `cif/`: the old name stopped being
+    true the moment a second backend existed. Nothing reads it by path --
+    consumers take the location from final_results.csv -- so renaming it
+    costs nothing.
+
+    Returns {pair: dest_path} for pairs actually collected. A pair with no
+    result row, or whose source file has gone, is simply absent rather than
+    raising: Stage D must finish and report even when some cases are
+    incomplete.
+    """
+    structure_dir = consolidated_dir / "structures"
+    structure_dir.mkdir(parents=True, exist_ok=True)
     copied = {}
     for pair, row in by_pair.items():
         src = row.get("cif_path")
         if not src or not Path(src).is_file():
             continue
+        suffix = Path(src).suffix.lower() or ".cif"
         ligand_id, target_id = pair
-        dest = cif_dir / f"{ligand_id}_{target_id}.cif"
+        dest = structure_dir / f"{ligand_id}_{target_id}{suffix}"
         shutil.copyfile(src, dest)
         copied[pair] = str(dest)
     return copied
+
+
+#: The name this had while Boltz-2 was the only backend. Kept so an external
+#: script or notebook written against it keeps working.
+copy_cifs = copy_structures
 
 
 def write_final_results(
@@ -132,13 +158,22 @@ def write_final_results(
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
     with open(out_path, "w", newline="") as f:
-        writer = csv.DictWriter(f, fieldnames=input_fieldnames + ["cif_path"] + result_fieldnames)
+        # `cif_path` keeps its name despite now holding PDBs too: it is also a
+        # column of state/run_ledger.csv, which carries 18,932 rows of history
+        # from the original DrugBank run. `structure_format` carries the
+        # distinction instead, which is additive and breaks nothing.
+        writer = csv.DictWriter(
+            f,
+            fieldnames=input_fieldnames + ["cif_path", "structure_format"] + result_fieldnames,
+        )
         writer.writeheader()
         for row in input_rows:
             pair = (row[LIGAND_ID_COLUMN], row[TARGET_ID_COLUMN])
             result_row = by_pair.get(pair, {})
             out_row = dict(row)
-            out_row["cif_path"] = cif_paths.get(pair, "")
+            structure = cif_paths.get(pair, "")
+            out_row["cif_path"] = structure
+            out_row["structure_format"] = Path(structure).suffix.lstrip(".") if structure else ""
             for field in result_fieldnames:
                 out_row[field] = result_row.get(field, "")
             writer.writerow(out_row)

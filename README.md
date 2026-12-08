@@ -12,7 +12,7 @@ columns; the pipeline reads whichever format it is into one canonical
 table (`ln3d_pipeline/parsers.py`), filters it, generates Boltz-2
 YAML inputs, runs them through META-Farm, retries reason-code-classified
 failures automatically (bounded by a round cap), and produces a
-consolidated results CSV, an organized `.cif` directory, and a QA report --
+consolidated results CSV, an organized structure directory, and a QA report --
 without further manual intervention.
 
 Five classes of complex are modelled -- small-molecule, protein-protein,
@@ -214,8 +214,10 @@ bin/query_run_status.sh <run_id>
 
 Once terminal (`DONE`, `DONE_WITH_FAILURES`, or `MAX_ROUNDS_REACHED`), results
 are under `<run_dir>/consolidated/`: `final_results.csv` (every input row,
-joined with Boltz's result columns), `cif/` (one file per successfully
-predicted pair), and `qa_report.csv` (one row per input pair with a
+joined with the backend's result columns), `structures/` (one file per
+successfully predicted pair, `.cif` from Boltz-2 or `.pdb` from HADDOCK3 --
+the extension is preserved, and `final_results.csv` names the format in its
+`structure_format` column), and `qa_report.csv` (one row per input pair with a
 `status` explaining what happened to it -- `SUCCESS`,
 `PERMANENT_FAIL_BAD_INPUT`, `PERMANENT_FAIL_OOM`,
 `PERMANENT_FAIL_MAX_ROUNDS`, `FILTERED_OUT`, or `FAILED_MSA_PRECOMPUTE`).
@@ -295,7 +297,7 @@ which are present.
    self-chaining via `sbatch --dependency=afterany:...` up to
    `--max-rounds` times.
 5. **Stage D** (`ln3d_pipeline/consolidate_and_qa.py`) merges every
-   round's results, organizes `.cif` files, writes `final_results.csv` and
+   round's results, collects predicted structures, writes `final_results.csv` and
    `qa_report.csv`, and updates `run_ledger.csv`.
 6. **Stage E** (`ln3d_pipeline/uploader/upload_stage.py`, invoked
    separately, not auto-chained) uploads newly-consolidated structures.

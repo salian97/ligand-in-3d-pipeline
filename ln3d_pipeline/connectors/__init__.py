@@ -19,7 +19,7 @@ Adding a connector:
 """
 
 from pathlib import Path
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Tuple
 
 from ln3d_pipeline.connectors.antibody import Haddock3Predictor, ProABC2Tool
 from ln3d_pipeline.connectors.base import (
@@ -75,6 +75,29 @@ def all_connectors() -> List[Connector]:
 def predictors_for(ligand_type) -> List[Predictor]:
     """The backends that handle this ligand type."""
     return [p for p in PREDICTORS.values() if p.applies_to(ligand_type)]
+
+
+def route_for(ligand_type) -> Optional[Predictor]:
+    """The one backend that handles this ligand type, or None.
+
+    Routing has to be unambiguous: a subdirectory is submitted to a single
+    backend, so a row claimed by two of them could not be placed anywhere. If
+    that happens it is a registry mistake rather than a data problem, so it
+    raises here instead of quietly picking the first -- the alternative is a
+    run that silently sends half its antibodies to the wrong tool.
+
+    None means no backend claims the type, which the caller reports against
+    the offending rows rather than treating as a crash.
+    """
+    candidates = predictors_for(ligand_type)
+    if not candidates:
+        return None
+    if len(candidates) > 1:
+        raise ValueError(
+            f"ligand type {ligand_type!r} is claimed by more than one backend "
+            f"({', '.join(c.name for c in candidates)}); routing must pick exactly one"
+        )
+    return candidates[0]
 
 
 def validators_for(ligand_type) -> List[Validator]:
@@ -135,5 +158,6 @@ __all__ = [
     "farm_prefixes",
     "module_is_importable",
     "predictors_for",
+    "route_for",
     "validators_for",
 ]

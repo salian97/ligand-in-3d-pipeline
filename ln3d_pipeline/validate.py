@@ -1,7 +1,7 @@
 """
 Structure quality assessment over a finished run (paper section 2.10).
 
-Runs after consolidation, against `<run_dir>/consolidated/cif/`. Needs no
+Runs after consolidation, against `<run_dir>/consolidated/structures/`. Needs no
 GPU, no Slurm allocation and no network, because every structure it assesses
 is already on disk -- which is what makes this stage cheap enough to re-run
 freely, and why it is a separate stage rather than bolted onto Stage D.

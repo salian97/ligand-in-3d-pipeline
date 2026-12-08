@@ -62,7 +62,7 @@ class FarmDiscoveryTest(unittest.TestCase):
         )
 
     def test_directories_that_are_not_farms_are_ignored(self):
-        self._make("round_1/boltz2_farm", "round_1/retry_yamls", "consolidated/cif")
+        self._make("round_1/boltz2_farm", "round_1/retry_yamls", "consolidated/structures")
         found = [p.name for p in farm_directories(self.run_dir)]
         self.assertEqual(found, ["boltz2_farm"])
 
@@ -109,12 +109,51 @@ class RegistryTest(unittest.TestCase):
         self.assertIn("boltz", PREDICTORS)
         self.assertIsInstance(PREDICTORS["boltz"], BoltzPredictor)
 
-    def test_the_boltz_farm_prefix_matches_what_prepare_farm_builds(self):
-        """If these drift, Stage D stops finding round 1's farm. prepare_farm
-        writes run_dir/round_1/boltz2_farm."""
-        source = (REPO_ROOT / "ln3d_pipeline" / "prepare_farm.py").read_text()
-        self.assertIn('"boltz2_farm"', source)
-        self.assertEqual(PREDICTORS["boltz"].farm_prefix, "boltz2_farm")
+    def test_a_farm_is_built_where_stage_d_will_look_for_it(self):
+        """The drift this guards against: prepare_farm naming a directory one
+        thing while the registry tells Stage D to glob for another.
+
+        It used to be checked by grepping prepare_farm.py for the literal
+        "boltz2_farm". That string is now gone -- the path is derived from
+        farm_prefix -- so the check became behavioural, which is what it
+        should have been.
+        """
+        from ln3d_pipeline.connectors import farm_directories
+        from ln3d_pipeline.prepare_farm import build_farm
+
+        for name, predictor in PREDICTORS.items():
+            with self.subTest(backend=name), TemporaryDirectory() as tmp:
+                run_dir = Path(tmp)
+                yaml_root = run_dir / "yamls"
+                (yaml_root / "0000").mkdir(parents=True)
+                (yaml_root / "0000" / "0_L1_T1.yaml").write_text("sequences: []\n")
+
+                farm_dir = run_dir / "round_1" / predictor.farm_prefix
+                build_farm(farm_dir, yaml_root, run_dir / "out",
+                           predictor=predictor, subdir_names=["0000"])
+
+                found = [p.name for p in farm_directories(run_dir)]
+                self.assertIn(
+                    farm_dir.name, found,
+                    f"Stage D cannot see the farm {name} just built",
+                )
+
+    def test_only_a_gpu_backend_requests_a_gpu(self):
+        """An empty or zero --gpus-per-node is a submission error, so a CPU
+        backend must have no such directive at all -- and asking for a GPU it
+        never uses would queue HADDOCK3 behind GPU work and idle the card."""
+        from ln3d_pipeline.prepare_farm import write_job_script
+
+        with TemporaryDirectory() as tmp:
+            boltz_script = Path(tmp) / "boltz.sh"
+            write_job_script(boltz_script, PREDICTORS["boltz"].resources())
+            self.assertIn("--gpus-per-node=", boltz_script.read_text())
+
+            haddock_script = Path(tmp) / "haddock.sh"
+            write_job_script(haddock_script, PREDICTORS["haddock3"].resources())
+            text = haddock_script.read_text()
+            self.assertNotIn("--gpus-per-node", text)
+            self.assertIn("--cpus-per-task=", text)
 
     def test_only_boltz_handles_the_non_antibody_types(self):
         for ligand_type in ("small_molecule", "protein", "dna", "rna"):
@@ -249,3 +288,89 @@ class DoctorTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RoutingTest(unittest.TestCase):
+    """Which backend a ligand type goes to, and that the answer is single.
+
+    This is manuscript edit item 1 made real: section 2.9 says antibodies
+    "are not suitable for modeling by Boltz-2" and go to HADDOCK3, and until
+    Boltz's ligand_types were written out explicitly the code sent them to
+    Boltz anyway.
+    """
+
+    def setUp(self):
+        self._saved = dict(PREDICTORS)
+
+    def tearDown(self):
+        PREDICTORS.clear()
+        PREDICTORS.update(self._saved)
+
+    def test_antibodies_go_to_haddock3_and_nothing_else_does(self):
+        from ln3d_pipeline.connectors import route_for
+
+        self.assertEqual(route_for("antibody").name, "haddock3")
+        for ligand_type in ("small_molecule", "protein", "dna", "rna"):
+            with self.subTest(ligand_type=ligand_type):
+                self.assertEqual(route_for(ligand_type).name, "boltz")
+
+    def test_an_unclaimed_type_routes_nowhere_rather_than_guessing(self):
+        from ln3d_pipeline.connectors import route_for
+
+        self.assertIsNone(route_for("peptoid"))
+
+    def test_two_backends_claiming_one_type_is_an_error_not_a_coin_toss(self):
+        """A subdirectory is submitted to a single backend, so an ambiguous
+        route cannot be placed. Picking the first would send some antibodies
+        to the wrong tool and say nothing."""
+        from ln3d_pipeline.connectors import route_for
+
+        class Greedy(Predictor):
+            name = "greedy"
+            farm_prefix = "greedy_farm"
+            ligand_types = ("antibody",)
+
+            def availability(self):
+                return Availability(name=self.name, installed=True)
+
+        PREDICTORS["greedy"] = Greedy()
+        with self.assertRaises(ValueError) as caught:
+            route_for("antibody")
+        self.assertIn("haddock3", str(caught.exception))
+        self.assertIn("greedy", str(caught.exception))
+
+
+class HaddockReasonCodeTest(unittest.TestCase):
+    """Stage C's decision table has to know a backend's reason codes before
+    that backend runs.
+
+    `retry_policy.decide` raises on an unmapped code rather than guessing, so
+    a HADDOCK3 farm reporting a code that is not in the table does not mark
+    one case oddly -- it stops Stage C for the whole round. The table
+    therefore has to lead the runner rather than follow it, and this test is
+    what keeps the two in step.
+    """
+
+    def test_every_haddock_reason_has_a_decision(self):
+        from ln3d_pipeline.config.retry_policy import Decision, decide
+
+        for reason in ("CNS_FAILURE", "UNSUPPORTED_ANTIBODY", "NO_RESTRAINTS"):
+            with self.subTest(reason=reason):
+                self.assertEqual(decide(reason), Decision.PERMANENT_FAIL)
+
+    def test_an_unmapped_code_still_stops_the_round(self):
+        """The property the table relies on. If this ever starts returning a
+        default, adding a backend stops being safe."""
+        from ln3d_pipeline.config.retry_policy import decide
+
+        with self.assertRaises(ValueError):
+            decide("SOME_FUTURE_BACKEND_CODE")
+
+    def test_a_broken_deployment_is_distinguishable_from_a_bad_case(self):
+        """CNS failing is one problem, not 258 of them. The decision is the
+        same -- do not retry -- but the reporting should not be."""
+        from ln3d_pipeline.config.retry_policy import SYSTEMIC_REASONS
+
+        self.assertIn("CNS_FAILURE", SYSTEMIC_REASONS)
+        self.assertNotIn("UNSUPPORTED_ANTIBODY", SYSTEMIC_REASONS)
+        self.assertNotIn("OOM", SYSTEMIC_REASONS)
