@@ -132,13 +132,26 @@ CONFORMER_SEED = 42
 # def-gksw is at ~90% of its file quota.
 HADDOCK3_VENV = os.environ.get("LN3DP_HADDOCK3_VENV", "~/envs/haddock3")
 
-# ProABC-2 pins TensorFlow 1.14 and Python 3.7. This cluster has no Python 3.7
-# module at all, so no virtualenv can be built for it -- the published
-# container is the only route. Pull it on a LOGIN node; compute nodes have no
-# internet. One .sif file, which is also kind to the inode quota:
+# ProABC-2 is optional: it predicts the antibody paratope that becomes
+# HADDOCK3's restraints, and only for *conventional* antibodies, since it
+# needs both a heavy and a light chain.
 #
-#     module load apptainer
-#     apptainer pull ~/containers/proabc-2.sif docker://ghcr.io/haddocking/proabc-2:latest
+# v1.0.1 (verified 2026-12-08) runs on Python 3.10-3.13 with no TensorFlow,
+# so it gets an ordinary virtualenv. It needs its own only because it caps at
+# pandas<3 while this project runs pandas 3. Install from git -- PyPI still
+# serves 0.1.2, which is the old TensorFlow 1.14 / Python 3.7 release:
+#
+#     module load python/3.11.5 hmmer
+#     virtualenv ~/envs/proabc2
+#     ~/envs/proabc2/bin/pip install \
+#         'proabc-2 @ git+https://github.com/haddocking/proABC-2@v1.0.1'
+#
+# It also needs IgBLAST, which has no Lmod module on this cluster. Stage the
+# NCBI tarball from a LOGIN node; compute nodes have no internet.
+PROABC2_VENV = os.environ.get("LN3DP_PROABC2_VENV", "~/envs/proabc2")
+
+# The v0.1.2 container, kept only so a deployment that already pulled it is
+# not broken. Superseded by PROABC2_VENV above.
 PROABC2_IMAGE = os.environ.get("LN3DP_PROABC2_IMAGE", "~/containers/proabc-2.sif")
 
 # HADDOCK3's farm jobs. CPU-only by design -- see Haddock3Predictor.resources()
