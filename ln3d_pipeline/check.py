@@ -375,6 +375,22 @@ def _summarise_survivors(frame, report: CheckReport) -> None:
             reasons[label] = reason
         else:
             backends[predictor.name] += count
+    # A backend we can route to but cannot yet run takes down the whole run
+    # at Stage B, because write_runner is called once per farm rather than
+    # once per case. So this is a blocking problem, not a note: the point of
+    # this command is to say so in seconds instead of after Stage A has
+    # written every YAML.
+    from ln3d_pipeline.connectors import PREDICTORS
+
+    for name, count in sorted(backends.items()):
+        predictor = PREDICTORS.get(name)
+        if predictor is not None and not getattr(predictor, "runner_implemented", True):
+            report.problems.append(
+                f"{count} row(s) route to {name!r}, which cannot run yet: its farm "
+                f"runner is not implemented. This would fail the ENTIRE run at "
+                f"Stage B, not just those rows."
+            )
+
     report.antibody_formats = dict(Counter(f for f in formats if f))
     report.backends = dict(backends)
     report.unroutable = dict(unroutable)

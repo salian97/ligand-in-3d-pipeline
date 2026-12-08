@@ -256,6 +256,21 @@ class Predictor(Connector):
     #: Directory-name prefix for this backend's farms under `round_N/`.
     farm_prefix: str = ""
 
+    #: Whether `write_runner` is actually implemented. False means this
+    #: backend can be routed to but cannot yet be *run*.
+    #:
+    #: This is not the same question as `availability()`, which asks whether
+    #: the user installed the tool. This asks whether *we* finished the
+    #: integration. Conflating them would tell someone to install a package
+    #: that would not have helped.
+    #:
+    #: It exists because `write_runner` is called once per farm during Stage
+    #: B, so a backend that raises there takes down the entire run, not just
+    #: the rows routed to it. `ln3dp-check` reads this and refuses the input
+    #: up front rather than letting a run die after Stage A has written every
+    #: YAML.
+    runner_implemented: bool = True
+
     def resources(self) -> FarmResources:
         """Scheduler resources for this backend's farm jobs.
 

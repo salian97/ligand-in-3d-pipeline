@@ -156,6 +156,12 @@ class Haddock3Predictor(Predictor):
     extra = "antibody"
     environment = ExecutionEnvironment.VENV
 
+    # Phase 15 step 2. Routing can send rows here -- that part is finished --
+    # but write_runner below still raises, and it is called once per farm
+    # during Stage B, so one such row would kill an entire run. ln3dp-check
+    # reads this and refuses the input before any work is done.
+    runner_implemented = False
+
     @property
     def venv(self) -> Path:
         return Path(cluster_settings.HADDOCK3_VENV).expanduser()
