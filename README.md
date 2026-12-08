@@ -67,6 +67,26 @@ It reports every core requirement, every connector and every optional
 feature, with the exact command to install anything absent. `--strict` exits
 non-zero when something required is missing, for use in a job script.
 
+To see what *your input file* would do, without running anything:
+
+```sh
+python -m ln3d_pipeline.check my_pairs.xlsx    # always works from a checkout
+ln3dp-check my_pairs.xlsx                      # short form, after `pip install -e .`
+ln3dp-check 'mysql+pymysql://user@host/db' --sql-query extract.sql
+```
+
+It reports how many pairs would be modelled, how many would be dropped and
+why (with example identifiers), which backend each ligand type routes to,
+and the sequence-length distribution that drives cost. It writes nothing and
+takes seconds, so an unfamiliar database can be checked before a run is
+started rather than after one has failed. Exits 0 if at least one pair would
+be modelled, 1 otherwise. `--ignore-ledger` counts pairs already settled in
+previous runs as runnable; `--filtered-out FILE` writes the full drop list.
+
+It deliberately reuses Stage A's own parsing, type resolution and filter
+rules rather than reimplementing them, so its answer cannot drift from what
+a real run would do.
+
 Optional connectors install as extras:
 
 | Extra | Installs | For |

@@ -1,0 +1,198 @@
+"""
+Tests for `ln3dp-check`, the input validator that runs nothing.
+
+Two properties matter more than the report's contents, and both are easy to
+break without noticing:
+
+1. **It writes nothing.** The whole reason the command exists is that the
+   only previous way to validate an input was to start a real run, which
+   creates a run directory and generates every YAML. A checker that litters
+   is a checker nobody runs.
+2. **It agrees with a real run.** It reuses Stage A's own chain rather than
+   reimplementing the filter rules, because a second copy of the rules would
+   drift and then confidently report the wrong answer -- worse than having no
+   checker, since people would trust it.
+
+Run from the repository root, inside this project's venv:
+
+    python -m unittest tests.test_check -v
+"""
+
+import os
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from ln3d_pipeline.check import check, main, render
+
+EXAMPLES = Path(__file__).resolve().parents[1] / "examples" / "mini_databases"
+EXAMPLE_CSV = EXAMPLES / "example_database.csv"
+
+
+class ExampleDatabaseTest(unittest.TestCase):
+    """Against the database the repository ships, whose contents are known."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.report = check(EXAMPLE_CSV, use_ledger=False)
+
+    def test_every_row_is_read(self):
+        self.assertEqual(self.report.rows_read, 12)
+
+    def test_the_over_length_target_is_dropped_with_a_reason(self):
+        """P00519 carries 1130 residues against a 1000-residue limit. The
+        point of the command is that you learn this in seconds rather than
+        after a run has started."""
+        self.assertEqual(self.report.would_run, 11)
+        reasons = " ".join(self.report.dropped)
+        self.assertIn("longer than", reasons)
+
+    def test_a_dropped_row_is_named_not_just_counted(self):
+        for count, examples in self.report.dropped.values():
+            self.assertTrue(examples, "a reason with no example cannot be acted on")
+
+    def test_every_ligand_type_in_the_example_is_recognised(self):
+        self.assertEqual(
+            set(self.report.ligand_types),
+            {"small_molecule", "protein", "antibody", "dna", "rna"},
+        )
+
+    def test_routing_is_reported_per_backend(self):
+        """The antibody goes to HADDOCK3 and everything else to Boltz-2 --
+        the same routing table a real run would use."""
+        self.assertEqual(self.report.backends, {"boltz": 10, "haddock3": 1})
+
+    def test_conformer_work_is_counted_per_ligand_not_per_pair(self):
+        self.assertEqual(self.report.unique_small_molecules, 6)
+
+    def test_an_input_that_would_run_is_called_usable(self):
+        self.assertTrue(self.report.usable)
+        self.assertEqual(self.report.problems, [])
+
+
+class FormatEquivalenceTest(unittest.TestCase):
+    """The same database in four formats must produce the same verdict.
+
+    This is also the regression guard for a real bug: an early version passed
+    `run_ledger=None` into `apply_filters`, which requires a real ledger and
+    raised inside the filter. Every format then reported zero runnable rows --
+    and a comparison that only looked at whether the formats *agreed* called
+    four identical failures a success. So this asserts the value, not just
+    the agreement.
+    """
+
+    def test_all_formats_agree_and_agree_on_the_right_number(self):
+        seen = {}
+        for path in sorted(EXAMPLES.iterdir()):
+            if path.suffix not in (".csv", ".tsv", ".json", ".xml", ".xlsx"):
+                continue
+            report = check(path, use_ledger=False)
+            self.assertEqual(report.problems, [], f"{path.name} reported problems")
+            seen[path.suffix] = (report.rows_read, report.would_run,
+                                 tuple(sorted(report.backends.items())))
+
+        self.assertGreaterEqual(len(seen), 3, "expected several formats to test")
+        self.assertEqual(len(set(seen.values())), 1, f"formats disagree: {seen}")
+        self.assertEqual(
+            next(iter(seen.values()))[:2], (12, 11),
+            "agreeing on zero is not agreement -- see this class's docstring",
+        )
+
+
+class LedgerTest(unittest.TestCase):
+    def test_ignoring_the_ledger_does_not_empty_the_run(self):
+        """'Ignore the ledger' must mean an empty ledger, not a missing one.
+        Passing None where a RunLedger is required raised inside the filter,
+        which surfaced as though the user's input were at fault."""
+        report = check(EXAMPLE_CSV, use_ledger=False)
+        self.assertEqual(report.problems, [])
+        self.assertGreater(report.would_run, 0)
+
+    def test_consulting_the_real_ledger_also_works(self):
+        report = check(EXAMPLE_CSV, use_ledger=True)
+        self.assertEqual(report.problems, [])
+        self.assertGreater(report.would_run, 0)
+
+
+class WritesNothingTest(unittest.TestCase):
+    def test_no_files_are_left_behind(self):
+        """A run directory, yamls/, conformers -- none of it should appear."""
+        with TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            before = set(work.rglob("*"))
+            cwd = os.getcwd()
+            os.chdir(work)
+            try:
+                check(EXAMPLE_CSV, use_ledger=False)
+            finally:
+                os.chdir(cwd)
+            self.assertEqual(set(work.rglob("*")), before)
+
+
+class BadInputTest(unittest.TestCase):
+    def setUp(self):
+        self._tmp = TemporaryDirectory()
+        self.work = Path(self._tmp.name)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def _csv(self, text: str) -> Path:
+        path = self.work / "input.csv"
+        path.write_text(text)
+        return path
+
+    def test_a_missing_required_column_is_reported_not_raised(self):
+        report = check(self._csv("Ligand ID,Target ID\nDB1,P1\n"), use_ledger=False)
+        self.assertTrue(report.problems)
+        self.assertIn("Target Sequence", " ".join(report.problems))
+        self.assertFalse(report.usable)
+
+    def test_a_file_with_no_rows_says_so(self):
+        report = check(
+            self._csv("Ligand ID,Target ID,Target Sequence\n"), use_ledger=False
+        )
+        self.assertIn("no rows", " ".join(report.problems))
+
+    def test_a_file_that_does_not_exist_is_a_problem_not_a_traceback(self):
+        report = check(self.work / "absent.csv", use_ledger=False)
+        self.assertTrue(report.problems)
+        self.assertFalse(report.usable)
+
+    def test_every_report_renders_without_raising(self):
+        """render() runs on half-filled reports, so it must not assume any
+        particular field was reached before the walk stopped."""
+        for source in (self._csv("Ligand ID\nDB1\n"), self.work / "absent.csv"):
+            self.assertTrue(render(check(source, use_ledger=False)))
+
+
+class ExitCodeTest(unittest.TestCase):
+    """The command is meant to be usable from a shell script."""
+
+    def test_a_usable_input_exits_zero(self):
+        self.assertEqual(main_with([str(EXAMPLE_CSV), "--ignore-ledger"]), 0)
+
+    def test_an_unusable_input_exits_one(self):
+        with TemporaryDirectory() as tmp:
+            bad = Path(tmp) / "bad.csv"
+            bad.write_text("Ligand ID,Target ID\nDB1,P1\n")
+            self.assertEqual(main_with([str(bad)]), 1)
+
+
+def main_with(argv):
+    """Call the CLI with argv, swallowing its printed report."""
+    import contextlib
+    import io
+    import sys
+
+    saved = sys.argv
+    sys.argv = ["ln3dp-check"] + argv
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            return main()
+    finally:
+        sys.argv = saved
+
+
+if __name__ == "__main__":
+    unittest.main()
