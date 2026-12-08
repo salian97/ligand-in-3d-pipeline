@@ -57,6 +57,16 @@ PREDICTION_BACKEND_COLUMN = "Prediction Backend"
 #: with a known epitope. Before this column there was no way for an input to
 #: carry an epitope even when the curator knew it, so every antibody case
 #: silently took the weak path.
+#: Optional paths to *already solved or already predicted* structures for
+#: either partner. Highest precedence of all structure sources: a path given
+#: here is used as-is and nothing is retrieved or folded for that partner.
+#:
+#: These exist because HADDOCK3 docks coordinates, not sequences, and the
+#: input table otherwise carries only sequences. They are not antibody-only:
+#: a user-supplied structure is useful for any ligand type.
+LIGAND_STRUCTURE_COLUMN = "Ligand Structure"
+TARGET_STRUCTURE_COLUMN = "Target Structure"
+
 PARATOPE_COLUMN = "Paratope Residues"
 EPITOPE_COLUMN = "Epitope Residues"
 
@@ -101,6 +111,7 @@ CANONICAL_COLUMNS = [
     LIGAND_SEQUENCE_COLUMN, LIGAND_CCD_COLUMN, LIGAND_INCHI_COLUMN, LIGAND_INCHIKEY_COLUMN,
     LIGAND_MW_COLUMN, LIGAND_FORMULA_COLUMN, TARGET_ID_COLUMN, TARGET_SEQUENCE_COLUMN,
     PREDICTION_BACKEND_COLUMN, PARATOPE_COLUMN, EPITOPE_COLUMN,
+    LIGAND_STRUCTURE_COLUMN, TARGET_STRUCTURE_COLUMN,
 ]
 
 #: Folded heading -> canonical heading. Includes each canonical name itself,
@@ -135,6 +146,10 @@ COLUMN_ALIASES.update({
         "Antibody Residues": PARATOPE_COLUMN,
         "Epitope": EPITOPE_COLUMN,
         "Antigen Residues": EPITOPE_COLUMN,
+        "Antibody Structure": LIGAND_STRUCTURE_COLUMN,
+        "Ligand PDB": LIGAND_STRUCTURE_COLUMN,
+        "Antigen Structure": TARGET_STRUCTURE_COLUMN,
+        "Target PDB": TARGET_STRUCTURE_COLUMN,
     }.items()
 })
 
@@ -363,9 +378,21 @@ def required_ligand_columns(ligand_type: LigandType) -> tuple:
 # (pilot). Identifiers may not contain underscores, since the stem uses them
 # as its field separator -- the input parser rejects such ids rather than
 # writing filenames that cannot be read back.
+#: `<n>_<ligand>_<target>[_P]`, where the ligand slot may be **empty** --
+#: `<n>__<target>` -- for a case with no ligand: folding one partner on its
+#: own, which is how HADDOCK3 gets coordinates and what an apo fold request
+#: is.
+#:
+#: The empty slot is kept rather than dropped to two fields, and the reason
+#: is not cosmetic. `_P` marks the first case in every chunk, so it is
+#: common rather than rare, and a two-field `0_P00001_P` reads equally well
+#: as *(file 0, ligand P00001, pilot)* and *(file 0, target P00001, pilot)*.
+#: Three fields with one empty cannot be ambiguous, because `ID_FORBIDDEN_RE`
+#: already forbids `_` inside an identifier. The double underscore also reads
+#: as "no ligand" at a glance and sorts correctly in `ls`.
 _CASE_STEM_RE = re.compile(
     r"^(?P<file_number>\d+)"
-    r"_(?P<ligand_id>[A-Za-z0-9][A-Za-z0-9.\-]*)"
+    r"_(?P<ligand_id>[A-Za-z0-9][A-Za-z0-9.\-]*)?"
     r"_(?P<target_id>[A-Za-z0-9][A-Za-z0-9.\-]*?)"
     r"(?P<pilot>_P)?$"
 )
@@ -376,15 +403,25 @@ ID_FORBIDDEN_RE = re.compile(r"[^A-Za-z0-9.\-]")
 
 @dataclass(frozen=True)
 class CaseId:
+    #: None -- not "" -- when the case has no ligand. The distinction is
+    #: load-bearing: `.pair` still returns a 2-tuple so the ledger's
+    #: two-column key and every downstream consumer are unchanged, while
+    #: `ligand_id is None` lets code that cares tell "no ligand" from "a
+    #: ligand whose id happens to be empty" without string comparisons.
     file_number: str
-    ligand_id: str
+    ligand_id: Optional[str]
     target_id: str
     is_pilot: bool
 
     @property
     def pair(self) -> tuple:
         """The (Ligand ID, Target ID) join key used throughout the pipeline."""
-        return (self.ligand_id, self.target_id)
+        return (self.ligand_id or "", self.target_id)
+
+    @property
+    def is_apo(self) -> bool:
+        """Whether this case folds one partner with nothing bound to it."""
+        return self.ligand_id is None
 
 
 def parse_case_stem(stem: str) -> Optional[CaseId]:
