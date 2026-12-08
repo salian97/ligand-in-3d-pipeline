@@ -141,28 +141,100 @@ def cache_paths(cache_dir, key: str):
     return cache_dir / f"{key}.pdb", cache_dir / f"{key}.json"
 
 
+def looks_like_mmcif(path) -> bool:
+    """Whether a file is mmCIF rather than PDB, by content not by suffix.
+
+    A suffix is a claim; the bytes are the fact. Retrieval writes whatever a
+    service sent and a mislabelled file would otherwise reach HADDOCK3,
+    which reads PDB and would parse an mmCIF into zero atoms rather than
+    failing outright.
+    """
+    path = Path(path)
+    try:
+        head = path.read_text(errors="replace")[:4000]
+    except OSError:
+        return False
+    return head.lstrip().startswith("data_") or "_atom_site." in head
+
+
+def convert_to_pdb(source_path, destination, venv=None) -> Path:
+    """mmCIF -> PDB, using HADDOCK3's own `pdb_fromcif`.
+
+    **Why HADDOCK3's tool and not biopython**, which is already a dependency
+    here: the same reason the restraints come from `haddock-restraints` and
+    accessibility from `calc_accessibility`. The file is being produced
+    *for* HADDOCK3, so the program that will read it should be the one that
+    writes it. Biopython's PDBIO also fails quietly on structures that
+    exceed PDB's fixed-width fields, which is exactly the case where a
+    second opinion is least welcome.
+    """
+    from ln3d_pipeline.config import cluster_settings
+    from ln3d_pipeline.connectors.base import run_in_venv, venv_python
+
+    root = Path(venv or cluster_settings.HADDOCK3_VENV).expanduser()
+    if venv_python(root) is None:
+        raise StructureUnavailable(
+            f"{Path(source_path).name} is mmCIF and HADDOCK3 docks PDB, but "
+            f"HADDOCK3 is not installed at {root} to convert it; run "
+            f"`ln3dp-doctor`"
+        )
+    finished = run_in_venv(root, ["pdb_fromcif", str(Path(source_path))])
+    if finished.returncode != 0 or not finished.stdout.strip():
+        raise StructureUnavailable(
+            f"could not convert {Path(source_path).name} from mmCIF: "
+            f"{(finished.stderr or finished.stdout).strip()[-400:]}"
+        )
+    if "ATOM" not in finished.stdout and "HETATM" not in finished.stdout:
+        # A conversion that yields no atoms is worse than a failed one: the
+        # file exists, docking runs, and nothing is there to dock.
+        raise StructureUnavailable(
+            f"converting {Path(source_path).name} produced no atoms"
+        )
+    destination = Path(destination)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    destination.write_text(finished.stdout)
+    return destination
+
+
 def store(cache_dir, key: str, source_path, provenance: str,
-          detail: str = "") -> ResolvedStructure:
+          detail: str = "", venv=None) -> ResolvedStructure:
     """Put a structure in the cache, with a note saying where it came from.
 
     The provenance sidecar is not bookkeeping for its own sake. A cached
     structure is reused across every pair with that sequence, so "was this
     retrieved from the PDB or folded?" is a question about dozens of results
     at once, and it cannot be recovered later from the coordinates alone.
+
+    **This is also where format is normalised, and it is the right place
+    for it.** All three sources can deliver mmCIF -- RCSB serves `.cif`,
+    AlphaFold DB serves either, and Boltz-2 writes mmCIF -- while HADDOCK3
+    reads PDB. Every structure enters the cache through this one function,
+    so converting here gives the cache a single invariant: everything in it
+    is PDB, ready to dock. Converting in the docking runner instead would
+    re-convert a shared structure once per pair, which is precisely what
+    the cache exists to avoid.
     """
     cache_dir = Path(cache_dir)
     cache_dir.mkdir(parents=True, exist_ok=True)
     target, sidecar = cache_paths(cache_dir, key)
-    data = Path(source_path).read_bytes()
+    source_path = Path(source_path)
+    data = source_path.read_bytes()
     if not data.strip():
         raise StructureUnavailable(
             f"{source_path} is empty, so it would cache a structure that "
             f"silently docks nothing"
         )
-    target.write_bytes(data)
+
+    original_format = "pdb"
+    if looks_like_mmcif(source_path):
+        original_format = "cif"
+        convert_to_pdb(source_path, target, venv=venv)
+    else:
+        target.write_bytes(data)
+
     sidecar.write_text(json.dumps({
         "key": key, "source": provenance, "detail": detail,
-        "origin": str(source_path),
+        "origin": str(source_path), "original_format": original_format,
     }, indent=2) + "\n")
     return ResolvedStructure(key=key, path=target, source=provenance, detail=detail)
 
