@@ -151,18 +151,26 @@ HADDOCK3_RUNTIME = os.environ.get("LN3DP_HADDOCK3_RUNTIME", "12:00:00")
 
 # -- AlphaFold2 (paper section 2.4) ------------------------------------------
 #
-# A separate virtualenv, and not by preference: alphafold 2.3.2 pins
-# numpy~=1.21.0 and scipy==1.7.0, while Boltz-2 here runs on numpy 1.26.4 and
-# scipy 1.13.1. Same interpreter, incompatible pins, so the two cannot share
-# an environment:
+# A separate virtualenv, and not by preference: the wheelhouse build resolves to
+# numpy 2.4.2 and scipy 1.17.1, while Boltz-2 here runs on numpy 1.26.4 and
+# scipy 1.13.1. Same interpreter, incompatible majors -- the same conflict that
+# gives HADDOCK3 its own venv above.
+#
+# **Install alphafold_colabfold, not alphafold.** Verified 2026-12-08 on Nibi:
+# `pip install --no-index alphafold==2.3.2` fails. The wheel is in the
+# wheelhouse but none of its pinned dependencies are installable on Python
+# 3.11 -- dm-tree 0.1.6 ships only cp37/cp310 builds, and tensorflow 2.11.0
+# and scipy 1.7.0 are absent entirely. alphafold_colabfold 2.3.4 is the same
+# model and weights with ColabFold's data pipeline and unpinned dependencies,
+# and it is also the variant built for precomputed MSAs, which is this
+# pipeline's default mode:
 #
 #     module load python/3.11.5
 #     virtualenv --no-download ~/envs/alphafold2
-#     ~/envs/alphafold2/bin/pip install --no-index alphafold==2.3.2
+#     ~/envs/alphafold2/bin/pip install --no-index alphafold_colabfold==2.3.4
 #
-# It is in the Alliance wheelhouse but NOT on PyPI (which carries an unrelated
-# 2.0.0), so --no-index is required here and users elsewhere must build it
-# from DeepMind's repository.
+# About 2.7 GB and ~12 minutes, most of it TensorFlow and jaxlib. Put it on a
+# filesystem with inode headroom: a venv is tens of thousands of small files.
 ALPHAFOLD2_VENV = os.environ.get("LN3DP_ALPHAFOLD2_VENV", "~/envs/alphafold2")
 
 # Model parameters -- about 3.8 GB, downloaded once on a LOGIN node. These are

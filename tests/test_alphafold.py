@@ -21,6 +21,9 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from ln3d_pipeline.connectors.alphafold import (
+    check_alignment_widths,
+    paired_a3m,
+    read_msa_csv,
     MSA_MODE_NATIVE,
     MSA_MODE_REUSE,
     AlphaFold2Predictor,
@@ -36,11 +39,16 @@ from ln3d_pipeline.connectors.alphafold import (
 # ColabFold's taxonomy pairing key, not a row index, and nothing pairs in a
 # single-chain alignment. Using 0/1/2 here would have made the fixture agree
 # with an assumption real files do not share.
+# Every row spans the same 22 alignment columns: gaps count, lowercase
+# insertions do not. An earlier version of this fixture was ragged, and
+# because a3m_is_lossless only compares the set of sequences it passed
+# anyway -- the flaw surfaced only when real AlphaFold2 tried to stack the
+# rows into an array. Hence check_alignment_widths, and hence this comment.
 MSA_CSV = (
     "key,sequence\n"
-    "-1,MKTAYIAKQRQISFVKSHFSRQ\n"
-    "-1,MKTAYIAKQR---SFVKSHFSR-\n"
-    "-1,MKTaYIAKQRQIsfVKSHFSRQ\n"
+    "-1,MKTAYIAKQRQISFVKSHFSRQ\n"        # query: 22 columns
+    "-1,MKTAYIAKQR---FVKSHFSRQ\n"        # 19 residues + 3 gaps = 22
+    "-1,MKTaaAYIAKQRQISFVKSHFSRQ\n"      # 22 columns + 2 insertions
 )
 
 
@@ -71,7 +79,7 @@ class ConversionTest(unittest.TestCase):
         csv_path = write_csv(self.dir)
         a3m = self.dir / "out.a3m"
         msa_csv_to_a3m(csv_path, a3m)
-        self.assertIn("MKTaYIAKQRQIsfVKSHFSRQ", a3m.read_text())
+        self.assertIn("MKTaaAYIAKQRQISFVKSHFSRQ", a3m.read_text())
 
     def test_the_round_trip_is_lossless(self):
         csv_path = write_csv(self.dir)
@@ -96,7 +104,7 @@ class ConversionTest(unittest.TestCase):
         A query cannot contain gaps, since it is what the rest is aligned
         to, so that is the check."""
         csv_path = write_csv(
-            self.dir, "key,sequence\n-1,MKTAYIAKQR---SFVKSHFSR-\n-1,MKTAYIAKQR\n"
+            self.dir, "key,sequence\n-1,MKTAYIAKQR---FVKSHFSRQ\n-1,MKTAYIAKQRQISFVKSHFSRQ\n"
         )
         with self.assertRaises(UnsupportedByAlphaFold) as caught:
             msa_csv_to_a3m(csv_path, self.dir / "out.a3m")
@@ -111,7 +119,7 @@ class ConversionTest(unittest.TestCase):
         """Dropping it would make the conversion one-way, and multimer
         pairing still needs it."""
         csv_path = write_csv(
-            self.dir, "key,sequence\n-1,MKTAYIAKQRQISFVKSHFSRQ\n4577,MKTAYIAKQR---SFVKSHFSR-\n"
+            self.dir, "key,sequence\n-1,MKTAYIAKQRQISFVKSHFSRQ\n4577,MKTAYIAKQR---FVKSHFSRQ\n"
         )
         a3m = self.dir / "out.a3m"
         msa_csv_to_a3m(csv_path, a3m)
@@ -119,7 +127,7 @@ class ConversionTest(unittest.TestCase):
 
     def test_blank_rows_are_dropped_rather_than_written_as_empty_records(self):
         csv_path = write_csv(
-            self.dir, "key,sequence\n-1,MKTAYIAKQRQISFVKSHFSRQ\n-1,\n-1,MKTAYIAK\n"
+            self.dir, "key,sequence\n-1,MKTAYIAKQRQISFVKSHFSRQ\n-1,\n-1,MKTAYIAKQR---FVKSHFSRQ\n"
         )
         a3m = self.dir / "out.a3m"
         self.assertEqual(msa_csv_to_a3m(csv_path, a3m), 2)
@@ -244,3 +252,98 @@ class ResourcesTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PairedMsaTest(unittest.TestCase):
+    """Multimer pairing -- the question step 1 left open.
+
+    AlphaFold2-multimer infers which chains touch by seeing how their
+    alignments co-vary within an organism. Hand it unpaired alignments and
+    it still returns a confident structure, built without the one signal
+    that makes multimer prediction work. So this is not cosmetic.
+
+    Verified against real AlphaFold2 on a real two-chain case: the paired
+    file parsed to a 228-residue concatenated query (112 + 116) with exactly
+    6,077 paired rows, matching the 6,077 pairing keys the two cached
+    alignments share.
+    """
+
+    #: Two chains, 4 columns each. Keys 7 and 9 appear in both and pair;
+    #: key 5 is in chain A only; -1 never pairs.
+    CHAIN_A = [("-1", "MKTA"), ("7", "MK-A"), ("9", "MKTV"), ("5", "M--A"), ("-1", "MKTT")]
+    CHAIN_B = [("-1", "WYPQ"), ("9", "WY-Q"), ("7", "WYPR"), ("-1", "W--Q")]
+
+    def paired(self):
+        return paired_a3m([self.CHAIN_A, self.CHAIN_B], ["A", "B"])
+
+    def test_the_header_declares_each_chain_width(self):
+        """ColabFold's `#lengths<TAB>cardinalities` line, which is how a
+        reader knows where one chain's slot ends and the next begins."""
+        self.assertEqual(self.paired().splitlines()[0], "#4,4\t1,1")
+
+    def test_the_queries_are_concatenated_first(self):
+        self.assertEqual(self.paired().splitlines()[2], "MKTAWYPQ")
+
+    def test_rows_sharing_a_key_are_paired(self):
+        lines = self.paired().splitlines()
+        paired_rows = {lines[i + 1] for i, l in enumerate(lines) if l.startswith(">pair_")}
+        self.assertIn("MK-AWYPR", paired_rows, "key 7: chain A's row beside chain B's")
+        self.assertIn("MKTVWY-Q", paired_rows, "key 9")
+        self.assertEqual(len(paired_rows), 2)
+
+    def test_an_unpaired_row_gets_gaps_in_the_other_chains_slot(self):
+        """Not omitted and not silently dropped: AlphaFold2 reads the slot
+        positionally, so the width has to be held open."""
+        lines = self.paired().splitlines()
+        rows = {lines[i + 1] for i, l in enumerate(lines) if "_unpaired_" in l}
+        self.assertIn("M--A----", rows, "chain A's key-5 row, unmatched in B")
+        self.assertIn("MKTT----", rows, "chain A's -1 row")
+        self.assertIn("----W--Q", rows, "chain B's -1 row")
+
+    def test_a_key_in_only_one_chain_does_not_pair(self):
+        text = self.paired()
+        self.assertNotIn(">pair_5", text)
+
+    def test_every_row_is_the_full_concatenated_width(self):
+        """The failure mode this prevents is a numpy error from inside
+        AlphaFold2 that names neither the file nor the row."""
+        lines = self.paired().splitlines()[1:]
+        widths = {len(l) for l in lines if not l.startswith(">")}
+        self.assertEqual(widths, {8})
+
+    def test_insertions_do_not_count_toward_a_chains_width(self):
+        """Lowercase is an insertion between columns, so it must not widen
+        the slot -- otherwise every later chain is shifted."""
+        a = [("-1", "MKTA"), ("-1", "MKxxTA")]
+        text = paired_a3m([a, self.CHAIN_B], ["A", "B"])
+        self.assertEqual(text.splitlines()[0], "#4,4\t1,1")
+
+    def test_a_ragged_alignment_is_refused_with_a_useful_message(self):
+        ragged = [("-1", "MKTA"), ("-1", "MKT")]
+        with self.assertRaises(UnsupportedByAlphaFold) as caught:
+            paired_a3m([ragged])
+        self.assertIn("ragged", str(caught.exception))
+        self.assertIn("columns", str(caught.exception))
+
+    def test_width_checking_accepts_a_consistent_alignment(self):
+        self.assertEqual(check_alignment_widths(self.CHAIN_A), 4)
+
+
+class RealPairedCacheTest(unittest.TestCase):
+    """The pairing reconstruction against real cached alignments."""
+
+    def test_two_real_chains_pair_on_their_shared_keys(self):
+        base = Path.home() / "projects/def-gksw/Serag/envs/boltz/test/boltz_results_multimer/msa"
+        first, second = base / "multimer_0.csv", base / "multimer_1.csv"
+        if not (first.is_file() and second.is_file()):
+            self.skipTest("no cached multimer alignment on this machine")
+
+        chains = [read_msa_csv(first), read_msa_csv(second)]
+        text = paired_a3m(chains, ["A", "B"])
+        widths = [len(r[0][1]) for r in [chains[0], chains[1]]]
+
+        self.assertEqual(text.splitlines()[0], f"#{widths[0]},{widths[1]}\t1,1")
+        shared = ({k for k, _ in chains[0][1:] if k != "-1"}
+                  & {k for k, _ in chains[1][1:] if k != "-1"})
+        self.assertEqual(text.count(">pair_"), len(shared))
+        self.assertGreater(len(shared), 1000, "these two chains share thousands of keys")

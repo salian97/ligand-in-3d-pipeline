@@ -20,11 +20,34 @@ protein--protein complex or a protein on its own, and is simply not
 available for a small-molecule ligand. The pipeline refuses that combination
 up front, in `ln3dp-check`, rather than discovering it inside a farm job.
 
-**Its own virtualenv, and not by preference.** alphafold 2.3.2 pins
-`numpy~=1.21.0` and `scipy==1.7.0`; Boltz-2 in this environment runs on numpy
-1.26.4 and scipy 1.13.1. Same interpreter, incompatible pins -- so it is
-reached as a subprocess through `run_in_venv`, which scrubs PYTHONPATH and
-VIRTUAL_ENV so our packages cannot leak back in through the side door.
+**Its own virtualenv, and not by preference.** Installed here it resolves to
+numpy 2.4.2 and scipy 1.17.1, while Boltz-2 in this environment runs on numpy
+1.26.4 and scipy 1.13.1 -- the same major-version conflict that gives HADDOCK3
+its own venv. So it is reached as a subprocess through `run_in_venv`, which
+scrubs PYTHONPATH and VIRTUAL_ENV so our packages cannot leak back in through
+the side door.
+
+**Which AlphaFold2, specifically.** `alphafold_colabfold`, not DeepMind's
+`alphafold` -- and that is a finding rather than a preference. Verified on
+Nibi 2026-12-08: `pip install --no-index alphafold==2.3.2` fails outright.
+The wheel is in the Alliance wheelhouse but **none of its pinned dependencies
+are installable on Python 3.11** -- dm-tree 0.1.6 ships only cp37 and cp310
+builds, and tensorflow 2.11.0 and scipy 1.7.0 are absent from the wheelhouse
+entirely.
+
+`alphafold_colabfold` 2.3.4 is the same network and the same weights with
+ColabFold's data pipeline and unpinned dependencies. It is also the variant
+built for precomputed MSAs, which is this pipeline's default mode, so the
+substitution runs with rather than against the grain. It is worth stating in
+the manuscript all the same: "AlphaFold2" and "AlphaFold2 via ColabFold" are
+the same model but not the same software, and most of the field runs the
+latter.
+
+One compatibility shim is needed and is narrow enough to be safe: biopython
+1.80 removed `Bio.Data.SCOPData`, whose single use in AlphaFold2 is one
+3-letter-to-1-letter residue dictionary in `mmcif_parsing.py`. The same
+mapping lives in `Bio.Data.PDBData`, and no biopython below 1.80 has a
+Python 3.11 build, so aliasing it is the only route.
 
 **The MSA decision.** Stock AlphaFold2 builds its own alignments with
 jackhmmer and HHblits against UniRef90, MGnify and BFD -- roughly 1-6 CPU
@@ -137,6 +160,8 @@ def msa_csv_to_a3m(csv_path, a3m_path, query_name: str = "query") -> int:
             f"would produce a structure of the wrong protein."
         )
 
+    check_alignment_widths([("", query)] + rows, str(csv_path))
+
     Path(a3m_path).parent.mkdir(parents=True, exist_ok=True)
     with open(a3m_path, "w") as handle:
         # The pairing key is carried into the header rather than dropped.
@@ -147,6 +172,140 @@ def msa_csv_to_a3m(csv_path, a3m_path, query_name: str = "query") -> int:
         for index, (key, sequence) in enumerate(rows, start=1):
             handle.write(f">seq{index} key={key}\n{sequence}\n")
     return len(rows) + 1
+
+
+#: Rows carrying this key were not paired to anything by ColabFold.
+UNPAIRED_KEY = "-1"
+
+
+def read_msa_csv(csv_path):
+    """[(pairing key, sequence)] from one cached alignment, query first."""
+    import csv
+
+    rows = []
+    with open(csv_path, newline="") as handle:
+        for row in csv.DictReader(handle):
+            sequence = (row.get("sequence") or "").strip()
+            if sequence:
+                rows.append(((row.get("key") or "").strip(), sequence))
+    if not rows:
+        raise UnsupportedByAlphaFold(f"{csv_path} contains no sequences")
+    return rows
+
+
+def _alignment_width(sequence: str) -> int:
+    """Columns this sequence occupies, ignoring lowercase insertions.
+
+    a3m's rule: an uppercase letter or a gap is a column of the alignment,
+    a lowercase letter is an insertion *between* columns and occupies none.
+    Padding a chain's slot requires the column count, not the string length.
+    """
+    return sum(1 for character in sequence if not character.islower())
+
+
+def check_alignment_widths(rows, source: str = "") -> int:
+    """Every row must occupy the same number of columns. Returns that width.
+
+    Worth its own check because of how it fails otherwise. AlphaFold2 builds
+    its deletion matrix by stacking the rows into one array, so a ragged
+    alignment surfaces as
+
+        ValueError: setting an array element with a sequence. The requested
+        array has an inhomogeneous shape after 1 dimensions.
+
+    from inside numpy, naming neither the file nor the row. That error cost
+    real time to trace back to a malformed fixture, and a user hitting it on
+    a cached alignment would have nothing at all to go on.
+    """
+    widths = {}
+    for index, (_, sequence) in enumerate(rows):
+        widths.setdefault(_alignment_width(sequence), index)
+    if len(widths) > 1:
+        expected = _alignment_width(rows[0][1])
+        bad_width, bad_index = next(
+            (w, i) for w, i in widths.items() if w != expected
+        )
+        raise UnsupportedByAlphaFold(
+            f"{source or 'this alignment'} is ragged: row 0 spans {expected} "
+            f"columns but row {bad_index} spans {bad_width}. Every row of an "
+            f"a3m must align to the query, counting gaps but not lowercase "
+            f"insertions."
+        )
+    return next(iter(widths), 0)
+
+
+def paired_a3m(chains, query_names=None) -> str:
+    """Combine per-chain alignments into one paired a3m for a multimer.
+
+    This is the question left open when the format bridge was written, and
+    the answer came from measuring real cache files rather than reasoning
+    about them. The CSV `key` column is **ColabFold's pairing index**: a
+    dense 0..N-1 integer assigned across the paired block, with `-1` for
+    rows that pair with nothing. Measured on a real two-chain case, both
+    chains carried exactly 6,077 non-`-1` keys and **all 6,077 were shared**,
+    so rows with equal keys are the same organism's homologue in each chain
+    and pair directly.
+
+    It is emphatically *not* an NCBI taxon id, despite looking like one, and
+    must not be described as such anywhere a reader might believe it.
+
+    Why pairing matters: AlphaFold2-multimer infers which chains contact
+    which by seeing how their alignments co-vary *within* an organism.
+    Hand it unpaired alignments and it still returns a structure -- a
+    confident one -- built without the signal that makes multimer prediction
+    work at all.
+
+    The layout is ColabFold's: a `#lengths\\tcardinalities` header, the
+    concatenated queries, then one concatenated row per shared key, then
+    each chain's unpaired rows with the other chains' slots left as gaps.
+    """
+    if not chains:
+        raise UnsupportedByAlphaFold("a multimer needs at least one chain")
+
+    for index, rows in enumerate(chains):
+        check_alignment_widths(rows, f"chain {index}")
+    queries = [rows[0][1] for rows in chains]
+    widths = [_alignment_width(query) for query in queries]
+    names = list(query_names or []) or [f"chain{i}" for i in range(len(chains))]
+
+    # Which keys every chain has. Pairing is only meaningful where all of
+    # them do -- a key present in two chains of three pairs those two and
+    # leaves a hole, which AlphaFold2 reads as a gap rather than as absence.
+    by_key = []
+    for rows in chains:
+        mapping = {}
+        for key, sequence in rows[1:]:
+            if key != UNPAIRED_KEY and key not in mapping:
+                mapping[key] = sequence
+        by_key.append(mapping)
+
+    shared = set(by_key[0])
+    for mapping in by_key[1:]:
+        shared &= set(mapping)
+    # Numeric order, so the output is stable and diffable rather than
+    # dependent on set iteration order.
+    ordered = sorted(shared, key=lambda k: (len(k), k))
+
+    lines = [
+        "#" + ",".join(str(w) for w in widths) + "\t" + ",".join("1" for _ in widths),
+        ">" + "\t".join(names),
+        "".join(queries),
+    ]
+
+    for key in ordered:
+        lines.append(f">pair_{key}")
+        lines.append("".join(mapping[key] for mapping in by_key))
+
+    for index, rows in enumerate(chains):
+        for position, (key, sequence) in enumerate(rows[1:], start=1):
+            if key != UNPAIRED_KEY and key in shared:
+                continue  # already emitted in the paired block
+            slots = ["-" * width for width in widths]
+            slots[index] = sequence
+            lines.append(f">{names[index]}_unpaired_{position}")
+            lines.append("".join(slots))
+
+    return "\n".join(lines) + "\n"
 
 
 def a3m_is_lossless(csv_path, a3m_path) -> bool:
@@ -189,15 +348,26 @@ class AlphaFold2Predictor(Predictor):
     # the wrong backend.
     ligand_types = ("protein",)
 
-    # Not a pyproject extra: alphafold 2.3.2 is in the Alliance wheelhouse but
-    # not on PyPI, so `pip install ln3d-pipeline[alphafold]` could not work
-    # off-cluster and would be a promise this project cannot keep.
+    # Not a pyproject extra: the Alliance wheelhouse build is not on PyPI, so
+    # `pip install ln3d-pipeline[alphafold]` could not work off-cluster and
+    # would be a promise this project cannot keep.
     extra = ""
     environment = ExecutionEnvironment.VENV
+
+    #: Either distribution satisfies this connector: both install the
+    #: `alphafold` package, and only their data pipelines differ.
+    DISTRIBUTIONS = ("alphafold_colabfold", "alphafold")
 
     @property
     def venv(self) -> Path:
         return Path(cluster_settings.ALPHAFOLD2_VENV).expanduser()
+
+    def _installed_version(self):
+        for distribution in self.DISTRIBUTIONS:
+            found = venv_distribution_version(self.venv, distribution)
+            if found:
+                return found
+        return None
 
     @property
     def params(self) -> Path:
@@ -241,7 +411,7 @@ class AlphaFold2Predictor(Predictor):
         """Everything needed but absent, so one report can list them together."""
         if venv_python(self.venv) is None:
             yield f"no virtualenv at {self.venv}"
-        elif venv_distribution_version(self.venv, "alphafold") is None:
+        elif self._installed_version() is None:
             yield f"virtualenv at {self.venv} has no alphafold installed"
         if not self.params.is_dir():
             yield f"no model parameters at {self.params}"
@@ -250,13 +420,17 @@ class AlphaFold2Predictor(Predictor):
 
     def availability(self) -> Availability:
         missing = list(self.missing_requirements())
-        version = venv_distribution_version(self.venv, "alphafold")
+        version = self._installed_version()
         remedy = (
             "module load python/3.11.5\n"
             f"    virtualenv --no-download {self.venv}\n"
-            f"    {self.venv}/bin/pip install --no-index alphafold==2.3.2\n"
-            "    Keep it OUT of this project's venv: alphafold pins numpy~=1.21 and\n"
-            "    scipy==1.7, and Boltz-2 here runs on numpy 1.26 / scipy 1.13.\n"
+            f"    {self.venv}/bin/pip install --no-index alphafold_colabfold==2.3.4\n"
+            "    NOT `alphafold==2.3.2`: its pins are uninstallable on Python 3.11\n"
+            "    (dm-tree 0.1.6 has no cp311 build; tensorflow 2.11 and scipy 1.7 are\n"
+            "    not in the wheelhouse). alphafold_colabfold is the same weights with\n"
+            "    ColabFold's data pipeline, and is built for precomputed MSAs.\n"
+            "    Keep it OUT of this project's venv: it resolves to numpy 2.4 /\n"
+            "    scipy 1.17, and Boltz-2 here runs on numpy 1.26 / scipy 1.13.\n"
             f"    Download the CC BY 4.0 parameters (~3.8 GB) to {self.params} on a\n"
             "    LOGIN node; compute nodes have no internet.\n"
             "    Override these with LN3DP_ALPHAFOLD2_VENV and LN3DP_ALPHAFOLD2_PARAMS."
