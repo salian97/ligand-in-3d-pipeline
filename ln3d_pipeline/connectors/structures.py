@@ -30,12 +30,34 @@ UniProt's P00698 is the 147-residue lysozyme precursor, signal peptide
 included; the mature protein a study actually works with is residues 19-147.
 Hand the precursor to a docking program and it will dock the signal peptide.
 
-So a hit is never returned bare. `StructureHit` carries what the service said
-about fit -- coverage, identity, the UniProt range the structure spans -- and
-`check_against_query` compares the service's own sequence to the sequence the
-pipeline was given. A mismatch is recorded, not silently accepted: the caller
-decides whether a 129-of-147 match is the right structure, because that answer
-depends on the study rather than on this code.
+So a hit is never returned bare. `check_against_query` sets `query_match` and
+`query_coverage` on every hit, by one of two routes depending on what the
+service sends:
+
+* **The service sends a sequence** (AlphaFold does): compare it directly.
+* **The service sends a residue range** (the PDB does): locate the query
+  inside the canonical UniProt sequence, then compare that span against the
+  range the structure covers. The reference comes from `UniProtSource`,
+  fetched only when it would change the verdict.
+
+The second route is the one that matters, and it was nearly left out. PDBe's
+`best_structures` returns a resolution, a method and a range -- and no amino
+acids at all. Judging fit only by comparing sequences left every experimental
+hit unchecked, which is every hit for essentially the whole DrugBank set,
+since the hierarchy prefers experimental structures and all 18,932 targets
+are UniProt accessions. The check existed and never fired where it was
+needed.
+
+What it catches, measured against real targets on 2026-12-08: ABL1 (P00519)
+is 1130 residues and its best solved structure spans 6-512, so a retrieved
+structure would have covered **44.9%** of the protein, silently. Hen lysozyme
+is the opposite case and equally worth getting right -- query and reference
+differ, but the structure spans exactly the mature protein, so it is a full
+match rather than a partial one.
+
+A poor fit is recorded, never rejected here. Whether 44.9% coverage is usable
+depends on where the binding site sits and on what the study is for, and
+those are not questions this module can answer.
 """
 
 import time
@@ -108,9 +130,15 @@ class StructureHit:
     sequence: Optional[str] = None
 
     retrieved: str = ""
-    #: Set by check_against_query: how the service's sequence relates to the
-    #: sequence the pipeline asked about. None means it was never checked.
+    #: Set by check_against_query: how the structure relates to the sequence
+    #: the pipeline asked about. None means it was never checked.
     query_match: Optional[str] = None
+    #: Fraction of the *query* sequence this structure actually covers.
+    #: Distinct from `coverage`, which services report against their own
+    #: reference: PDBe calls 1opl 0.449 of UniProt P00519, and that happens
+    #: to equal its fraction of our query only because our query is the whole
+    #: canonical sequence. For a mature protein or a construct the two differ.
+    query_coverage: Optional[float] = None
 
     @property
     def is_experimental(self) -> bool:
@@ -125,8 +153,58 @@ QUERY_MATCH_SUPERSET = "query_contains_structure"
 QUERY_MATCH_EXACT = "exact"
 
 
-def check_against_query(hit: StructureHit, query_sequence: str) -> StructureHit:
-    """Record how a hit's sequence relates to the sequence we asked about.
+def _fit_from_range(
+    hit: StructureHit, query: str, reference: str
+) -> Tuple[Optional[float], str]:
+    """Judge fit from residue ranges, for a source that sends no sequence.
+
+    This is the PDB path, and it is the one that matters: PDBe's
+    `best_structures` returns a resolution, a method and a UniProt residue
+    range, but no amino acids at all. Judging fit only by comparing sequences
+    would leave every experimental hit unchecked -- which is every hit for
+    essentially the whole DrugBank set, since the hierarchy prefers
+    experimental structures and all 18,932 targets are UniProt accessions.
+
+    The arithmetic is only meaningful once the query is located *inside* the
+    canonical sequence, because the service's range is in UniProt numbering
+    and the query may be a mature protein or a construct with numbering of
+    its own. Hen lysozyme: UniProt P00698 is 147 residues, the mature protein
+    is residues 19-147, and PDBe reports 2vb1 as spanning "19-147". Those
+    numbers only agree because both are expressed in UniProt coordinates.
+    """
+    start = reference.find(query)
+    if start < 0:
+        # The query is not a sub-sequence of this entry's canonical form: a
+        # different isoform, a mutant, or the wrong accession. Comparing
+        # ranges across two numbering schemes would be meaningless.
+        return None, QUERY_MATCH_MISMATCH
+
+    query_start, query_end = start + 1, start + len(query)
+    covered_start, covered_end = hit.uniprot_range
+
+    overlap = max(0, min(covered_end, query_end) - max(covered_start, query_start) + 1)
+    coverage = overlap / len(query)
+
+    if overlap == 0:
+        return 0.0, QUERY_MATCH_MISMATCH
+    if coverage >= 1.0:
+        exact = (covered_start, covered_end) == (query_start, query_end)
+        return 1.0, QUERY_MATCH_EXACT if exact else QUERY_MATCH_PARTIAL
+    return coverage, QUERY_MATCH_SUPERSET
+
+
+def check_against_query(
+    hit: StructureHit, query_sequence: str, reference_sequence: str = ""
+) -> StructureHit:
+    """Record how a hit relates to the sequence we asked about.
+
+    Two routes to the same verdict, because the services differ in what they
+    send. Where the hit carries a sequence (AlphaFold does), the sequences are
+    compared directly. Where it does not but carries a UniProt range (the PDB
+    does), the range is compared against where `query_sequence` sits inside
+    `reference_sequence` -- the canonical UniProt sequence, which the caller
+    fetches. One vocabulary either way, so a consumer never has to ask which
+    route produced the verdict.
 
     Returns a new hit with `query_match` set; the original is untouched,
     since a hit is frozen and may be held by a caller comparing candidates.
@@ -144,26 +222,36 @@ def check_against_query(hit: StructureHit, query_sequence: str) -> StructureHit:
     * `mismatch` -- neither contains the other. Probably a different isoform,
       a different species, or the wrong accession entirely.
 
-    A hit whose source reported no sequence is left unchecked rather than
+    A hit that can be judged by neither route is left unchecked rather than
     assumed good, because "we did not look" and "we looked and it matched"
     must not read the same downstream.
     """
-    if not hit.sequence or not query_sequence:
+    if not query_sequence:
+        return hit
+    query = query_sequence.strip().upper()
+
+    if not hit.sequence:
+        if hit.uniprot_range and reference_sequence:
+            coverage, verdict = _fit_from_range(
+                hit, query, reference_sequence.strip().upper()
+            )
+            return replace(hit, query_match=verdict, query_coverage=coverage)
         return hit
 
     structure_seq = hit.sequence.strip().upper()
-    query = query_sequence.strip().upper()
 
     if structure_seq == query:
-        verdict = QUERY_MATCH_EXACT
+        verdict, covered = QUERY_MATCH_EXACT, 1.0
     elif query in structure_seq:
-        verdict = QUERY_MATCH_PARTIAL
+        # The structure contains the whole query and more: all of what we
+        # asked about is present, so coverage of the query is complete.
+        verdict, covered = QUERY_MATCH_PARTIAL, 1.0
     elif structure_seq in query:
-        verdict = QUERY_MATCH_SUPERSET
+        verdict, covered = QUERY_MATCH_SUPERSET, len(structure_seq) / len(query)
     else:
-        verdict = QUERY_MATCH_MISMATCH
+        verdict, covered = QUERY_MATCH_MISMATCH, 0.0
 
-    return replace(hit, query_match=verdict)
+    return replace(hit, query_match=verdict, query_coverage=covered)
 
 
 # --------------------------------------------------------------------------
@@ -425,6 +513,67 @@ class SwissModelStructureSource(StructureSource):
         return hits
 
 
+class UniProtSource(Connector):
+    """The canonical sequence behind an accession.
+
+    Not a StructureSource -- it supplies no structure. It exists because the
+    PDB path cannot judge fit without it: PDBe reports which UniProt residues
+    a structure spans, and that range only becomes meaningful once we know
+    where the pipeline's own query sequence sits inside the same entry.
+
+    It is also the first piece of paper section 2.2's validation claim, which
+    is why it is registered in its own right rather than buried as a helper.
+    """
+
+    name = "uniprot"
+    role = "Canonical sequences and target metadata (UniProt)"
+    paper_section = "2.2, 2.4"
+    environment = ExecutionEnvironment.IN_PROCESS
+
+    ENTRY_URL = "https://rest.uniprot.org/uniprotkb/{accession}.json?fields=sequence"
+
+    def __init__(self, http: Optional[HttpClient] = None):
+        self.http = http or HttpClient()
+        self._cache: Dict[str, Optional[str]] = {}
+
+    def sequence(self, accession: str) -> Optional[str]:
+        """The canonical sequence, or None if there isn't one to be had.
+
+        Cached per instance: a run resolves many pairs against the same
+        handful of targets, and asking a public service the same question
+        18,932 times would be both slow and rude.
+
+        Every failure returns None rather than raising. An unknown accession
+        answers **400**, not 404 -- UniProt rejects it as a malformed query
+        rather than reporting it missing -- so the two cannot be told apart
+        from here. That is tolerable only because the consequence is narrow:
+        no sequence means the fit stays *unchecked*, which is already an
+        outcome the caller handles, and never means a bad fit is passed off
+        as a good one.
+        """
+        if accession in self._cache:
+            return self._cache[accession]
+
+        try:
+            payload = self.http.get_json(self.ENTRY_URL.format(accession=accession))
+            found = (payload or {}).get("sequence", {}).get("value") or None
+        except (StructureUnavailable, RuntimeError):
+            found = None
+
+        self._cache[accession] = found
+        return found
+
+    def availability(self) -> Availability:
+        ok = module_is_importable("requests")
+        return Availability(
+            name=self.name,
+            installed=ok,
+            version="web API" if ok else None,
+            detail=f"{self.role}; needs internet (login node, not a compute node)",
+            remedy="pip install requests   # a core dependency; should already be present",
+        )
+
+
 def _as_fraction(value) -> Optional[float]:
     """SWISS-MODEL reports identity as a percentage; we store fractions.
 
@@ -463,6 +612,7 @@ def resolve_structure(
     accession: str,
     query_sequence: str = "",
     sources: Optional[Sequence[StructureSource]] = None,
+    uniprot: Optional[UniProtSource] = None,
 ) -> Optional[StructureHit]:
     """The best available structure for one target, or None.
 
@@ -484,14 +634,36 @@ def resolve_structure(
             continue
         if not hits:
             continue
-        return check_against_query(hits[0], query_sequence)
+        return check_against_query(
+            hits[0], query_sequence,
+            _reference_for(hits[0], accession, query_sequence, uniprot),
+        )
     return None
+
+
+def _reference_for(
+    hit: StructureHit, accession: str, query_sequence: str,
+    uniprot: Optional[UniProtSource],
+) -> str:
+    """The canonical sequence, fetched only when it would change the verdict.
+
+    Deliberately lazy. A hit that carries its own sequence needs no reference,
+    and one with no residue range cannot use a reference anyway -- so fetching
+    unconditionally would add an API call per target that in those cases
+    changes nothing. On the PDB path, which is nearly every target, it is the
+    difference between a checked fit and an unchecked one.
+    """
+    if hit.sequence or not hit.uniprot_range or not query_sequence:
+        return ""
+    source = uniprot if uniprot is not None else UniProtSource()
+    return source.sequence(accession) or ""
 
 
 def resolve_all(
     accession: str,
     query_sequence: str = "",
     sources: Optional[Sequence[StructureSource]] = None,
+    uniprot: Optional[UniProtSource] = None,
 ) -> Dict[str, List[StructureHit]]:
     """Every source's candidates, keyed by source name.
 
@@ -500,11 +672,18 @@ def resolve_all(
     not about the one structure that won.
     """
     found: Dict[str, List[StructureHit]] = {}
+    shared = uniprot if uniprot is not None else UniProtSource()
     for source in (sources if sources is not None else default_sources()):
         try:
             hits = source.find(accession)
         except Exception:  # noqa: BLE001
             continue
         if hits:
-            found[source.name] = [check_against_query(h, query_sequence) for h in hits]
+            found[source.name] = [
+                check_against_query(
+                    h, query_sequence,
+                    _reference_for(h, accession, query_sequence, shared),
+                )
+                for h in hits
+            ]
     return found
