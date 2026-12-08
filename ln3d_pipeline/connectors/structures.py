@@ -90,6 +90,37 @@ class StructureUnavailable(Exception):
     """No structure for this accession at this source. Not an error."""
 
 
+class HttpError(RuntimeError):
+    """A request that did not succeed, carrying the status when there was one.
+
+    A RuntimeError subclass so that every existing `except RuntimeError`
+    keeps working unchanged. What it adds is the one thing callers could not
+    previously know: **whether asking again could ever give a different
+    answer.** Without that, a caller caching the failure cannot tell a
+    permanently unknown accession from a service that was briefly busy, and
+    will cache "unknown" for both.
+    """
+
+    def __init__(self, message: str, status: Optional[int] = None,
+                 retry_after: Optional[float] = None):
+        super().__init__(message)
+        self.status = status
+        self.retry_after = retry_after
+
+    @property
+    def is_permanent(self) -> bool:
+        """Whether this answer will be the same tomorrow.
+
+        A 4xx other than 429 is the service rejecting the *question* --
+        UniProt answers 400 for an accession it does not recognise -- and
+        that is a durable fact worth remembering. Everything else (5xx, 429,
+        a timeout, a dropped connection) is about the moment.
+        """
+        if self.status is None:
+            return False
+        return 400 <= self.status < 500 and self.status != 429
+
+
 # --------------------------------------------------------------------------
 # What a retrieval returns
 # --------------------------------------------------------------------------
@@ -267,21 +298,29 @@ class HttpClient:
     policy lives in exactly one place instead of in each source.
     """
 
+    #: Longest we will honour a Retry-After for. A service is free to ask for
+    #: an hour; a survey is not free to hang for one.
+    max_retry_after: float = 90.0
+
     def __init__(self, timeout: int = TIMEOUT_SECONDS, retries: int = RETRIES,
-                 backoff: float = BACKOFF_SECONDS, sleep: Callable[[float], None] = time.sleep):
+                 backoff: float = BACKOFF_SECONDS, sleep: Callable[[float], None] = time.sleep,
+                 max_retry_after: Optional[float] = None):
         self.timeout = timeout
         self.retries = retries
         self.backoff = backoff
         self._sleep = sleep
+        if max_retry_after is not None:
+            self.max_retry_after = max_retry_after
 
-    def _request(self, url: str):
+    def _request(self, url: str, params: Optional[dict] = None):
         import requests  # imported here so --help works without the dependency
 
         last_error = None
         for attempt in range(self.retries):
             try:
                 response = requests.get(
-                    url, timeout=self.timeout, headers={"User-Agent": USER_AGENT}
+                    url, params=params, timeout=self.timeout,
+                    headers={"User-Agent": USER_AGENT},
                 )
             except Exception as exc:  # noqa: BLE001 - any transport failure is retryable
                 last_error = exc
@@ -296,16 +335,48 @@ class HttpClient:
             if response.status_code < 400:
                 return response
 
-            last_error = RuntimeError(f"HTTP {response.status_code} from {url}")
+            status = response.status_code
+            last_error = HttpError(f"HTTP {status} from {url}", status=status)
             # 5xx and 429 are worth another try; other 4xx are not.
-            if response.status_code < 500 and response.status_code != 429:
+            if status < 500 and status != 429:
                 break
-            self._sleep(self.backoff * (attempt + 1))
 
-        raise RuntimeError(f"giving up on {url}: {last_error}")
+            # Honour Retry-After rather than our own backoff when the service
+            # states one. UniProt answers 429 with "Retry-After: 60", and
+            # sleeping 2 seconds instead is not a retry -- it is a second
+            # violation, and it is how a client gets itself blocked. Capped so
+            # one unlucky header cannot wedge a run for an hour.
+            wait = self.backoff * (attempt + 1)
+            stated = self._retry_after(response)
+            if stated is not None:
+                last_error.retry_after = stated
+                wait = min(stated, self.max_retry_after)
+            self._sleep(wait)
 
-    def get_json(self, url: str):
-        return self._request(url).json()
+        raise HttpError(
+            f"giving up on {url}: {last_error}",
+            status=getattr(last_error, "status", None),
+            retry_after=getattr(last_error, "retry_after", None),
+        )
+
+    @staticmethod
+    def _retry_after(response) -> Optional[float]:
+        """Seconds the service asked us to wait, if it said."""
+        raw = response.headers.get("Retry-After")
+        if not raw:
+            return None
+        try:
+            return max(0.0, float(raw))
+        except (TypeError, ValueError):
+            # The header may also be an HTTP date. Not worth parsing: the
+            # caller's own backoff is a safe fallback.
+            return None
+
+    def get_json(self, url: str, params: Optional[dict] = None):
+        return self._request(url, params).json()
+
+    def get_text(self, url: str, params: Optional[dict] = None) -> str:
+        return self._request(url, params).text
 
     def get_bytes(self, url: str) -> bytes:
         return self._request(url).content
@@ -531,10 +602,62 @@ class UniProtSource(Connector):
     environment = ExecutionEnvironment.IN_PROCESS
 
     ENTRY_URL = "https://rest.uniprot.org/uniprotkb/{accession}.json?fields=sequence"
+    SEARCH_URL = "https://rest.uniprot.org/uniprotkb/search"
+
+    #: Accessions per batch request. UniProt rate-limits per IP, and on a
+    #: shared login node that IP is the whole cluster's -- so the quota is
+    #: not ours to spend. 100 turns a 2,790-target survey from 2,790
+    #: requests into 28.
+    BATCH_SIZE = 100
 
     def __init__(self, http: Optional[HttpClient] = None):
         self.http = http or HttpClient()
         self._cache: Dict[str, Optional[str]] = {}
+
+    def prefetch(self, accessions) -> int:
+        """Load many canonical sequences in a handful of requests.
+
+        Added after measuring what the one-at-a-time path actually did:
+        **seven of eight concurrent requests came back 429**, each burning
+        three retries before giving up, and the resulting `None` was then
+        cached as though UniProt had said the accession did not exist. A
+        2,790-target survey took an hour and judged almost nothing.
+
+        Returns the number of sequences now cached. Unknown accessions are
+        simply absent from the response; they are left uncached so that
+        `sequence()` can ask about them individually and learn whether they
+        are genuinely unknown or merely missing from a batch.
+        """
+        wanted = []
+        for accession in accessions:
+            key = (accession or "").strip()
+            if key and key not in self._cache and key not in wanted:
+                wanted.append(key)
+
+        loaded = 0
+        for start in range(0, len(wanted), self.BATCH_SIZE):
+            chunk = wanted[start:start + self.BATCH_SIZE]
+            query = " OR ".join(f"accession:{a}" for a in chunk)
+            try:
+                text = self.http.get_text(
+                    self.SEARCH_URL,
+                    params={"query": query, "fields": "accession,sequence",
+                            "format": "tsv", "size": 500},
+                )
+            except (StructureUnavailable, RuntimeError):
+                # A failed batch is not evidence about any accession in it.
+                # Leave them uncached; the per-accession path will try again.
+                continue
+
+            for line in text.splitlines()[1:]:
+                parts = line.split("\t")
+                if len(parts) < 2:
+                    continue
+                accession, sequence = parts[0].strip(), parts[-1].strip()
+                if accession and sequence:
+                    self._cache[accession] = sequence
+                    loaded += 1
+        return loaded
 
     def sequence(self, accession: str) -> Optional[str]:
         """The canonical sequence, or None if there isn't one to be had.
@@ -557,8 +680,18 @@ class UniProtSource(Connector):
         try:
             payload = self.http.get_json(self.ENTRY_URL.format(accession=accession))
             found = (payload or {}).get("sequence", {}).get("value") or None
-        except (StructureUnavailable, RuntimeError):
+        except StructureUnavailable:
+            found = None                      # 404: a durable fact
+        except HttpError as exc:
+            if not exc.is_permanent:
+                # A 429 or a 5xx says nothing about this accession. Caching
+                # None here would make one busy moment permanent for the life
+                # of the process -- every later lookup would return the
+                # cached failure without ever asking again.
+                return None
             found = None
+        except RuntimeError:
+            return None                       # unknown shape; assume nothing
 
         self._cache[accession] = found
         return found

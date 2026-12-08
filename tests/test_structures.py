@@ -238,13 +238,18 @@ class HierarchyTest(unittest.TestCase):
         self.assertEqual(hit.query_match, QUERY_MATCH_PARTIAL)
 
 
-class HttpPolicyTest(unittest.TestCase):
-    """Retry behaviour, tested without sleeping or reaching the network."""
+class _FakeRequests:
+    """Shared fake transport. A mixin rather than a base TestCase: making
+    one suite inherit another re-runs every parent test under the child's
+    name, which quietly doubles the count and hides which one failed."""
+
 
     class _Response:
-        def __init__(self, status):
+        def __init__(self, status, headers=None):
             self.status_code = status
             self.content = b"data"
+            self.text = "data"
+            self.headers = headers or {}
 
         def json(self):
             return {"ok": True}
@@ -265,14 +270,15 @@ class HttpPolicyTest(unittest.TestCase):
         else:
             sys.modules["requests"] = self._saved
 
-    def _client_returning(self, statuses):
-        client = HttpClient(retries=3, backoff=0, sleep=lambda _: None)
+    def _client_returning(self, statuses, response_headers=None, slept=None):
+        client = HttpClient(retries=3, backoff=0,
+                            sleep=(slept.append if slept is not None else (lambda _: None)))
         remaining = list(statuses)
         calls = []
 
-        def fake_get(url, timeout=None, headers=None):
+        def fake_get(url, params=None, timeout=None, headers=None):
             calls.append(headers)
-            return self._Response(remaining.pop(0))
+            return self._Response(remaining.pop(0), response_headers)
 
         import sys
         import types
@@ -280,6 +286,10 @@ class HttpPolicyTest(unittest.TestCase):
         module.get = fake_get
         sys.modules["requests"] = module
         return client, calls
+
+
+class HttpPolicyTest(_FakeRequests, unittest.TestCase):
+    """Retry behaviour, tested without sleeping or reaching the network."""
 
     def test_a_404_means_this_source_has_nothing(self):
         client, _ = self._client_returning([404])
@@ -427,3 +437,188 @@ class ReferenceFetchingTest(unittest.TestCase):
                                 [AlphaFoldStructureSource(http)], UniProtSource(http))
         self.assertEqual(hit.query_match, QUERY_MATCH_PARTIAL)
         self.assertFalse(any("uniprotkb" in url for url in http.requested))
+
+
+class RetryAfterTest(_FakeRequests, unittest.TestCase):
+    """What we do when a service tells us how long to wait.
+
+    Measured against the real thing: UniProt answers a burst of concurrent
+    requests with `429 Retry-After: 60`. Sleeping our own 2-second backoff
+    instead is not a retry, it is a second violation -- and on a shared
+    login node the rate limit is per IP, so the quota being spent belongs to
+    everyone on the cluster.
+    """
+
+    def test_a_stated_retry_after_is_honoured_over_our_own_backoff(self):
+        slept = []
+        client, _ = self._client_returning(
+            [429, 200], response_headers={"Retry-After": "60"}, slept=slept
+        )
+        client.get_json("https://example.invalid/x")
+        self.assertEqual(slept, [60.0])
+
+    def test_an_absurd_retry_after_is_capped(self):
+        """A service may ask for an hour; a survey may not hang for one."""
+        slept = []
+        client, _ = self._client_returning(
+            [429, 200], response_headers={"Retry-After": "3600"}, slept=slept
+        )
+        client.max_retry_after = 90.0
+        client.get_json("https://example.invalid/x")
+        self.assertEqual(slept, [90.0])
+
+    def test_an_unparseable_retry_after_falls_back_to_our_backoff(self):
+        slept = []
+        client, _ = self._client_returning(
+            [429, 200], response_headers={"Retry-After": "Wed, 21 Oct 2026 07:28:00 GMT"},
+            slept=slept,
+        )
+        client.backoff = 2
+        client.get_json("https://example.invalid/x")
+        self.assertEqual(slept, [2])
+
+    def test_a_429_is_not_permanent_but_a_400_is(self):
+        """The distinction a caller needs before it caches a failure."""
+        from ln3d_pipeline.connectors.structures import HttpError
+
+        self.assertFalse(HttpError("busy", status=429).is_permanent)
+        self.assertFalse(HttpError("broken", status=503).is_permanent)
+        self.assertFalse(HttpError("no status at all").is_permanent)
+        self.assertTrue(HttpError("bad request", status=400).is_permanent)
+
+    def test_the_error_raised_carries_its_status(self):
+        from ln3d_pipeline.connectors.structures import HttpError
+
+        client, _ = self._client_returning([400, 200])
+        with self.assertRaises(HttpError) as caught:
+            client.get_json("https://example.invalid/x")
+        self.assertEqual(caught.exception.status, 400)
+
+
+class UniProtCachingTest(unittest.TestCase):
+    """What gets remembered about a failed lookup.
+
+    The bug this pins cost an hour of wall clock and produced a survey that
+    judged almost nothing: a 429 was cached as `None`, indistinguishable
+    from "UniProt has never heard of this accession", so every later lookup
+    returned the cached failure without ever asking again.
+    """
+
+    class _Http:
+        def __init__(self, outcomes):
+            self.outcomes = list(outcomes)
+            self.calls = 0
+
+        def get_json(self, url, params=None):
+            self.calls += 1
+            outcome = self.outcomes.pop(0)
+            if isinstance(outcome, Exception):
+                raise outcome
+            return outcome
+
+        def get_text(self, url, params=None):
+            self.calls += 1
+            outcome = self.outcomes.pop(0)
+            if isinstance(outcome, Exception):
+                raise outcome
+            return outcome
+
+    def test_a_rate_limit_is_not_remembered_as_an_answer(self):
+        from ln3d_pipeline.connectors.structures import HttpError, UniProtSource
+
+        http = self._Http([
+            HttpError("busy", status=429),
+            {"sequence": {"value": "MKTAYIAK"}},
+        ])
+        uniprot = UniProtSource(http)
+        self.assertIsNone(uniprot.sequence("P00698"))
+        self.assertEqual(uniprot.sequence("P00698"), "MKTAYIAK",
+                         "the second ask must actually reach the service")
+        self.assertEqual(http.calls, 2)
+
+    def test_an_unknown_accession_is_remembered(self):
+        """UniProt answers 400 for an accession it does not recognise. That
+        will be just as true next time, so asking again is waste."""
+        from ln3d_pipeline.connectors.structures import HttpError, UniProtSource
+
+        http = self._Http([HttpError("bad request", status=400)])
+        uniprot = UniProtSource(http)
+        self.assertIsNone(uniprot.sequence("NOTREAL"))
+        self.assertIsNone(uniprot.sequence("NOTREAL"))
+        self.assertEqual(http.calls, 1, "the second ask came from the cache")
+
+    def test_a_successful_lookup_is_cached(self):
+        from ln3d_pipeline.connectors.structures import UniProtSource
+
+        http = self._Http([{"sequence": {"value": "MKTAYIAK"}}])
+        uniprot = UniProtSource(http)
+        self.assertEqual(uniprot.sequence("P00698"), "MKTAYIAK")
+        self.assertEqual(uniprot.sequence("P00698"), "MKTAYIAK")
+        self.assertEqual(http.calls, 1)
+
+
+class UniProtPrefetchTest(unittest.TestCase):
+    """Loading many sequences in a few requests instead of many."""
+
+    class _Http:
+        def __init__(self, text=""):
+            self.text = text
+            self.queries = []
+
+        def get_text(self, url, params=None):
+            self.queries.append((params or {}).get("query", ""))
+            return self.text
+
+    def test_one_request_covers_a_whole_batch(self):
+        from ln3d_pipeline.connectors.structures import UniProtSource
+
+        http = self._Http(
+            "Entry\tSequence\nP00698\tMKTAYIAK\nP00519\tMLEICLKL\n"
+        )
+        uniprot = UniProtSource(http)
+        loaded = uniprot.prefetch(["P00698", "P00519"])
+        self.assertEqual(loaded, 2)
+        self.assertEqual(len(http.queries), 1)
+        self.assertEqual(uniprot.sequence("P00698"), "MKTAYIAK")
+
+    def test_prefetched_sequences_cost_no_further_requests(self):
+        """The whole point: the workers find a warm cache."""
+        from ln3d_pipeline.connectors.structures import UniProtSource
+
+        http = self._Http("Entry\tSequence\nP00698\tMKTAYIAK\n")
+        uniprot = UniProtSource(http)
+        uniprot.prefetch(["P00698"])
+        before = len(http.queries)
+        uniprot.sequence("P00698")
+        self.assertEqual(len(http.queries), before)
+
+    def test_it_chunks_rather_than_sending_one_enormous_query(self):
+        from ln3d_pipeline.connectors.structures import UniProtSource
+
+        http = self._Http("Entry\tSequence\n")
+        uniprot = UniProtSource(http)
+        uniprot.BATCH_SIZE = 10
+        uniprot.prefetch([f"P{i:05d}" for i in range(25)])
+        self.assertEqual(len(http.queries), 3)
+
+    def test_a_failed_batch_is_not_evidence_about_its_accessions(self):
+        """Caching None for a whole failed batch would poison 100 accessions
+        at a stroke -- the original bug, multiplied."""
+        from ln3d_pipeline.connectors.structures import HttpError, UniProtSource
+
+        class Failing:
+            def get_text(self, url, params=None):
+                raise HttpError("busy", status=429)
+
+        uniprot = UniProtSource(Failing())
+        self.assertEqual(uniprot.prefetch(["P00698", "P00519"]), 0)
+        self.assertEqual(uniprot._cache, {}, "nothing may be remembered")
+
+    def test_an_accession_already_cached_is_not_asked_for_again(self):
+        from ln3d_pipeline.connectors.structures import UniProtSource
+
+        http = self._Http("Entry\tSequence\nP00519\tMLEICLKL\n")
+        uniprot = UniProtSource(http)
+        uniprot._cache["P00698"] = "MKTAYIAK"
+        uniprot.prefetch(["P00698", "P00519"])
+        self.assertNotIn("P00698", http.queries[0])
