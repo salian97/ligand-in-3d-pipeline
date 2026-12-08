@@ -37,8 +37,24 @@ from multiprocessing import Pool
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
-from rdkit import Chem
-from rdkit.Chem import AllChem
+#: RDKit is a hard requirement here, and the default failure is unhelpful on a
+#: cluster: a bare `ModuleNotFoundError: No module named 'rdkit'` repeated once
+#: per test gives no hint that the fix is one `module load`. Two people lost
+#: time to exactly that on 2026-12-08, so the import says what to do.
+_RDKIT_REMEDY = (
+    "RDKit is required by this module and is not importable.\n"
+    "  On an Alliance cluster:  module load rdkit/2024.09.6\n"
+    "  Anywhere else:           pip install rdkit\n"
+    "  Careful: `module load ... | something` silently does nothing -- a pipe\n"
+    "  runs module in a subshell, so the environment changes are discarded.\n"
+    "  Use a redirection (>/dev/null) if you want to quieten it."
+)
+
+try:
+    from rdkit import Chem
+    from rdkit.Chem import AllChem
+except ModuleNotFoundError as _exc:  # pragma: no cover - env specific
+    raise ModuleNotFoundError(_RDKIT_REMEDY) from _exc
 
 from ln3d_pipeline.schema import (
     LIGAND_ID_COLUMN,
