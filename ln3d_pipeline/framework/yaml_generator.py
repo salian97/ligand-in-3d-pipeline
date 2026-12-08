@@ -228,33 +228,80 @@ class BoltzYAMLGenerator:
     def _assign_backends(self) -> None:
         """Label every row with the backend that will run it.
 
-        Done once, up front, so an unroutable ligand type is a clear error
-        before any YAML is written rather than a confusing failure inside a
-        farm hours later.
+        Done once, up front, so an unroutable row is a clear error before any
+        YAML is written rather than a confusing failure inside a farm hours
+        later.
+
+        Keyed on `(ligand type, requested backend)` rather than ligand type
+        alone. Since AlphaFold2 joined the registry a ligand type no longer
+        determines a backend on its own -- a protein complex can go to
+        Boltz-2 or to AlphaFold2 -- so a row's `Prediction Backend` is part
+        of its route. Rows that name nothing keep the behaviour they have
+        always had.
         """
-        from ln3d_pipeline.connectors import route_for
+        from ln3d_pipeline.connectors import resolve_backend
+        from ln3d_pipeline.schema import (
+            LIGAND_SEQUENCE_COLUMN,
+            LIGAND_TYPE_COLUMN,
+            EPITOPE_COLUMN,
+            PREDICTION_BACKEND_COLUMN,
+            antibody_format,
+            epitope_known,
+        )
 
         frame = self.data_processor.df
         types = frame[self.config.ligand_type_column].fillna("").astype(str)
+        if PREDICTION_BACKEND_COLUMN in frame.columns:
+            requested = frame[PREDICTION_BACKEND_COLUMN].fillna("").astype(str).str.strip()
+        else:
+            requested = types.map(lambda _: "")
 
+        # Antibodies are the one type a ligand type does not settle, and two
+        # things decide them: what the antibody is, and what the row knows
+        # about the interface. Both are derived here rather than declared --
+        # the format from the chain count (schema.antibody_format), and the
+        # epitope from the input column. An antibody row with no epitope goes
+        # to Boltz-2, because HADDOCK3 without one scores 0.075 top-1 against
+        # roughly 0.38 for co-folding. See connectors.ANTIBODY_ROUTES.
+        if self.config.ligand_sequence_column in frame.columns:
+            sequences = frame[self.config.ligand_sequence_column].fillna("").astype(str)
+        else:
+            sequences = types.map(lambda _: "")
+        formats = [
+            antibody_format({LIGAND_TYPE_COLUMN: kind, LIGAND_SEQUENCE_COLUMN: sequence})
+            for kind, sequence in zip(types, sequences)
+        ]
+
+        if EPITOPE_COLUMN in frame.columns:
+            epitopes = [
+                epitope_known({EPITOPE_COLUMN: cell})
+                for cell in frame[EPITOPE_COLUMN].fillna("").astype(str)
+            ]
+        else:
+            epitopes = [False] * len(frame)
+
+        keys = list(zip(types, requested, formats, epitopes))
         routes = {}
-        unroutable = set()
-        for ligand_type in types.unique():
-            predictor = route_for(ligand_type)
+        refusals = {}
+        for key in set(keys):
+            predictor, reason = resolve_backend(key[0], key[1], key[2], key[3])
             if predictor is None:
-                unroutable.add(ligand_type)
+                refusals[key] = reason
             else:
-                routes[ligand_type] = predictor.name
+                routes[key] = predictor.name
 
-        if unroutable:
+        if refusals:
+            detail = "; ".join(
+                f"ligand type {t!r} with backend {b!r}: {why}" if b
+                else f"ligand type {t!r}: {why}"
+                for (t, b, _, _), why in sorted(refusals.items())
+            )
             raise ValueError(
-                "no backend handles ligand type(s): "
-                + ", ".join(repr(t) for t in sorted(unroutable))
-                + ". Registered backends and what they take are listed by "
-                "`ln3dp-doctor`."
+                f"no backend will run some rows -- {detail}. Registered backends "
+                f"and what they take are listed by `ln3dp-doctor`."
             )
 
-        frame[BACKEND_COLUMN] = types.map(routes)
+        frame[BACKEND_COLUMN] = [routes[key] for key in keys]
 
     def generate(self) -> Dict[str, Any]:
         """

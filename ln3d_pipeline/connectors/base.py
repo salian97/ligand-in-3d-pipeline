@@ -240,22 +240,36 @@ class FarmResources:
 class Predictor(Connector):
     """A backend that turns prepared inputs into predicted structures.
 
-    Deliberately minimal. The farm-construction surface -- how a backend
-    writes table.dat, what its runner script contains, which reason codes it
-    emits, how its results consolidate -- is **not** specified here, because
-    Boltz-2 is currently the only implementation and an interface designed
-    against a single example is a guess dressed up as a design. Phase 15's
-    HADDOCK3 connector is what will shape that half, with two real
-    implementations to generalise from.
+    The farm-construction surface was left unspecified while Boltz-2 was the
+    only implementation, because an interface designed against a single
+    example is a guess dressed up as a design. AlphaFold2 is the second, and
+    it is what shaped `write_runner` below.
 
-    What *is* specified is the part the pipeline already needs from more than
-    one backend today: the prefix a backend's farm directories carry. Stage D
-    finds farms by globbing for those prefixes, and a backend missing from
-    the registry is a farm that consolidation silently never sees.
+    What the pipeline needs from a backend is narrower than it first looks.
+    Stage C's whole retry machinery -- `farm_status.summarize`, the reason
+    codes, `retry_policy.decide`, round chaining, the memory bump -- reads
+    **only** `table.dat` and `STATUSES/status.*`. So a backend has to produce
+    those two files and nothing else is prescribed: how it turns a case into
+    a structure is entirely its own business.
     """
 
     #: Directory-name prefix for this backend's farms under `round_N/`.
     farm_prefix: str = ""
+
+    #: Whether `write_runner` is actually implemented. False means this
+    #: backend can be routed to but cannot yet be *run*.
+    #:
+    #: This is not the same question as `availability()`, which asks whether
+    #: the user installed the tool. This asks whether *we* finished the
+    #: integration. Conflating them would tell someone to install a package
+    #: that would not have helped.
+    #:
+    #: It exists because `write_runner` is called once per farm during Stage
+    #: B, so a backend that raises there takes down the entire run, not just
+    #: the rows routed to it. `ln3dp-check` reads this and refuses the input
+    #: up front rather than letting a run die after Stage A has written every
+    #: YAML.
+    runner_implemented: bool = True
 
     def resources(self) -> FarmResources:
         """Scheduler resources for this backend's farm jobs.
@@ -265,6 +279,28 @@ class Predictor(Connector):
         card it never uses.
         """
         raise NotImplementedError(f"{type(self).__name__} must declare resources()")
+
+    def write_runner(self, farm_dir, out_dir, **options) -> None:
+        """Write this backend's `single_case.sh` into `farm_dir`.
+
+        The script is invoked as `single_case.sh <table.dat> <case index>`
+        and must, for the case on that line:
+
+        * append one line `"<case_id> <exit status> <reason>"` to
+          `STATUSES/status.$METAJOB_ID` -- this is the entire contract with
+          Stage C, and the reason must be a key in
+          `retry_policy.REASON_DECISIONS`, which raises on an unmapped code
+          precisely so a new backend cannot forget to classify its failures;
+        * append one row per finished structure to
+          `RESULTS/results.$METAJOB_ID.csv`, carrying at least `case` and a
+          structure path, which is what Stage D consolidates.
+
+        It must **not** end with `exit`. META-Farm's `task.run` invokes it
+        with `source`, so an exit there ends the metajob's whole loop after
+        one case rather than ending the case -- which once turned every one
+        of 358 metajobs into "one batch per job" in production.
+        """
+        raise NotImplementedError(f"{type(self).__name__} must implement write_runner()")
 
 
 class Validator(Connector):

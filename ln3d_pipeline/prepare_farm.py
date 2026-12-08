@@ -152,11 +152,12 @@ def build_farm(
     farm_dir = Path(farm_dir)
     n_cases = write_table_dat(farm_dir, yaml_root, subdir_names)
 
-    MetaFarmIntegration.create_batch_case_script(
-        output_path=str(farm_dir / "single_case.sh"),
-        out_dir=str(out_dir),
-        boltz_extra_args="",  # YAMLs already carry precomputed msa: references (Mode 2)
-        quota_guard_threshold_pct=QUOTA_GUARD_THRESHOLD_PCT,
+    # The backend writes its own runner. Until AlphaFold2 there was only one
+    # kind, and this call was Boltz's batch script spelled out here; a second
+    # backend that runs a different program entirely is what moved it behind
+    # the Predictor interface.
+    predictor.write_runner(
+        farm_dir, out_dir, quota_guard_threshold_pct=QUOTA_GUARD_THRESHOLD_PCT
     )
     write_job_script(farm_dir / "job_script.sh", resources)
     MetaFarmIntegration.create_config_h(
