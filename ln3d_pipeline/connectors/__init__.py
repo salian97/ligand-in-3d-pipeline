@@ -37,6 +37,7 @@ from ln3d_pipeline.connectors.base import (
 from ln3d_pipeline.connectors.boltz import BoltzPredictor
 from ln3d_pipeline.connectors.structures import (
     StructureSource,
+    UniProtSource,
     default_sources,
     resolve_structure,
 )
@@ -68,7 +69,7 @@ VALIDATORS: Dict[str, Validator] = {
 #: surfacing as a confusing failure in the tool that depends on it.
 TOOLS: Dict[str, Connector] = {
     connector.name: connector
-    for connector in (ProABC2Tool(),)
+    for connector in (ProABC2Tool(), UniProtSource())
 }
 
 

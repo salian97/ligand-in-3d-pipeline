@@ -25,6 +25,7 @@ from ln3d_pipeline.connectors.structures import (
     StructureHit,
     StructureUnavailable,
     SwissModelStructureSource,
+    UniProtSource,
     check_against_query,
     resolve_structure,
 )
@@ -307,3 +308,122 @@ class HttpPolicyTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RangeBasedFitTest(unittest.TestCase):
+    """Judging fit when the service sends a range instead of a sequence.
+
+    This is the path that matters. PDBe's best_structures returns no amino
+    acids, the hierarchy prefers experimental structures, and all 18,932
+    targets in the historical run are UniProt accessions -- so before this
+    existed, the fit check was dead code on essentially every real target.
+    """
+
+    def _pdb_hit(self, start, end):
+        return StructureHit(source="pdb", identifier="x", url="u", format="cif",
+                            uniprot_range=(start, end))
+
+    def test_the_abl1_case_is_caught(self):
+        """P00519 is 1130 residues; the best solved structure spans 6-512.
+        Handing that over unflagged means docking against a protein with
+        more than half of itself missing."""
+        hit = check_against_query(self._pdb_hit(6, 512), "A" * 1130, "A" * 1130)
+        self.assertEqual(hit.query_match, QUERY_MATCH_SUPERSET)
+        self.assertAlmostEqual(hit.query_coverage, 507 / 1130, places=4)
+
+    def test_a_structure_spanning_the_whole_query_is_exact(self):
+        hit = check_against_query(self._pdb_hit(1, 187), "A" * 187, "A" * 187)
+        self.assertEqual(hit.query_match, QUERY_MATCH_EXACT)
+        self.assertEqual(hit.query_coverage, 1.0)
+
+    def test_the_mature_protein_is_located_inside_the_precursor(self):
+        """The arithmetic only works once the query is placed in UniProt
+        numbering. Lysozyme's mature protein is residues 19-147 of P00698,
+        and PDBe reports 2vb1 as spanning exactly that -- so this is a full
+        match, not a partial one, despite query and reference differing."""
+        hit = check_against_query(
+            self._pdb_hit(19, 147), LYSOZYME_MATURE, LYSOZYME_PRECURSOR)
+        self.assertEqual(hit.query_match, QUERY_MATCH_EXACT)
+        self.assertEqual(hit.query_coverage, 1.0)
+
+    def test_a_structure_covering_more_than_the_query_is_distinguished(self):
+        """Full coverage of the query, but the structure carries extra --
+        a different situation from an exact span, and a different decision."""
+        hit = check_against_query(
+            self._pdb_hit(1, 147), LYSOZYME_MATURE, LYSOZYME_PRECURSOR)
+        self.assertEqual(hit.query_match, QUERY_MATCH_PARTIAL)
+        self.assertEqual(hit.query_coverage, 1.0)
+
+    def test_a_query_absent_from_the_canonical_sequence_is_a_mismatch(self):
+        """An isoform, a mutant, or the wrong accession. Comparing ranges
+        across two numbering schemes would be meaningless, so it does not."""
+        hit = check_against_query(self._pdb_hit(1, 100), "WWWWW", "A" * 200)
+        self.assertEqual(hit.query_match, QUERY_MATCH_MISMATCH)
+        self.assertIsNone(hit.query_coverage)
+
+    def test_ranges_that_do_not_overlap_are_a_mismatch(self):
+        hit = check_against_query(
+            self._pdb_hit(500, 600), "A" * 100, "A" * 100 + "C" * 500)
+        self.assertEqual(hit.query_match, QUERY_MATCH_MISMATCH)
+        self.assertEqual(hit.query_coverage, 0.0)
+
+    def test_without_a_reference_it_stays_unchecked_rather_than_guessing(self):
+        hit = check_against_query(self._pdb_hit(6, 512), "A" * 1130)
+        self.assertIsNone(hit.query_match)
+        self.assertIsNone(hit.query_coverage)
+
+
+class UniProtSourceTest(unittest.TestCase):
+    UNIPROT_P00698 = {"sequence": {"value": LYSOZYME_PRECURSOR, "length": 147}}
+
+    def test_the_canonical_sequence_is_returned(self):
+        source = UniProtSource(FakeHttp({"uniprotkb": self.UNIPROT_P00698}))
+        self.assertEqual(source.sequence("P00698"), LYSOZYME_PRECURSOR)
+
+    def test_the_answer_is_cached_per_accession(self):
+        """A run resolves many pairs against the same handful of targets;
+        asking a public service the same question 18,932 times would be both
+        slow and rude."""
+        http = FakeHttp({"uniprotkb": self.UNIPROT_P00698})
+        source = UniProtSource(http)
+        for _ in range(5):
+            source.sequence("P00698")
+        self.assertEqual(len(http.requested), 1)
+
+    def test_a_rejected_accession_is_none_rather_than_a_raise(self):
+        """UniProt answers an unknown accession with 400, not 404, so it
+        cannot be told from a malformed request. None is safe because it
+        means the fit stays unchecked -- never that a bad fit passes."""
+        http = FakeHttp(raises={"uniprotkb": RuntimeError("HTTP 400")})
+        self.assertIsNone(UniProtSource(http).sequence("NOTANACC"))
+
+    def test_a_404_is_also_none(self):
+        self.assertIsNone(UniProtSource(FakeHttp({})).sequence("Q99999"))
+
+
+class ReferenceFetchingTest(unittest.TestCase):
+    """The UniProt call is made only when it would change the verdict."""
+
+    def test_a_pdb_hit_triggers_a_lookup_and_gets_a_verdict(self):
+        http = FakeHttp({
+            "best_structures": {"P00698": [{
+                "pdb_id": "2vb1", "chain_id": "A", "resolution": 0.65,
+                "experimental_method": "X-ray diffraction",
+                "unp_start": 19, "unp_end": 147, "coverage": 1.0}]},
+            "uniprotkb": {"sequence": {"value": LYSOZYME_PRECURSOR}},
+        })
+        uniprot = UniProtSource(http)
+        hit = resolve_structure("P00698", LYSOZYME_MATURE,
+                                [PDBStructureSource(http)], uniprot)
+        self.assertEqual(hit.query_match, QUERY_MATCH_EXACT)
+        self.assertTrue(any("uniprotkb" in url for url in http.requested))
+
+    def test_an_alphafold_hit_needs_no_lookup(self):
+        """It carries its own sequence, so a UniProt call would cost a
+        request and change nothing."""
+        http = FakeHttp({"prediction": AFDB_P00698,
+                         "uniprotkb": {"sequence": {"value": LYSOZYME_PRECURSOR}}})
+        hit = resolve_structure("P00698", LYSOZYME_MATURE,
+                                [AlphaFoldStructureSource(http)], UniProtSource(http))
+        self.assertEqual(hit.query_match, QUERY_MATCH_PARTIAL)
+        self.assertFalse(any("uniprotkb" in url for url in http.requested))
