@@ -129,14 +129,56 @@ class RegistryTest(unittest.TestCase):
                 (yaml_root / "0000" / "0_L1_T1.yaml").write_text("sequences: []\n")
 
                 farm_dir = run_dir / "round_1" / predictor.farm_prefix
-                build_farm(farm_dir, yaml_root, run_dir / "out",
-                           predictor=predictor, subdir_names=["0000"])
+                try:
+                    build_farm(farm_dir, yaml_root, run_dir / "out",
+                               predictor=predictor, subdir_names=["0000"])
+                except NotImplementedError:
+                    # A backend whose runner is not written yet. That is a
+                    # known gap, not drift -- and refusing is right: until
+                    # backends wrote their own runners, every farm silently
+                    # received Boltz-2's `boltz predict` script, so a
+                    # HADDOCK3 farm would have docked nothing and reported
+                    # the batch a success.
+                    continue
 
                 found = [p.name for p in farm_directories(run_dir)]
                 self.assertIn(
                     farm_dir.name, found,
                     f"Stage D cannot see the farm {name} just built",
                 )
+
+    def test_a_backend_without_a_runner_refuses_rather_than_borrowing_one(self):
+        """The latent bug this closes: build_farm used to write Boltz-2's
+        batch script whatever backend it was given."""
+        from ln3d_pipeline.prepare_farm import build_farm
+
+        with TemporaryDirectory() as tmp:
+            run_dir = Path(tmp)
+            (run_dir / "yamls" / "0000").mkdir(parents=True)
+            (run_dir / "yamls" / "0000" / "0_L1_T1.yaml").write_text("sequences: []\n")
+            with self.assertRaises(NotImplementedError) as caught:
+                build_farm(run_dir / "round_1" / "haddock3_farm", run_dir / "yamls",
+                           run_dir / "out", predictor=PREDICTORS["haddock3"],
+                           subdir_names=["0000"])
+            self.assertIn("HADDOCK3", str(caught.exception))
+
+    def test_boltz_still_writes_the_script_it_always_did(self):
+        """Wrapping an eight-year-old shell script behind an interface must
+        not change a byte of it."""
+        from ln3d_pipeline.prepare_farm import build_farm
+
+        with TemporaryDirectory() as tmp:
+            run_dir = Path(tmp)
+            (run_dir / "yamls" / "0000").mkdir(parents=True)
+            (run_dir / "yamls" / "0000" / "0_L1_T1.yaml").write_text("sequences: []\n")
+            build_farm(run_dir / "round_1" / "boltz2_farm", run_dir / "yamls",
+                       run_dir / "out", predictor=PREDICTORS["boltz"],
+                       subdir_names=["0000"])
+            script = (run_dir / "round_1" / "boltz2_farm" / "single_case.sh").read_text()
+            self.assertIn("boltz predict", script)
+            self.assertIn("STATUSES/status.$METAJOB_ID", script)
+            self.assertNotIn("\nexit $STATUS", script,
+                             "a trailing exit would end task.run's loop, not the case")
 
     def test_only_a_gpu_backend_requests_a_gpu(self):
         """An empty or zero --gpus-per-node is a submission error, so a CPU

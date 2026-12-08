@@ -72,6 +72,21 @@ class Haddock3Predictor(Predictor):
     def venv(self) -> Path:
         return Path(cluster_settings.HADDOCK3_VENV).expanduser()
 
+    def write_runner(self, farm_dir, out_dir, **options) -> None:
+        """Not written yet -- this is the remainder of Phase 15.
+
+        Raising beats inheriting Boltz-2's script, which is what happened
+        before backends wrote their own: a HADDOCK3 farm was handed a
+        `boltz predict` runner and would have docked nothing while reporting
+        success for the batch.
+        """
+        raise NotImplementedError(
+            "HADDOCK3's farm runner is not implemented yet. Antibody cases "
+            "cannot be submitted until it is; see Phase 15 step 2. It also "
+            "needs prepared PDB structures and an ambiguous-restraints file, "
+            "neither of which the YAML path produces."
+        )
+
     def resources(self) -> FarmResources:
         # gpu_spec stays None. HADDOCK3's docking modules are CPU-parallel --
         # rigid-body docking, semi-flexible refinement, then refinement in
