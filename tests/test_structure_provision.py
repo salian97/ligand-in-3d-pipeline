@@ -233,3 +233,92 @@ class IngestTest(unittest.TestCase):
         with self.assertRaises(S.StructureUnavailable) as caught:
             S.resolve_for_row(row(), self.cache, S.ROLE_TARGET)
         self.assertIn("neither given", str(caught.exception))
+
+
+HADDOCK3_VENV = Path(
+    __import__("ln3d_pipeline.config.cluster_settings", fromlist=["x"]).HADDOCK3_VENV
+).expanduser()
+HAVE_PDB_FROMCIF = (HADDOCK3_VENV / "bin" / "pdb_fromcif").is_file()
+SMOKE_PDB = Path.home() / "scratch/af2-smoke/out/0__MONOMER/ranked_0.pdb"
+
+
+class FormatDetectionTest(unittest.TestCase):
+    """Format is decided by content, never by suffix.
+
+    A suffix is a claim; the bytes are the fact. A mislabelled mmCIF
+    reaching HADDOCK3 would parse to zero atoms rather than failing, so
+    docking would run against nothing.
+    """
+
+    def setUp(self):
+        self._tmp = TemporaryDirectory()
+        self.work = Path(self._tmp.name)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_an_mmcif_is_recognised_even_when_named_pdb(self):
+        path = self.work / "lying.pdb"
+        path.write_text("data_XYZ\n#\nloop_\n_atom_site.group_PDB\nATOM\n")
+        self.assertTrue(S.looks_like_mmcif(path))
+
+    def test_a_pdb_is_recognised_even_when_named_cif(self):
+        path = self.work / "lying.cif"
+        path.write_text("ATOM      1  N   ALA A   1      0.0  0.0  0.0\n")
+        self.assertFalse(S.looks_like_mmcif(path))
+
+
+@unittest.skipUnless(HAVE_PDB_FROMCIF, "haddock3 virtualenv not installed")
+@unittest.skipUnless(SMOKE_PDB.is_file(), "no structure to convert")
+class RealConversionTest(unittest.TestCase):
+    """Conversion goes through HADDOCK3's own pdb_fromcif.
+
+    Against a genuine mmCIF rather than a hand-written stub, because the
+    format is fiddly enough that a stub would prove only that the stub
+    parses.
+    """
+
+    def setUp(self):
+        self._tmp = TemporaryDirectory()
+        self.work = Path(self._tmp.name)
+        from Bio.PDB import PDBParser, MMCIFIO
+        structure = PDBParser(QUIET=True).get_structure("x", str(SMOKE_PDB))
+        writer = MMCIFIO()
+        writer.set_structure(structure)
+        self.cif = self.work / "folded.cif"
+        writer.save(str(self.cif))
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_a_cif_entering_the_cache_comes_out_as_pdb(self):
+        """The cache's single invariant: everything in it is ready to dock."""
+        cache = self.work / "structures"
+        S.store(cache, "k1", self.cif, S.FROM_PREDICTION)
+        cached = S.cache_paths(cache, "k1")[0].read_text()
+        self.assertFalse(S.looks_like_mmcif(S.cache_paths(cache, "k1")[0]))
+        self.assertGreater(cached.count("\nATOM"), 100)
+
+    def test_the_original_format_is_recorded(self):
+        import json
+        cache = self.work / "structures"
+        S.store(cache, "k1", self.cif, S.FROM_PREDICTION)
+        note = json.loads(S.cache_paths(cache, "k1")[1].read_text())
+        self.assertEqual(note["original_format"], "cif")
+
+    def test_a_pdb_is_stored_unchanged(self):
+        """Converting an already-usable file risks losing information for
+        no gain."""
+        cache = self.work / "structures"
+        S.store(cache, "k2", SMOKE_PDB, S.FROM_INPUT)
+        self.assertEqual(
+            S.cache_paths(cache, "k2")[0].read_bytes(), SMOKE_PDB.read_bytes()
+        )
+
+    def test_a_cif_with_no_atoms_is_refused(self):
+        """A conversion yielding no atoms is worse than a failed one: the
+        file exists, docking runs, and there is nothing to dock."""
+        empty = self.work / "empty.cif"
+        empty.write_text("data_NOTHING\n#\n_entry.id NOTHING\n")
+        with self.assertRaises(S.StructureUnavailable):
+            S.store(self.work / "structures", "k3", empty, S.FROM_RETRIEVAL)
