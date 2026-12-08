@@ -57,6 +57,16 @@ PREDICTION_BACKEND_COLUMN = "Prediction Backend"
 #: with a known epitope. Before this column there was no way for an input to
 #: carry an epitope even when the curator knew it, so every antibody case
 #: silently took the weak path.
+#: Optional paths to *already solved or already predicted* structures for
+#: either partner. Highest precedence of all structure sources: a path given
+#: here is used as-is and nothing is retrieved or folded for that partner.
+#:
+#: These exist because HADDOCK3 docks coordinates, not sequences, and the
+#: input table otherwise carries only sequences. They are not antibody-only:
+#: a user-supplied structure is useful for any ligand type.
+LIGAND_STRUCTURE_COLUMN = "Ligand Structure"
+TARGET_STRUCTURE_COLUMN = "Target Structure"
+
 PARATOPE_COLUMN = "Paratope Residues"
 EPITOPE_COLUMN = "Epitope Residues"
 
@@ -101,6 +111,7 @@ CANONICAL_COLUMNS = [
     LIGAND_SEQUENCE_COLUMN, LIGAND_CCD_COLUMN, LIGAND_INCHI_COLUMN, LIGAND_INCHIKEY_COLUMN,
     LIGAND_MW_COLUMN, LIGAND_FORMULA_COLUMN, TARGET_ID_COLUMN, TARGET_SEQUENCE_COLUMN,
     PREDICTION_BACKEND_COLUMN, PARATOPE_COLUMN, EPITOPE_COLUMN,
+    LIGAND_STRUCTURE_COLUMN, TARGET_STRUCTURE_COLUMN,
 ]
 
 #: Folded heading -> canonical heading. Includes each canonical name itself,
@@ -135,6 +146,10 @@ COLUMN_ALIASES.update({
         "Antibody Residues": PARATOPE_COLUMN,
         "Epitope": EPITOPE_COLUMN,
         "Antigen Residues": EPITOPE_COLUMN,
+        "Antibody Structure": LIGAND_STRUCTURE_COLUMN,
+        "Ligand PDB": LIGAND_STRUCTURE_COLUMN,
+        "Antigen Structure": TARGET_STRUCTURE_COLUMN,
+        "Target PDB": TARGET_STRUCTURE_COLUMN,
     }.items()
 })
 
