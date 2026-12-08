@@ -46,6 +46,20 @@ REASON_DECISIONS = {
     "CNS_FAILURE": Decision.PERMANENT_FAIL,
     "UNSUPPORTED_ANTIBODY": Decision.PERMANENT_FAIL,
     "NO_RESTRAINTS": Decision.PERMANENT_FAIL,
+
+    # -- AlphaFold2 only (ln3d_pipeline.connectors.alphafold) -------------
+    # Same discipline as above: the table leads the runner, because decide()
+    # raises on an unmapped code rather than guessing.
+    #
+    # The split that matters here is between a case AlphaFold2 cannot model
+    # and a deployment that cannot run AlphaFold2 at all. Both are
+    # PERMANENT_FAIL per case -- neither improves on a second attempt -- but
+    # only the second is systemic, and conflating them would report one
+    # missing parameter directory as thousands of independent failures.
+    "NO_MSA": Decision.PERMANENT_FAIL,          # cached alignment absent or unusable
+    "UNSUPPORTED_CASE": Decision.PERMANENT_FAIL,  # a ligand AlphaFold2 has no pathway for
+    "MISSING_PARAMS": Decision.PERMANENT_FAIL,  # systemic: no model weights on this machine
+    "AF2_IMPORT_FAILURE": Decision.PERMANENT_FAIL,  # systemic: its venv is broken or absent
 }
 
 #: Reason codes that mean the *deployment* is broken, not the case. Every
@@ -54,7 +68,11 @@ REASON_DECISIONS = {
 #: the per-case decision genuinely is "do not retry this". Stage C reports
 #: these separately so 258 antibody cases failing on one missing shared
 #: library reads as one problem rather than 258.
-SYSTEMIC_REASONS = frozenset({"CNS_FAILURE"})
+SYSTEMIC_REASONS = frozenset({
+    "CNS_FAILURE",          # HADDOCK3's docking engine will not start
+    "MISSING_PARAMS",       # AlphaFold2 has no weights to load
+    "AF2_IMPORT_FAILURE",   # AlphaFold2's virtualenv is absent or broken
+})
 
 # A case that OOMs again *on* its bumped-memory retry is treated as permanently
 # failed regardless of remaining rounds: more rounds at the same or higher

@@ -243,9 +243,23 @@ with the reason, instead of the run failing inside a farm job hours later.
 Rows that leave the column empty behave exactly as they did before the
 column existed.
 
-AlphaFold2 needs its own virtualenv, and not by preference: `alphafold 2.3.2`
-pins `numpy~=1.21.0` and `scipy==1.7.0`, while Boltz-2 here runs on numpy
-1.26.4 and scipy 1.13.1. `ln3dp-doctor` prints the exact setup commands.
+AlphaFold2 needs its own virtualenv, and not by preference: installed from
+the Alliance wheelhouse it resolves to numpy 2.4.2 and scipy 1.17.1, while
+Boltz-2 here runs on numpy 1.26.4 and scipy 1.13.1 — the same major-version
+conflict that gives HADDOCK3 its own venv. `ln3dp-doctor` prints the exact
+setup commands.
+
+**Install `alphafold_colabfold`, not `alphafold`.** DeepMind's distribution
+cannot be installed on this cluster at all: the wheel is in the Alliance
+wheelhouse, but none of its pinned dependencies are available for Python 3.11
+— `dm-tree 0.1.6` ships only cp37 and cp310 builds, and `tensorflow 2.11.0`
+and `scipy 1.7.0` are absent entirely. `alphafold_colabfold` 2.3.4 is the
+same network and the same CC BY 4.0 weights with ColabFold's data pipeline
+and unpinned dependencies, and it is the variant built for precomputed MSAs,
+which is this pipeline's default mode. One compatibility shim is needed:
+biopython 1.80 removed `Bio.Data.SCOPData`, whose only use in AlphaFold2 is
+a single residue dictionary that still exists in `Bio.Data.PDBData`, so it
+is aliased before `alphafold.data.pipeline` is imported.
 
 ### MSAs: reuse or native
 
@@ -268,12 +282,20 @@ AlphaFold2 derives its deletion matrix from that casing. Flattening it would
 produce a valid a3m that AlphaFold2 reads happily and folds slightly worse,
 with nothing in any log to say so.
 
-**Known limitation.** For a multimer, AlphaFold2 pairs each chain's
-alignment by species. The cache stores ColabFold's numeric taxonomy pairing
-keys rather than UniProt-style headers, so reuse mode currently hands over
-*unpaired* alignments for multi-chain cases. The keys are carried into the
-a3m headers so the pairing can be reconstructed, but that work is not done
-yet — until it is, a multimer in reuse mode is weaker than stock AlphaFold2.
+**Multimers are paired, not merely concatenated.** AlphaFold2-multimer pairs
+each chain's alignment by species, so handing it two independent alignments
+produces a structure it reports no complaint about and predicts the interface
+worse. The cache stores ColabFold's numeric taxonomy pairing keys rather than
+UniProt-style headers, which is why the conversion keeps them: `paired_a3m()`
+rebuilds ColabFold's combined multimer format from them — a `#len1,len2`
+header, the concatenated queries, the rows whose key appears in every chain
+paired in order, then each chain's remaining rows gap-padded as unpaired.
+
+This was checked against a real two-chain cache rather than assumed: 6,077
+keys are shared across both chains and all 6,077 appear as paired rows in the
+output, which a real AlphaFold2 install then read back with the pairing
+intact. A case whose chains share no keys still folds — it simply falls back
+to the unpaired block, which is what stock AlphaFold2 would also do.
 
 ## The Boltz-2 framework
 
