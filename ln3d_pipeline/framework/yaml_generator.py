@@ -240,7 +240,14 @@ class BoltzYAMLGenerator:
         always had.
         """
         from ln3d_pipeline.connectors import resolve_backend
-        from ln3d_pipeline.schema import PREDICTION_BACKEND_COLUMN
+        from ln3d_pipeline.schema import (
+            LIGAND_SEQUENCE_COLUMN,
+            LIGAND_TYPE_COLUMN,
+            EPITOPE_COLUMN,
+            PREDICTION_BACKEND_COLUMN,
+            antibody_format,
+            epitope_known,
+        )
 
         frame = self.data_processor.df
         types = frame[self.config.ligand_type_column].fillna("").astype(str)
@@ -249,10 +256,35 @@ class BoltzYAMLGenerator:
         else:
             requested = types.map(lambda _: "")
 
+        # Antibodies are the one type a ligand type does not settle, and two
+        # things decide them: what the antibody is, and what the row knows
+        # about the interface. Both are derived here rather than declared --
+        # the format from the chain count (schema.antibody_format), and the
+        # epitope from the input column. An antibody row with no epitope goes
+        # to Boltz-2, because HADDOCK3 without one scores 0.075 top-1 against
+        # roughly 0.38 for co-folding. See connectors.ANTIBODY_ROUTES.
+        if self.config.ligand_sequence_column in frame.columns:
+            sequences = frame[self.config.ligand_sequence_column].fillna("").astype(str)
+        else:
+            sequences = types.map(lambda _: "")
+        formats = [
+            antibody_format({LIGAND_TYPE_COLUMN: kind, LIGAND_SEQUENCE_COLUMN: sequence})
+            for kind, sequence in zip(types, sequences)
+        ]
+
+        if EPITOPE_COLUMN in frame.columns:
+            epitopes = [
+                epitope_known({EPITOPE_COLUMN: cell})
+                for cell in frame[EPITOPE_COLUMN].fillna("").astype(str)
+            ]
+        else:
+            epitopes = [False] * len(frame)
+
+        keys = list(zip(types, requested, formats, epitopes))
         routes = {}
         refusals = {}
-        for key in set(zip(types, requested)):
-            predictor, reason = resolve_backend(key[0], key[1])
+        for key in set(keys):
+            predictor, reason = resolve_backend(key[0], key[1], key[2], key[3])
             if predictor is None:
                 refusals[key] = reason
             else:
@@ -262,14 +294,14 @@ class BoltzYAMLGenerator:
             detail = "; ".join(
                 f"ligand type {t!r} with backend {b!r}: {why}" if b
                 else f"ligand type {t!r}: {why}"
-                for (t, b), why in sorted(refusals.items())
+                for (t, b, _, _), why in sorted(refusals.items())
             )
             raise ValueError(
                 f"no backend will run some rows -- {detail}. Registered backends "
                 f"and what they take are listed by `ln3dp-doctor`."
             )
 
-        frame[BACKEND_COLUMN] = [routes[key] for key in zip(types, requested)]
+        frame[BACKEND_COLUMN] = [routes[key] for key in keys]
 
     def generate(self) -> Dict[str, Any]:
         """

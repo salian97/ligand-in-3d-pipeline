@@ -9,6 +9,7 @@ would simply never have been found. Those tests come first.
 
 import re
 import sys
+import tempfile
 import tomllib
 import unittest
 from pathlib import Path
@@ -370,7 +371,10 @@ class RoutingTest(unittest.TestCase):
     def test_antibodies_go_to_haddock3_and_nothing_else_does(self):
         from ln3d_pipeline.connectors import route_for
 
-        self.assertEqual(route_for("antibody").name, "haddock3")
+        self.assertEqual(
+            route_for("antibody", "", "conventional", epitope_known=True).name,
+            "haddock3",
+        )
         for ligand_type in ("small_molecule", "protein", "dna", "rna"):
             with self.subTest(ligand_type=ligand_type):
                 self.assertEqual(route_for(ligand_type).name, "boltz")
@@ -382,30 +386,43 @@ class RoutingTest(unittest.TestCase):
 
     def test_an_ambiguous_route_with_no_default_is_refused_not_a_coin_toss(self):
         """A subdirectory is submitted to a single backend, so an ambiguous
-        route cannot be placed. Picking the first would send some antibodies
-        to the wrong tool and say nothing.
+        route cannot be placed. Picking the first would send some rows to the
+        wrong tool and say nothing.
 
         Since AlphaFold2 joined the registry, ambiguity is *ordinarily*
         resolved by the default backend -- that is what keeps a protein going
         to Boltz-2 as it always has. This pins the case the default cannot
         settle: two backends claim the type and neither is the default. That
         is a registry mistake, and it must still refuse rather than guess.
+
+        Uses an invented ligand type rather than `antibody`, which used to
+        serve here: antibodies now route through ANTIBODY_ROUTES and are no
+        longer ambiguous by construction.
         """
         from ln3d_pipeline.connectors import resolve_backend
 
         class Greedy(Predictor):
             name = "greedy"
             farm_prefix = "greedy_farm"
-            ligand_types = ("antibody",)
+            ligand_types = ("peptoid",)
+
+            def availability(self):
+                return Availability(name=self.name, installed=True)
+
+        class Greedier(Predictor):
+            name = "greedier"
+            farm_prefix = "greedier_farm"
+            ligand_types = ("peptoid",)
 
             def availability(self):
                 return Availability(name=self.name, installed=True)
 
         PREDICTORS["greedy"] = Greedy()
-        predictor, reason = resolve_backend("antibody")
+        PREDICTORS["greedier"] = Greedier()
+        predictor, reason = resolve_backend("peptoid")
         self.assertIsNone(predictor)
-        self.assertIn("haddock3", reason)
         self.assertIn("greedy", reason)
+        self.assertIn("greedier", reason)
 
     def test_the_default_backend_settles_an_ordinary_ambiguity(self):
         """Two backends model a protein; nobody said which; nothing may
@@ -478,3 +495,175 @@ class HaddockReasonCodeTest(unittest.TestCase):
         self.assertIn("CNS_FAILURE", SYSTEMIC_REASONS)
         self.assertNotIn("UNSUPPORTED_ANTIBODY", SYSTEMIC_REASONS)
         self.assertNotIn("OOM", SYSTEMIC_REASONS)
+
+
+class AntibodyRoutingTest(unittest.TestCase):
+    """The single-domain split (decided 2026-12-02).
+
+    Single-domain antibodies -- VHH, nanobodies, VNAR, human dAbs -- go to
+    Boltz-2; paired ones go to HADDOCK3. The trigger is the chain count, not
+    any attempt to recognise a VHH, because what actually breaks is ProABC-2's
+    need for a light-chain FASTA and that is a chain-count property. A
+    hallmark test would leak in both directions -- the Kabat tetrad takes
+    several residues at position 47, and a humanised VHH loses the signature
+    by construction.
+    """
+
+    def test_a_single_chain_antibody_is_single_domain(self):
+        from ln3d_pipeline.schema import antibody_format
+
+        row = {"Ligand Type": "antibody", "Ligand Sequence": "QVQLVESGGG"}
+        self.assertEqual(antibody_format(row), "single_domain")
+
+    def test_a_paired_antibody_is_conventional(self):
+        from ln3d_pipeline.schema import antibody_format
+
+        row = {"Ligand Type": "antibody", "Ligand Sequence": "QVQLVESGGG|DIQMTQSPSS"}
+        self.assertEqual(antibody_format(row), "conventional")
+
+    def test_a_row_that_is_not_an_antibody_has_no_format(self):
+        """So a caller can pass the result straight through without branching."""
+        from ln3d_pipeline.schema import antibody_format
+
+        self.assertEqual(antibody_format({"Ligand Type": "protein",
+                                          "Ligand Sequence": "MKTA|MKTV"}), "")
+        self.assertEqual(antibody_format({"Ligand SMILES": "CCO"}), "")
+
+    def test_a_nanobody_routes_to_boltz(self):
+        from ln3d_pipeline.connectors import route_for
+
+        self.assertEqual(route_for("antibody", "", "single_domain").name, "boltz")
+
+    def test_a_paired_antibody_with_an_epitope_routes_to_haddock3(self):
+        from ln3d_pipeline.connectors import route_for
+
+        self.assertEqual(
+            route_for("antibody", "", "conventional", epitope_known=True).name,
+            "haddock3",
+        )
+
+    def test_a_paired_antibody_with_no_epitope_routes_to_boltz(self):
+        """The information axis, not the molecule, decides this one.
+
+        HADDOCK3 with no epitope is BonvinLab's "All Surface" scenario:
+        0.075 top-1 against roughly 0.38 for modern co-folding. Routing an
+        epitope-free row to HADDOCK3 would knowingly pick the method that is
+        ~5x worse, which is what this test exists to prevent.
+        """
+        from ln3d_pipeline.connectors import route_for
+
+        self.assertEqual(
+            route_for("antibody", "", "conventional", epitope_known=False).name,
+            "boltz",
+        )
+
+    def test_a_single_domain_antibody_stays_on_boltz_even_with_an_epitope(self):
+        """Deliberate, and the one place the two axes disagree.
+
+        The VHH decision put single-domain antibodies on Boltz-2, and
+        ProABC-2 cannot serve them anyway -- it needs a light-chain FASTA.
+        A nanobody row carrying an epitope therefore has it unused, which
+        `ln3dp-check` reports rather than discarding quietly.
+        """
+        from ln3d_pipeline.connectors import route_for
+
+        self.assertEqual(
+            route_for("antibody", "", "single_domain", epitope_known=True).name,
+            "boltz",
+        )
+
+    def test_an_antibody_with_no_derived_format_and_no_epitope_goes_to_boltz(self):
+        from ln3d_pipeline.connectors import route_for
+
+        self.assertEqual(route_for("antibody").name, "boltz")
+
+    def test_an_explicit_backend_still_overrides_the_table(self):
+        """The split decides a default, not a prohibition. Someone comparing
+        the two tools on the same nanobody must be able to ask."""
+        from ln3d_pipeline.connectors import resolve_backend
+
+        predictor, reason = resolve_backend("antibody", "haddock3", "single_domain")
+        self.assertEqual(predictor.name, "haddock3")
+        self.assertEqual(reason, "")
+
+    def test_an_unknown_format_is_refused_with_the_known_ones(self):
+        from ln3d_pipeline.connectors import resolve_backend
+
+        predictor, reason = resolve_backend("antibody", "", "scfv")
+        self.assertIsNone(predictor)
+        self.assertIn("conventional", reason)
+        self.assertIn("single_domain", reason)
+
+
+class RestraintsTest(unittest.TestCase):
+    """HADDOCK3's ambiguous interaction restraints.
+
+    The spec is ours; the `ambig.tbl` format is HADDOCK3's own tool's. That
+    split is the point: a mistake in an AIR file does not crash, it docks the
+    complex somewhere else, so our code describes the biology and
+    `haddock-restraints` expresses it.
+    """
+
+    def test_the_paratope_is_active_and_drives_the_docking(self):
+        from ln3d_pipeline.connectors.antibody import restraint_spec
+
+        spec = restraint_spec([33, 31, 31, 32], antigen_passive=[10])
+        antibody = spec[0]
+        self.assertEqual(antibody["active"], [31, 32, 33],
+                         "deduplicated and ordered, so the file is stable")
+        self.assertEqual(antibody["passive"], [])
+        self.assertEqual(antibody["target"], [2])
+
+    def test_a_known_epitope_becomes_active_on_the_antigen(self):
+        from ln3d_pipeline.connectors.antibody import restraint_spec
+
+        spec = restraint_spec([31], antigen_active=[50, 51])
+        self.assertEqual(spec[1]["active"], [50, 51])
+        self.assertEqual(spec[1]["passive"], [])
+
+    def test_no_epitope_leaves_the_surface_passive(self):
+        """The 'All Surface' scenario. Weaker, and the docstring says so --
+        this pins that it is at least expressed as passive rather than being
+        silently promoted to active, which would claim knowledge we lack."""
+        from ln3d_pipeline.connectors.antibody import restraint_spec
+
+        spec = restraint_spec([31], antigen_passive=[50, 51])
+        self.assertEqual(spec[1]["active"], [])
+        self.assertEqual(spec[1]["passive"], [50, 51])
+
+    def test_no_paratope_is_refused_rather_than_docked_blind(self):
+        from ln3d_pipeline.connectors.antibody import (
+            RestraintsUnavailable, restraint_spec,
+        )
+
+        with self.assertRaises(RestraintsUnavailable) as caught:
+            restraint_spec([], antigen_passive=[10])
+        self.assertIn("blind docking", str(caught.exception))
+
+    def test_an_antigen_with_nothing_to_aim_at_is_refused(self):
+        from ln3d_pipeline.connectors.antibody import (
+            RestraintsUnavailable, restraint_spec,
+        )
+
+        with self.assertRaises(RestraintsUnavailable):
+            restraint_spec([31])
+
+    def test_haddock_renders_the_spec_to_a_real_tbl(self):
+        """Against the installed tool, not against our idea of its format."""
+        from ln3d_pipeline.connectors.antibody import (
+            Haddock3Predictor, restraint_spec, write_ambig_tbl,
+        )
+
+        venv = Haddock3Predictor().venv
+        if not (venv / "bin" / "haddock-restraints").is_file():
+            self.skipTest("haddock3 is not installed on this machine")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tbl = write_ambig_tbl(
+                restraint_spec([31, 32], antigen_passive=[10, 11]),
+                Path(tmp) / "ambig.tbl", venv=venv,
+            )
+            text = tbl.read_text()
+
+        self.assertIn("assign ( resid 31 and segid A )", text)
+        self.assertIn("resid 10 and segid B", text)

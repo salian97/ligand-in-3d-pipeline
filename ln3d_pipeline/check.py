@@ -71,6 +71,13 @@ class CheckReport:
     #: rather than only count it.
     routing_reasons: Dict[str, str] = field(default_factory=dict)
     unroutable: Dict[str, int] = field(default_factory=dict)
+    #: antibody format -> how many rows, so a user can see why a nanobody
+    #: went to Boltz-2 rather than having to read the routing table.
+    antibody_formats: Dict[str, int] = field(default_factory=dict)
+    #: Rows whose epitope the run will not use, because a single-domain
+    #: antibody stays on Boltz-2. Reported so supplied information is never
+    #: discarded silently.
+    unused_epitopes: int = 0
 
     #: reason -> (count, example "ligand/target" identifiers)
     dropped: Dict[str, Tuple[int, List[str]]] = field(default_factory=dict)
@@ -289,7 +296,14 @@ def _summarise_drops(data_processor, report: CheckReport) -> None:
 
 def _summarise_survivors(frame, report: CheckReport) -> None:
     from ln3d_pipeline.connectors import resolve_backend
-    from ln3d_pipeline.schema import PREDICTION_BACKEND_COLUMN
+    from ln3d_pipeline.schema import (
+        LIGAND_SEQUENCE_COLUMN,
+        LIGAND_TYPE_COLUMN as _LIGAND_TYPE_COLUMN,
+        EPITOPE_COLUMN,
+        PREDICTION_BACKEND_COLUMN,
+        antibody_format,
+        epitope_known,
+    )
 
     report.would_run = len(frame)
     if report.would_run == 0:
@@ -309,20 +323,59 @@ def _summarise_survivors(frame, report: CheckReport) -> None:
     else:
         requested = frame[LIGAND_TYPE_COLUMN].map(lambda _: "")
 
+    # Antibodies carry two more parts of the key: what the antibody is, and
+    # whether the row knows an epitope. Both are derived exactly the way
+    # Stage A derives them, so the report says what the run would actually
+    # do -- a checker with its own copy of the rules drifts and then
+    # confidently reports the wrong backend, which is worse than no checker.
+    if LIGAND_SEQUENCE_COLUMN in frame.columns:
+        sequences = frame[LIGAND_SEQUENCE_COLUMN].fillna("").astype(str)
+    else:
+        sequences = frame[LIGAND_TYPE_COLUMN].map(lambda _: "")
+    formats = [
+        antibody_format({_LIGAND_TYPE_COLUMN: kind, LIGAND_SEQUENCE_COLUMN: sequence})
+        for kind, sequence in zip(frame[LIGAND_TYPE_COLUMN].fillna(""), sequences)
+    ]
+
+    if EPITOPE_COLUMN in frame.columns:
+        epitopes = [
+            epitope_known({EPITOPE_COLUMN: cell})
+            for cell in frame[EPITOPE_COLUMN].fillna("").astype(str)
+        ]
+    else:
+        epitopes = [False] * len(frame)
+
+    # A single-domain antibody stays on Boltz-2 even when the row names an
+    # epitope, so that epitope goes unused. Counting those rows here is the
+    # whole reason this is reported rather than dropped: the user supplied
+    # information the run will ignore, and silently ignoring supplied
+    # information is the failure mode this pipeline keeps finding.
+    report.unused_epitopes = sum(
+        1 for fmt, has in zip(formats, epitopes)
+        if has and fmt == "single_domain"
+    )
+
     backends: Counter = Counter()
     unroutable: Counter = Counter()
     reasons: Dict[str, str] = {}
-    pairs = Counter(zip(frame[LIGAND_TYPE_COLUMN].fillna(""), requested))
-    for (ligand_type, wanted), count in pairs.items():
-        predictor, reason = resolve_backend(ligand_type, wanted)
+    pairs = Counter(
+        zip(frame[LIGAND_TYPE_COLUMN].fillna(""), requested, formats, epitopes)
+    )
+    for (ligand_type, wanted, fmt, has_epitope), count in pairs.items():
+        predictor, reason = resolve_backend(ligand_type, wanted, fmt, has_epitope)
+        label = f"{ligand_type or '(undetermined)'}"
+        if fmt:
+            label += f" ({fmt.replace('_', '-')})"
+            if str(ligand_type) == "antibody":
+                label += ", epitope known" if has_epitope else ", no epitope"
+        if wanted:
+            label += f" -> {wanted}"
         if predictor is None:
-            label = f"{ligand_type or '(undetermined)'}"
-            if wanted:
-                label += f" -> {wanted}"
             unroutable[label] += count
             reasons[label] = reason
         else:
             backends[predictor.name] += count
+    report.antibody_formats = dict(Counter(f for f in formats if f))
     report.backends = dict(backends)
     report.unroutable = dict(unroutable)
     report.routing_reasons = reasons
@@ -370,6 +423,25 @@ def render(report: CheckReport) -> List[str]:
         lines.append("Where they would be sent")
         for name, count in sorted(report.backends.items(), key=lambda kv: -kv[1]):
             lines.append(f"  {count:>8}  {name}")
+        for fmt, count in sorted(report.antibody_formats.items()):
+            # Deliberately does NOT name a backend. Which one a conventional
+            # antibody goes to depends on whether its row knows an epitope,
+            # and the per-backend counts above already say where they went.
+            # An earlier version printed "conventional -> HADDOCK3" flatly,
+            # which stopped being true the moment routing became
+            # information-conditional.
+            lines.append(
+                f"  {count:>8}  of those are {fmt.replace('_', '-')} antibodies"
+            )
+        if report.unused_epitopes:
+            lines.append(
+                f"  {report.unused_epitopes:>8}  single-domain antibody rows name an "
+                f"epitope that will NOT be used"
+            )
+            lines.append(
+                "            single-domain antibodies stay on Boltz-2, which takes "
+                "no restraints"
+            )
         for name, count in sorted(report.unroutable.items()):
             lines.append(f"  {count:>8}  {name}  -- NOTHING WILL RUN THIS")
             why = report.routing_reasons.get(name, "")

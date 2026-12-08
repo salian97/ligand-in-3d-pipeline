@@ -103,7 +103,46 @@ def predictors_for(ligand_type) -> List[Predictor]:
 DEFAULT_BACKEND = "boltz"
 
 
-def resolve_backend(ligand_type, requested: str = "") -> Tuple[Optional[Predictor], str]:
+#: Antibodies are the one ligand type whose backend is decided by neither the
+#: type alone nor the molecule alone, so routing them is a table over two axes:
+#: what the antibody *is*, and what the input *knows* about the interface.
+#:
+#: **The information axis is the one that carries the weight.** HADDOCK3 is
+#: information-driven docking, and its success is bought almost entirely with
+#: epitope knowledge. On the same 82 SAbDab complexes (Giulini et al.,
+#: Bioinformatics 2024): a true paratope *and* epitope gives 0.66 top-1 and
+#: 0.92 top-10; a vague epitope gives 0.28/0.60; and with no epitope at all --
+#: BonvinLab's "All Surface" scenario, which is Ln3DP's default situation --
+#: it collapses to **0.075 top-1, 0.20 top-10**. Modern co-folding reaches
+#: ~0.38 at a single seed. So an antibody row with no epitope goes to Boltz-2:
+#: HADDOCK3 would be the weaker method by roughly 5x, and HADDOCK's own
+#: developers advise preferring AlphaFold-type methods when no epitope is
+#: known.
+#:
+#: **Single-domain antibodies stay on Boltz-2 either way**, which is a
+#: deliberate decision rather than an oversight -- see the VHH routing
+#: evidence. ProABC-2 also cannot serve them: it requires a light-chain FASTA.
+#: A single-domain row that *does* carry an epitope therefore has that epitope
+#: unused, and `ln3dp-check` reports those rows rather than discarding them
+#: quietly.
+ANTIBODY_ROUTES = {
+    # (antibody_format, the input knows an epitope) -> backend
+    ("single_domain", False): "boltz",
+    ("single_domain", True): "boltz",
+    ("conventional", False): "boltz",
+    ("conventional", True): "haddock3",
+}
+
+#: What an antibody row routes to when nobody derived its format. Conventional,
+#: because that is where every antibody went before the split existed: a caller
+#: that has not been updated keeps its old behaviour rather than silently
+#: acquiring a new one.
+DEFAULT_ANTIBODY_FORMAT = "conventional"
+
+
+def resolve_backend(ligand_type, requested: str = "",
+                    antibody_format: str = "",
+                    epitope_known: bool = False) -> Tuple[Optional[Predictor], str]:
     """Which backend models this row, and why none does when none can.
 
     Returns `(predictor, reason)`. A reason is returned rather than raised
@@ -134,6 +173,20 @@ def resolve_backend(ligand_type, requested: str = "") -> Tuple[Optional[Predicto
             )
         return chosen, ""
 
+    if str(ligand_type) == "antibody":
+        fmt = (antibody_format or "").strip() or DEFAULT_ANTIBODY_FORMAT
+        name = ANTIBODY_ROUTES.get((fmt, bool(epitope_known)))
+        if name is None:
+            known = ", ".join(sorted({f for f, _ in ANTIBODY_ROUTES}))
+            return None, f"unknown antibody format {fmt!r}; expected one of {known}"
+        chosen = PREDICTORS.get(name)
+        if chosen is None:
+            return None, (
+                f"antibody format {fmt!r} routes to backend {name!r}, which is not "
+                f"registered; run `ln3dp-doctor`"
+            )
+        return chosen, ""
+
     if not candidates:
         return None, f"no registered backend models ligand type {str(ligand_type)!r}"
     if len(candidates) == 1:
@@ -153,14 +206,18 @@ def resolve_backend(ligand_type, requested: str = "") -> Tuple[Optional[Predicto
     )
 
 
-def route_for(ligand_type, requested: str = "") -> Optional[Predictor]:
+def route_for(ligand_type, requested: str = "",
+              antibody_format: str = "",
+              epitope_known: bool = False) -> Optional[Predictor]:
     """The backend that handles this ligand type, or None.
 
     The reason-free form of `resolve_backend`, kept because most callers only
     need the answer. None still means "nothing will run this row", and the
     caller reports that against the offending rows rather than crashing.
     """
-    predictor, _ = resolve_backend(ligand_type, requested)
+    predictor, _ = resolve_backend(
+        ligand_type, requested, antibody_format, epitope_known
+    )
     return predictor
 
 

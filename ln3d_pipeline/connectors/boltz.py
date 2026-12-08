@@ -37,7 +37,12 @@ class BoltzPredictor(Predictor):
     # recognition involves flexible, multi-domain interfaces and induced-fit
     # loop rearrangements; they route to HADDOCK3 instead. Until this list was
     # written out, Boltz-2 silently claimed them -- manuscript edit item 1.
-    ligand_types = ("small_molecule", "protein", "dna", "rna")
+    # "antibody" is here for single-domain antibodies only -- VHH, nanobodies,
+    # VNAR, human dAbs. Which antibodies arrive is decided by ANTIBODY_ROUTES
+    # in the registry, not here; this declares only that Boltz-2 can model one
+    # when it is sent, so an explicit `Prediction Backend: boltz` on an
+    # antibody row is a legal request rather than a refusal.
+    ligand_types = ("small_molecule", "protein", "antibody", "dna", "rna")
 
     # Not an extra. Boltz is installed separately under its own licence, and
     # the paper says as much -- "The Ln3DP does not come bundled with Boltz-2

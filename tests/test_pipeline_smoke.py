@@ -540,15 +540,59 @@ class BackendGroupingTest(unittest.TestCase):
         with open(self.input_csv, "w", newline="") as handle:
             writer = csv.writer(handle)
             writer.writerow(["Ligand ID", "Ligand Type", "Ligand SMILES",
-                             "Ligand Sequence", "Target ID", "Target Sequence"])
+                             "Ligand Sequence", "Target ID", "Target Sequence",
+                             "Epitope Residues"])
             target = "MKVLWAALLVTFLAGCAKAKAVLVPVLYLLVCAAGL"
-            writer.writerow(["SM1", "small_molecule", "CC(=O)Oc1ccccc1C(=O)O", "", "P00001", target])
-            writer.writerow(["AB1", "antibody", "", "QVQLVESGGGLVQPGGSLRLSCAAS", "P00001", target])
+            writer.writerow(["SM1", "small_molecule", "CC(=O)Oc1ccccc1C(=O)O", "",
+                             "P00001", target, ""])
+            # A *paired* antibody **with a known epitope**. Both halves are
+            # needed to reach HADDOCK3: paired, so it is not single-domain,
+            # and an epitope, so docking is the better method. Drop either
+            # and it routes to Boltz-2 -- which is correct, and would stop
+            # this test exercising what it is for.
+            writer.writerow(["AB1", "antibody", "",
+                             "QVQLVESGGGLVQPGGSLRLSCAAS|DIQMTQSPSSLSASVGDRVTITC",
+                             "P00001", target, "12-18,24"])
+            # And one nanobody, which must land with Boltz-2 rather than
+            # with the antibody it superficially resembles.
+            writer.writerow(["NB1", "antibody", "", "QVQLVESGGGLVQAGGSLRLSCAAS",
+                             "P00001", target, ""])
 
     def tearDown(self):
         (cs.STATE_DIR, cs.RUN_LEDGER_PATH, cs.MAX_PROTEIN_LENGTH,
          cs.GENERATE_CONFORMERS) = self._saved
         self._tmp.cleanup()
+
+    def test_the_same_antibody_without_an_epitope_goes_to_boltz(self):
+        """The routing change, exercised through Stage A rather than the table.
+
+        Same paired antibody as the fixture, epitope column blanked. It must
+        collapse onto Boltz-2 and share one backend with everything else,
+        because HADDOCK3 with no epitope is the "All Surface" scenario at
+        0.075 top-1 against roughly 0.38 for co-folding.
+
+        This is the cell a unit test on the routing table cannot reach: the
+        bug it guards against is Stage A never reading the column, which
+        would route every antibody to Boltz-2 and look correct here while
+        being wrong for every row that *does* carry an epitope.
+        """
+        from ln3d_pipeline.generate_yamls import run as stage_a_run
+
+        blanked = self.work / "no_epitope.csv"
+        with open(self.input_csv) as src, open(blanked, "w", newline="") as dst:
+            rows = list(csv.DictReader(src))
+            writer = csv.DictWriter(dst, fieldnames=rows[0].keys())
+            writer.writeheader()
+            for row in rows:
+                row["Epitope Residues"] = ""
+                writer.writerow(row)
+
+        run_dir = self.work / "run_no_epitope"
+        stage_a_run(run_dir, blanked, generate_conformers=False)
+
+        with open(run_dir / "subdirectory_key.csv") as handle:
+            backends = {r["backend"] for r in csv.DictReader(handle)}
+        self.assertEqual(backends, {"boltz"})
 
     def test_one_target_two_backends_gives_two_subdirectories(self):
         from ln3d_pipeline.generate_yamls import run as stage_a_run
@@ -566,6 +610,34 @@ class BackendGroupingTest(unittest.TestCase):
         )
         self.assertEqual({r["target_id"] for r in rows}, {"P00001"},
                          "both halves still belong to the same target")
+
+    def test_a_nanobody_is_grouped_with_boltz_not_with_the_antibody(self):
+        """The split is by chain count, so a single-domain antibody travels
+        with the small molecule rather than with the paired antibody it looks
+        like. Asserted on the real grouping rather than on route_for, because
+        the subdirectory is what actually gets submitted to one backend."""
+        from ln3d_pipeline.generate_yamls import run as stage_a_run
+
+        run_dir = self.work / "run-nanobody"
+        stage_a_run(run_dir, self.input_csv, generate_conformers=False)
+
+        backends = {}
+        for subdir in sorted((run_dir / "yamls").iterdir()):
+            for yaml_file in subdir.glob("*.yaml"):
+                backends.setdefault(subdir.name, set()).add(yaml_file.stem)
+
+        with open(run_dir / "subdirectory_key.csv") as handle:
+            by_subdir = {r["subdir_code"]: r["backend"]
+                         for r in csv.DictReader(handle)}
+
+        placed = {}
+        for subdir, stems in backends.items():
+            for stem in stems:
+                placed[stem.split("_")[1]] = by_subdir.get(subdir, "")
+
+        self.assertEqual(placed.get("NB1"), "boltz", "a nanobody goes to Boltz-2")
+        self.assertEqual(placed.get("AB1"), "haddock3", "a paired antibody does not")
+        self.assertEqual(placed.get("SM1"), "boltz")
 
     def test_an_unroutable_ligand_type_fails_loudly_before_any_yaml(self):
         """Better a clear error in Stage A than a confusing one inside a farm."""
