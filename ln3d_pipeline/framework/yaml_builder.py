@@ -208,8 +208,13 @@ class YAMLBuilder:
         if isinstance(ligand_entities, dict):  # one entity, passed bare
             ligand_entities = [ligand_entities]
         ligand_entities = list(ligand_entities)
-        if not ligand_entities:
-            raise ValueError("A case needs at least one ligand entity.")
+        if not ligand_entities and not target_entities:
+            raise ValueError("A case needs at least one entity.")
+        # A ligand-free case is valid and deliberate: folding an *unbound*
+        # partner is how HADDOCK3 gets the coordinates it docks, and an
+        # antibody Fv on its own is exactly that. It carries no affinity
+        # block, which build_properties below already handles, because
+        # there is no binder.
 
         yaml_data: Dict[str, Any] = {
             "sequences": list(target_entities) + ligand_entities
