@@ -125,19 +125,28 @@ class AntibodyConnectorTest(unittest.TestCase):
     def setUp(self):
         self._tmp = TemporaryDirectory()
         self.work = Path(self._tmp.name)
-        self._saved = (cluster_settings.HADDOCK3_VENV, cluster_settings.PROABC2_IMAGE)
+        self._saved = (cluster_settings.HADDOCK3_VENV,
+                       cluster_settings.PROABC2_IMAGE,
+                       cluster_settings.PROABC2_VENV)
 
     def tearDown(self):
-        cluster_settings.HADDOCK3_VENV, cluster_settings.PROABC2_IMAGE = self._saved
+        (cluster_settings.HADDOCK3_VENV, cluster_settings.PROABC2_IMAGE,
+         cluster_settings.PROABC2_VENV) = self._saved
         self._tmp.cleanup()
 
     def test_each_tool_declares_how_it_is_reached(self):
-        """The distinction that matters: HADDOCK3's conflict is only about
-        package versions, so a venv suffices. ProABC-2 pins Python 3.7, which
-        no venv can supply on a cluster that has no Python 3.7."""
+        """Both external tools conflict only on package versions, so a venv
+        suffices for each: HADDOCK3 needs numpy>=2 against our 1.26, and
+        ProABC-2 caps at pandas<3 against our pandas 3.
+
+        ProABC-2 was CONTAINER until 2026-12-08, on the belief that it pinned
+        TensorFlow 1.14 and Python 3.7 and that its repo was archived. That
+        described v0.1.2; v1.0.1 needs Python 3.10-3.13 and no TensorFlow,
+        and the repo is actively maintained.
+        """
         self.assertEqual(PREDICTORS["boltz"].environment, ExecutionEnvironment.IN_PROCESS)
         self.assertEqual(PREDICTORS["haddock3"].environment, ExecutionEnvironment.VENV)
-        self.assertEqual(TOOLS["proabc2"].environment, ExecutionEnvironment.CONTAINER)
+        self.assertEqual(TOOLS["proabc2"].environment, ExecutionEnvironment.VENV)
 
     def test_a_missing_haddock_venv_is_reported_with_the_command_to_make_one(self):
         cluster_settings.HADDOCK3_VENV = str(self.work / "absent")
@@ -169,19 +178,28 @@ class AntibodyConnectorTest(unittest.TestCase):
         self.assertTrue(state.installed)
         self.assertEqual(state.version, "2026.11.0")
 
-    def test_a_missing_container_explains_why_a_venv_would_not_do(self):
+    def test_a_missing_proabc2_venv_names_git_not_pypi(self):
+        """PyPI serves 0.1.2, which is the TensorFlow 1.14 / Python 3.7
+        release. A remedy that said `pip install proabc-2` would install a
+        package that cannot run on any Python this cluster has."""
+        cluster_settings.PROABC2_VENV = str(self.work / "absent")
         cluster_settings.PROABC2_IMAGE = str(self.work / "absent.sif")
         state = TOOLS["proabc2"].availability()
         self.assertFalse(state.installed)
-        self.assertIn("apptainer pull", state.remedy)
-        self.assertIn("3.7", state.remedy, "the reason a container is the only route")
+        self.assertIn("git+https://github.com/haddocking/proABC-2", state.remedy)
+        self.assertIn("IgBLAST", state.remedy, "the one dependency with no module")
 
     @unittest.skipIf(shutil.which("apptainer") is None, "apptainer not on PATH")
-    def test_a_present_image_is_reported(self):
+    def test_an_already_pulled_v0_container_still_counts_as_installed(self):
+        """Changing our mind about the recommended route must not tell a
+        deployment that what it has on disk is missing."""
+        cluster_settings.PROABC2_VENV = str(self.work / "absent")
         image = self.work / "proabc.sif"
         image.write_bytes(b"\0" * 2048)
         cluster_settings.PROABC2_IMAGE = str(image)
-        self.assertTrue(TOOLS["proabc2"].availability().installed)
+        state = TOOLS["proabc2"].availability()
+        self.assertTrue(state.installed)
+        self.assertIn("superseded", state.detail)
 
 
 if __name__ == "__main__":
