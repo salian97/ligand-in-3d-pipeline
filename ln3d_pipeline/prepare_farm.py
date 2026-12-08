@@ -25,17 +25,15 @@ import subprocess
 from pathlib import Path
 from typing import Dict, List, Optional
 
+from ln3d_pipeline.connectors import PREDICTORS
+from ln3d_pipeline.connectors.base import FarmResources
 from ln3d_pipeline.framework.meta_farm_integration import MetaFarmIntegration
 
 from ln3d_pipeline.config.cluster_settings import (
-    CPUS_PER_TASK,
-    GPU_SPEC,
     MAIL_TYPE,
     MAIL_USER,
-    MEM_PER_TASK,
     MODULES,
     QUOTA_GUARD_THRESHOLD_PCT,
-    RUNTIME_FARM_JOB,
     SLURM_ACCOUNT,
     VENV_PATH,
 )
@@ -81,7 +79,7 @@ def write_table_dat(
     return len(subdir_names)
 
 
-def write_job_script(path: Path, *, runtime: str = RUNTIME_FARM_JOB, mem: str = MEM_PER_TASK) -> None:
+def write_job_script(path: Path, resources: FarmResources) -> None:
     """
     Write job_script.sh with the full SBATCH/module/venv setup this pipeline
     needs. Deliberately not built on
@@ -89,14 +87,24 @@ def write_job_script(path: Path, *, runtime: str = RUNTIME_FARM_JOB, mem: str = 
     generic task.run boilerplate with no concept of GPU requests, modules,
     or a project venv — those were hand-added in every script in the old
     03-06-2026-boltz2-run and are centralized here instead.
+
+    Resources come from the backend rather than from globals, because they
+    differ in kind: Boltz-2 wants a GPU, HADDOCK3 is CPU-parallel. A CPU
+    backend gets **no** --gpus-per-node directive at all; an empty or zero
+    one is a submission error, not a way of asking for nothing.
+
+    The venv sourced here is always the PROJECT's, even for a backend that
+    lives in its own. The job runs this pipeline's orchestration and
+    consolidation code; the backend's own environment is entered by the
+    runner script, per-command.
     """
     module_lines = "".join(f"module load {m}\n" for m in MODULES)
+    gpu_line = f"#SBATCH --gpus-per-node={resources.gpu_spec}\n" if resources.gpu_spec else ""
     content = f"""#!/bin/bash
 #SBATCH -A {SLURM_ACCOUNT}
-#SBATCH -t {runtime}
-#SBATCH --gpus-per-node={GPU_SPEC}
-#SBATCH --cpus-per-task={CPUS_PER_TASK}
-#SBATCH --mem={mem}
+#SBATCH -t {resources.runtime}
+{gpu_line}#SBATCH --cpus-per-task={resources.cpus_per_task}
+#SBATCH --mem={resources.mem}
 #SBATCH --mail-user={MAIL_USER}
 #SBATCH --mail-type={MAIL_TYPE}
 
@@ -115,16 +123,32 @@ def build_farm(
     yaml_root: Path,
     out_dir: Path,
     *,
+    predictor=None,
     subdir_names: Optional[List[str]] = None,
-    mem: str = MEM_PER_TASK,
+    mem: Optional[str] = None,
 ) -> int:
     """
-    Build a complete boltz2_farm/ directory (table.dat, single_case.sh,
+    Build a complete farm directory (table.dat, single_case.sh,
     job_script.sh, config.h) for the given YAML-chunk subdirectories under
     yaml_root (all of them, if subdir_names is None).
 
+    `predictor` is the backend this farm runs; it supplies the scheduler
+    resources and, in time, the runner script. Defaults to Boltz-2 so
+    existing callers and tests keep working unchanged.
+
+    `mem` overrides the backend's memory request, which is how Stage C builds
+    the bumped-memory retry round.
+
     Returns the number of cases in the farm.
     """
+    import dataclasses
+
+    if predictor is None:
+        predictor = PREDICTORS["boltz"]
+    resources = predictor.resources()
+    if mem is not None:
+        resources = dataclasses.replace(resources, mem=mem)
+
     farm_dir = Path(farm_dir)
     n_cases = write_table_dat(farm_dir, yaml_root, subdir_names)
 
@@ -134,7 +158,7 @@ def build_farm(
         boltz_extra_args="",  # YAMLs already carry precomputed msa: references (Mode 2)
         quota_guard_threshold_pct=QUOTA_GUARD_THRESHOLD_PCT,
     )
-    write_job_script(farm_dir / "job_script.sh", mem=mem)
+    write_job_script(farm_dir / "job_script.sh", resources)
     MetaFarmIntegration.create_config_h(
         output_path=str(farm_dir / "config.h"),
         whole_node=False,
@@ -186,6 +210,30 @@ def _read_subdirectory_key(run_dir: Path) -> Dict[str, str]:
         for row in csv.DictReader(f):
             mapping[row["subdir_code"]] = row["target_id"]
     return mapping
+
+
+def read_subdirectory_backends(run_dir: Path) -> Dict[str, str]:
+    """subdir_code -> backend name, from subdirectory_key.csv.
+
+    A key file written before backends existed has no such column; those
+    subdirectories are Boltz-2's, which is what the pipeline did at the time.
+    """
+    mapping = {}
+    with open(Path(run_dir) / "subdirectory_key.csv", newline="") as f:
+        for row in csv.DictReader(f):
+            mapping[row["subdir_code"]] = (row.get("backend") or "boltz").strip() or "boltz"
+    return mapping
+
+
+def backend_output_dir(run_dir: Path, backend: str) -> Path:
+    """Where a backend writes its raw per-case output.
+
+    Separate trees per backend: their layouts differ (Boltz writes
+    boltz_results_<subdir>/predictions/<stem>/, HADDOCK3 writes a run
+    directory of numbered module steps), and each backend's consolidator
+    knows only its own.
+    """
+    return Path(run_dir) / f"{backend}_output"
 
 
 def _read_msa_failure_uids(run_dir: Path) -> set:
@@ -243,23 +291,56 @@ def main() -> None:
 
     run_dir = Path(args.run_dir)
     yaml_root = run_dir / "yamls"
-    out_dir = run_dir / "boltz_output"
 
     excluded = set(gate_msa_failures(run_dir))
     all_subdirs = sorted(p.name for p in yaml_root.iterdir() if p.is_dir())
     included = [s for s in all_subdirs if s not in excluded]
 
-    farm_dir = run_dir / "round_1" / "boltz2_farm"
-    n_cases = build_farm(farm_dir, yaml_root, out_dir, subdir_names=included, mem=MEM_PER_TASK)
-    job_ids = submit_farm(farm_dir, n_cases)
+    # One farm per backend. Stage A has already guaranteed a subdirectory
+    # holds a single backend's cases (it groups by backend AND target), so
+    # this only has to split the list -- never a chunk.
+    backends = read_subdirectory_backends(run_dir)
+    by_backend: Dict[str, List[str]] = {}
+    for subdir in included:
+        by_backend.setdefault(backends.get(subdir, "boltz"), []).append(subdir)
+
+    unregistered = sorted(set(by_backend) - set(PREDICTORS))
+    if unregistered:
+        raise SystemExit(
+            f"subdirectory_key.csv names backend(s) {', '.join(unregistered)}, which are not "
+            f"registered. Known: {', '.join(sorted(PREDICTORS))}. Run `ln3dp-doctor`."
+        )
+
+    farm_dirs: List[str] = []
+    job_ids: List[str] = []
+    n_cases_total = 0
+    per_backend = {}
+
+    for backend in sorted(by_backend):
+        predictor = PREDICTORS[backend]
+        farm_dir = run_dir / "round_1" / predictor.farm_prefix
+        n_cases = build_farm(
+            farm_dir, yaml_root, backend_output_dir(run_dir, backend),
+            predictor=predictor, subdir_names=by_backend[backend],
+        )
+        ids = submit_farm(farm_dir, n_cases)
+
+        farm_dirs.append(str(farm_dir))
+        job_ids.extend(ids)
+        n_cases_total += n_cases
+        per_backend[backend] = {
+            "farm_dir": str(farm_dir), "n_cases": n_cases, "job_ids": ids,
+            "n_subdirs": len(by_backend[backend]),
+        }
 
     state = state_mod.init(run_dir, run_id=run_dir.name, max_rounds=args.max_rounds)
     state_mod.append_round(
-        run_dir, state, round_num=1, farm_dirs=[str(farm_dir)], job_ids=job_ids, n_cases=n_cases,
+        run_dir, state, round_num=1, farm_dirs=farm_dirs, job_ids=job_ids,
+        n_cases=n_cases_total,
     )
 
     print(json.dumps({
-        "farm_dir": str(farm_dir), "n_cases": n_cases, "job_ids": job_ids,
+        "farms": per_backend, "n_cases": n_cases_total, "job_ids": job_ids,
         "n_excluded_msa_failures": len(excluded),
     }))
 

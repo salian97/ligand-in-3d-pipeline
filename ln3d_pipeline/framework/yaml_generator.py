@@ -14,6 +14,12 @@ from .yaml_builder import YAMLBuilder, entity_key_for_ligand_type
 from .msa_handler import MSAHandler, msa_key, precomputed_msa_path
 
 
+#: Internal column added to the working frame to carry each row's backend.
+#: Underscore-prefixed so it cannot collide with a heading from a source
+#: database, whose extras are normalised to spaces rather than underscores.
+BACKEND_COLUMN = "_backend"
+
+
 class BoltzYAMLGenerator:
     """
     Generates Boltz-2 input YAML files from protein-ligand pair CSV data.
@@ -219,6 +225,37 @@ class BoltzYAMLGenerator:
         )
         return path
 
+    def _assign_backends(self) -> None:
+        """Label every row with the backend that will run it.
+
+        Done once, up front, so an unroutable ligand type is a clear error
+        before any YAML is written rather than a confusing failure inside a
+        farm hours later.
+        """
+        from ln3d_pipeline.connectors import route_for
+
+        frame = self.data_processor.df
+        types = frame[self.config.ligand_type_column].fillna("").astype(str)
+
+        routes = {}
+        unroutable = set()
+        for ligand_type in types.unique():
+            predictor = route_for(ligand_type)
+            if predictor is None:
+                unroutable.add(ligand_type)
+            else:
+                routes[ligand_type] = predictor.name
+
+        if unroutable:
+            raise ValueError(
+                "no backend handles ligand type(s): "
+                + ", ".join(repr(t) for t in sorted(unroutable))
+                + ". Registered backends and what they take are listed by "
+                "`ln3dp-doctor`."
+            )
+
+        frame[BACKEND_COLUMN] = types.map(routes)
+
     def generate(self) -> Dict[str, Any]:
         """
         Generate YAML files from protein-ligand pairs.
@@ -243,9 +280,14 @@ class BoltzYAMLGenerator:
         if self.config.verbose:
             print(f"Generating Boltz YAML files...")
 
-        # Group by protein ID
-        for target_id, group in self.data_processor.get_grouped_data(
-            self.config.protein_id_column
+        # Group by backend AND target, not target alone. A subdirectory is
+        # submitted to one backend, so mixing an antibody (HADDOCK3) with a
+        # small molecule (Boltz-2) for the same target would make the chunk
+        # unsubmittable. Grouping by target alone did exactly that until
+        # antibodies gained their own route.
+        self._assign_backends()
+        for (backend, target_id), group in self.data_processor.get_grouped_data(
+            [BACKEND_COLUMN, self.config.protein_id_column]
         ):
             if global_file_count >= self.config.cap:
                 break
@@ -262,10 +304,13 @@ class BoltzYAMLGenerator:
                 current_save_dir = os.path.join(yaml_output_dir, folder_name)
                 os.makedirs(current_save_dir, exist_ok=True)
                 
-                # Record subdirectory mapping
+                # Record subdirectory mapping. `backend` is what lets
+                # prepare_farm build one farm per backend rather than one
+                # farm for everything.
                 self.subdirectory_key.append({
                     'subdir_code': folder_name,
-                    'target_id': target_id
+                    'target_id': target_id,
+                    'backend': backend,
                 })
                 
                 chunk_end = min(chunk_start + self.config.chunk_size, num_ligands)

@@ -22,6 +22,7 @@ class Decision(str, Enum):
 # OOM gets its own bumped-memory profile; everything else that's retried uses
 # the standard resource profile (see ln3d_pipeline/config/cluster_settings.py).
 REASON_DECISIONS = {
+    # -- produced by any backend ----------------------------------------
     "OK": Decision.SUCCESS,
     "BAD_INPUT": Decision.PERMANENT_FAIL,       # malformed input won't fix itself on retry
     "OOM": Decision.RETRY_BUMPED_MEMORY,
@@ -32,7 +33,28 @@ REASON_DECISIONS = {
     "NO_OUTPUT": Decision.RETRY,
     "NOT_RUN": Decision.RETRY,                  # never got a real attempt
     "TIMEOUT_OR_KILLED": Decision.RETRY,        # killed by walltime, not evidence of bad input
+
+    # -- HADDOCK3 only (ln3d_pipeline.connectors.antibody) ---------------
+    # Added before the runner that emits them, because decide() raises on an
+    # unmapped code: a reason code with no entry here does not degrade to a
+    # guess, it stops Stage C. That is the intended behaviour, and it means
+    # the table has to lead the runner rather than follow it.
+    #
+    # All three are PERMANENT_FAIL, and for the same reason: none of them is
+    # a transient resource problem. Retrying would burn a GPU-free but still
+    # real 12-hour CPU allocation to reach the identical conclusion.
+    "CNS_FAILURE": Decision.PERMANENT_FAIL,
+    "UNSUPPORTED_ANTIBODY": Decision.PERMANENT_FAIL,
+    "NO_RESTRAINTS": Decision.PERMANENT_FAIL,
 }
+
+#: Reason codes that mean the *deployment* is broken, not the case. Every
+#: case will hit them identically, so a run that reports one has nothing to
+#: gain from continuing -- but each is still PERMANENT_FAIL above, because
+#: the per-case decision genuinely is "do not retry this". Stage C reports
+#: these separately so 258 antibody cases failing on one missing shared
+#: library reads as one problem rather than 258.
+SYSTEMIC_REASONS = frozenset({"CNS_FAILURE"})
 
 # A case that OOMs again *on* its bumped-memory retry is treated as permanently
 # failed regardless of remaining rounds: more rounds at the same or higher

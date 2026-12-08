@@ -175,3 +175,70 @@ class SourceYamlDeletionTest(unittest.TestCase):
         row.update({"affinity_pred_value": "1.2", "affinity_probability_binary": "0.7"})
         ok, _ = verify_case_complete_for_deletion(self.cif, row)
         self.assertTrue(ok)
+
+
+class StructureFormatTest(unittest.TestCase):
+    """Stage D must collect a backend's output whatever format it is in.
+
+    Boltz-2 writes mmCIF and HADDOCK3 writes PDB. Before Phase 15 the
+    collector was named `copy_cifs`, wrote into `consolidated/cif/` and
+    hardcoded a `.cif` destination suffix -- so a HADDOCK3 PDB would have
+    been copied to `DB00001_P00734.cif` and every reader that picks a parser
+    by file extension would then have been handed a PDB claiming to be an
+    mmCIF.
+    """
+
+    def setUp(self):
+        self._tmp = TemporaryDirectory()
+        self.work = Path(self._tmp.name)
+        self.consolidated = self.work / "consolidated"
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def _row(self, pair, suffix, body):
+        src = self.work / f"{pair[0]}_{pair[1]}{suffix}"
+        src.write_text(body)
+        return {"cif_path": str(src)}
+
+    def test_a_pdb_keeps_its_extension(self):
+        from ln3d_pipeline.consolidate_and_qa import copy_structures
+
+        pair = ("DB00001", "P00734")
+        copied = copy_structures({pair: self._row(pair, ".pdb", "ATOM  \n")}, self.consolidated)
+        self.assertTrue(copied[pair].endswith("DB00001_P00734.pdb"))
+        self.assertEqual(Path(copied[pair]).read_text(), "ATOM  \n")
+
+    def test_a_cif_keeps_its_extension(self):
+        from ln3d_pipeline.consolidate_and_qa import copy_structures
+
+        pair = ("DB00001", "P00734")
+        copied = copy_structures({pair: self._row(pair, ".cif", "data_x\n")}, self.consolidated)
+        self.assertTrue(copied[pair].endswith("DB00001_P00734.cif"))
+
+    def test_both_formats_land_in_one_directory(self):
+        """One place to look, which is the point of renaming it from cif/."""
+        from ln3d_pipeline.consolidate_and_qa import copy_structures
+
+        rows = {
+            ("DB00001", "P00734"): self._row(("DB00001", "P00734"), ".cif", "data_x\n"),
+            ("DB09130", "P01857"): self._row(("DB09130", "P01857"), ".pdb", "ATOM  \n"),
+        }
+        copy_structures(rows, self.consolidated)
+        found = sorted(p.name for p in (self.consolidated / "structures").iterdir())
+        self.assertEqual(found, ["DB00001_P00734.cif", "DB09130_P01857.pdb"])
+
+    def test_a_missing_source_is_skipped_rather_than_raised(self):
+        """Stage D has to finish and report even when cases are incomplete."""
+        from ln3d_pipeline.consolidate_and_qa import copy_structures
+
+        rows = {("DB00001", "P00734"): {"cif_path": str(self.work / "gone.cif")},
+                ("DB00002", "P00734"): {"cif_path": ""}}
+        self.assertEqual(copy_structures(rows, self.consolidated), {})
+
+    def test_the_old_name_still_works(self):
+        """`copy_cifs` is kept as an alias: it is the name any external
+        script or notebook written before Phase 15 would be calling."""
+        from ln3d_pipeline.consolidate_and_qa import copy_cifs, copy_structures
+
+        self.assertIs(copy_cifs, copy_structures)

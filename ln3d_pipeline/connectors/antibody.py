@@ -33,6 +33,7 @@ from ln3d_pipeline.connectors.base import (
     Availability,
     Connector,
     ExecutionEnvironment,
+    FarmResources,
     Predictor,
     apptainer_executable,
     venv_python,
@@ -71,6 +72,18 @@ class Haddock3Predictor(Predictor):
     def venv(self) -> Path:
         return Path(cluster_settings.HADDOCK3_VENV).expanduser()
 
+    def resources(self) -> FarmResources:
+        # gpu_spec stays None. HADDOCK3's docking modules are CPU-parallel --
+        # rigid-body docking, semi-flexible refinement, then refinement in
+        # explicit solvent -- so a GPU request would only make these jobs
+        # queue behind GPU work and then idle the card.
+        return FarmResources(
+            cpus_per_task=cluster_settings.HADDOCK3_CPUS_PER_TASK,
+            mem=cluster_settings.HADDOCK3_MEM_PER_TASK,
+            runtime=cluster_settings.HADDOCK3_RUNTIME,
+            gpu_spec=None,
+        )
+
     def availability(self) -> Availability:
         venv = self.venv
         remedy = (
@@ -95,18 +108,21 @@ class Haddock3Predictor(Predictor):
                 remedy=remedy,
             )
 
-        # CNS is the computational engine for several HADDOCK3 modules. The
-        # pip package ships a pre-built one for linux-x86_64, so this is a
-        # check rather than an expectation of work -- but when it is absent
-        # the docking modules fail in a way that is hard to read.
-        cns = any(self.venv.glob("**/cns")) or any(self.venv.glob("**/cns_solve*"))
-        detail = f"virtualenv at {venv}"
-        if not cns:
-            detail += "; CNS executable not found in it"
-
+        # Deliberately no CNS check here. CNS is the computational engine for
+        # several HADDOCK3 modules, and the pip package ships a pre-built one
+        # for linux-x86_64 -- `pip install haddock3` prints "CNS execution
+        # passed" when it verifies that at build time, which is a better test
+        # than anything done from outside.
+        #
+        # An earlier version of this probe globbed the venv for a path named
+        # "cns" and reported success. It was matching haddock3's own `cns/`
+        # source DIRECTORY, not an executable, so it would have reported CNS
+        # present on a venv that had none. haddock3 finds the real binary
+        # through its own get_cns_executable(), which needs importing haddock
+        # -- too slow for a command whose job is to print a table.
         return Availability(
             name=self.name, installed=True, version=found,
-            detail=detail, remedy=remedy,
+            detail=f"virtualenv at {venv}", remedy=remedy,
         )
 
 
