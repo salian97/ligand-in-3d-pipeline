@@ -40,6 +40,7 @@ from typing import Dict, List, Optional, Tuple
 from ln3d_pipeline.config import cluster_settings
 from ln3d_pipeline.parsers import load_source, order_columns, redact
 from ln3d_pipeline.run_ledger import RunLedger
+from ln3d_pipeline.retrieve import COVERAGE_BANDS
 from ln3d_pipeline.schema import (
     LIGAND_ID_COLUMN,
     LIGAND_TYPE_COLUMN,
@@ -94,6 +95,13 @@ class CheckReport:
     metadata_disagreements: Dict[str, List[str]] = field(default_factory=dict)
     compounds_checked: int = 0
 
+    #: Set only with --structures. The section 2.4 hierarchy's coverage of
+    #: this dataset -- see retrieve.coverage_report for the shape. Advisory
+    #: for the same reason as the PubChem check: a target with no solved
+    #: structure is predicted rather than skipped, so it is never a problem.
+    structure_coverage: Dict[str, object] = field(default_factory=dict)
+    structures_sampled: int = 0
+
     problems: List[str] = field(default_factory=list)
 
     @property
@@ -102,7 +110,9 @@ class CheckReport:
 
 
 def check(source, *, sql_query: Optional[str] = None,
-          use_ledger: bool = True, online: bool = False) -> CheckReport:
+          use_ledger: bool = True, online: bool = False,
+          structures: bool = False, structure_sample: Optional[int] = None,
+          structure_workers: int = 4) -> CheckReport:
     """Run the Stage A chain against `source` and report, writing nothing.
 
     The temporary directory exists because BoltzYAMLGenerator reads its input
@@ -188,7 +198,53 @@ def check(source, *, sql_query: Optional[str] = None,
     _summarise_survivors(survivors, report)
     if online and report.would_run:
         _cross_check_metadata(survivors, report)
+    if structures and report.would_run:
+        _survey_structures(survivors, report, structure_sample, structure_workers)
     return report
+
+
+def _survey_structures(frame, report: CheckReport, sample: Optional[int],
+                       workers: int) -> None:
+    """How well the section 2.4 hierarchy already covers these targets.
+
+    Answers "could we skip prediction for this dataset?" before committing
+    a GPU allocation to finding out. Surveys the targets that would
+    *actually be modelled* -- the frame after filtering -- rather than every
+    row in the file, so the answer describes the run you would get.
+
+    Nothing is downloaded. The question is what exists, not what we hold,
+    and pulling gigabytes from a public archive to count them would be rude
+    as well as slow.
+
+    Advisory, like the PubChem check: a target with no solved structure gets
+    predicted, which is the pipeline working normally. So this never makes an
+    input unusable and never appears in `problems`.
+    """
+    try:
+        from ln3d_pipeline.retrieve import coverage_report, resolve_many
+    except ImportError:
+        return
+
+    targets: Dict[str, str] = {}
+    for target_id, sequence in zip(
+        frame[TARGET_ID_COLUMN], frame[TARGET_SEQUENCE_COLUMN].fillna("")
+    ):
+        key = str(target_id or "").strip()
+        if key and key not in targets:
+            targets[key] = str(sequence or "").strip()
+
+    if sample is not None and sample < len(targets):
+        # Deterministic rather than random: the same input must give the
+        # same answer twice, or nobody can tell a real change in coverage
+        # from the sampler's mood.
+        targets = dict(sorted(targets.items())[:sample])
+
+    report.structures_sampled = len(targets)
+    try:
+        results = resolve_many(targets, None, workers=workers, download=False)
+    except Exception:  # noqa: BLE001 - an unreachable service is not a bad input
+        return
+    report.structure_coverage = coverage_report(results)
 
 
 def _cross_check_metadata(frame, report: CheckReport) -> None:
@@ -375,6 +431,64 @@ def render(report: CheckReport) -> List[str]:
             )
         lines.append("")
 
+    coverage = report.structure_coverage
+    if coverage:
+        total = coverage["surveyed"] or 1
+        resolved = coverage["resolved"]
+        lines.append("Structure availability (paper section 2.4)")
+        scope = "targets" if report.structures_sampled >= report.distinct_targets \
+            else f"of {report.distinct_targets} targets, sampled"
+        lines.append(f"  {coverage['surveyed']:>8}  {scope} surveyed")
+        lines.append(
+            f"  {resolved:>8}  already have a structure "
+            f"({100 * resolved / total:.1f}%)"
+        )
+        if coverage["unresolved"]:
+            lines.append(
+                f"  {coverage['unresolved']:>8}  have none, and would be predicted"
+            )
+        if coverage["sources"]:
+            lines.append("  Where they come from")
+            for name, count in sorted(coverage["sources"].items(), key=lambda kv: -kv[1]):
+                lines.append(
+                    f"  {count:>8}  {name}  ({100 * count / total:.1f}%)"
+                )
+        if coverage["median_coverage"] is not None:
+            lines.append("  How much of each target the structure covers")
+            lines.append(
+                f"            median {100 * coverage['median_coverage']:.1f}%, "
+                f"mean {100 * coverage['mean_coverage']:.1f}%"
+            )
+            for name, _, _ in COVERAGE_BANDS:
+                count = coverage["bands"].get(name, 0)
+                if count:
+                    lines.append(f"  {count:>8}  {name}")
+            lines.append(
+                "            (a structure exists and a structure is usable are"
+                " different questions;"
+            )
+            lines.append(
+                "             nothing is discarded on coverage -- what matters is"
+                " whether the"
+            )
+            lines.append(
+                "             binding site is present, which this cannot know)"
+            )
+        if coverage["judged_against_uniprot"]:
+            lines.append(
+                f"            {coverage['judged_against_uniprot']} judged against the"
+                f" canonical UniProt sequence,"
+            )
+            lines.append(
+                "            because the input declared no Target Sequence for them"
+            )
+        if coverage["unchecked"]:
+            lines.append(
+                f"  {coverage['unchecked']:>8}  found, but coverage could not be"
+                f" judged at all"
+            )
+        lines.append("")
+
     if report.problems:
         lines.append("Problems")
         lines += [f"  - {p}" for p in report.problems]
@@ -405,13 +519,34 @@ def main() -> int:
              "distinct compound.",
     )
     parser.add_argument(
+        "--structures", action="store_true",
+        help="Also survey how many targets already have a structure, walking "
+             "the section 2.4 hierarchy (PDB, then AlphaFold DB, then "
+             "SWISS-MODEL). Needs internet. Nothing is downloaded. Expect "
+             "roughly a minute per 50 targets -- use --structure-sample on a "
+             "large dataset.",
+    )
+    parser.add_argument(
+        "--structure-sample", type=int, default=None, metavar="N",
+        help="Survey only N targets rather than all of them. The sample is "
+             "deterministic, so the same input gives the same answer twice.",
+    )
+    parser.add_argument(
+        "--structure-workers", type=int, default=4, metavar="N",
+        help="Parallel lookups for --structures (default 4). These are free "
+             "public services; please do not raise it much.",
+    )
+    parser.add_argument(
         "--filtered-out", type=Path, default=None,
         help="Also write the full list of dropped rows to this CSV",
     )
     args = parser.parse_args()
 
     report = check(args.source, sql_query=args.sql_query,
-                   use_ledger=not args.ignore_ledger, online=args.online)
+                   use_ledger=not args.ignore_ledger, online=args.online,
+                   structures=args.structures,
+                   structure_sample=args.structure_sample,
+                   structure_workers=args.structure_workers)
     print("\n".join(render(report)))
 
     if args.filtered_out and report.dropped:

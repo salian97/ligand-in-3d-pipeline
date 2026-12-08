@@ -136,7 +136,7 @@ def cached_structure(cache_dir: Path, target_id: str) -> Optional[Path]:
 def retrieve_one(
     target_id: str,
     sequence: str,
-    cache_dir: Path,
+    cache_dir: Optional[Path] = None,
     sources=None,
     uniprot: Optional[UniProtSource] = None,
     recorded: Optional[dict] = None,
@@ -164,7 +164,9 @@ def retrieve_one(
     resolved again to restore it. The file itself is kept; only the lookup
     is repeated, which is one or two requests.
     """
-    existing = cached_structure(cache_dir, target_id)
+    # No cache directory at all is a survey: the question is what exists,
+    # not what we already hold, so nothing on disk should short-circuit it.
+    existing = cached_structure(cache_dir, target_id) if cache_dir else None
     have_provenance = bool((recorded or {}).get("source"))
     if existing is not None and have_provenance:
         return RetrievalResult(target_id, "cached", path=existing)
@@ -324,26 +326,125 @@ def summarise(results, previous: Optional[Dict[str, dict]] = None
     return statuses, sources, poor
 
 
-def run(run_dir: Path, *, workers: int = DEFAULT_WORKERS,
-        structure_dir: Optional[Path] = None, download: bool = True) -> list:
-    run_dir = Path(run_dir)
-    cache_dir = Path(structure_dir) if structure_dir else run_dir / "structures"
-    cache_dir.mkdir(parents=True, exist_ok=True)
+#: How much of the query a structure covers, in bands. Chosen so the first
+#: two describe structures most people would use without further thought and
+#: the last two describe ones that need a decision -- the point being that
+#: "has a structure" and "has a usable structure" are different questions.
+COVERAGE_BANDS = (
+    ("complete (>=95%)", 0.95, 1.01),
+    ("most (80-95%)", 0.80, 0.95),
+    ("partial (50-80%)", 0.50, 0.80),
+    ("fragment (<50%)", 0.0, 0.50),
+)
 
-    targets = targets_from_run(run_dir)
-    manifest = run_dir / "structures.csv"
-    previous = load_manifest(manifest)
-    print(f"Distinct targets: {len(targets)}", flush=True)
 
-    # One HTTP client and one UniProt cache shared across workers: the
-    # accession cache is the point, since many targets resolve against the
-    # same entries and each lookup is a request to a free service.
-    http = HttpClient()
-    sources = default_sources(http)
-    uniprot = UniProtSource(http)
+def _recorded_coverage(result, previous: Dict[str, dict]):
+    """This result's query coverage, from the hit or the prior manifest."""
+    if result.hit is not None:
+        return result.hit.query_coverage
+    recorded = previous.get(result.target_id) or {}
+    try:
+        return float(recorded["query_coverage"])
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def coverage_report(results, previous: Optional[Dict[str, dict]] = None) -> dict:
+    """How well a set of targets is covered by the section 2.4 hierarchy.
+
+    This is the question "can we skip prediction for this dataset?" asked of
+    a whole dataset rather than one target, and it needs two numbers that
+    are easy to conflate. **Whether a structure exists** is the headline;
+    **how much of the target it covers** decides whether it is any use. A
+    dataset can be 99% resolved and still mostly fragments.
+    """
+    previous = previous or {}
+    results = list(results)
+
+    sources: Dict[str, int] = {}
+    bands = {name: 0 for name, _, _ in COVERAGE_BANDS}
+    coverages = []
+    resolved = unresolved = unchecked = 0
+    judged_against_uniprot = 0
+
+    for result in results:
+        if result.hit is not None:
+            sources[result.hit.source] = sources.get(result.hit.source, 0) + 1
+            resolved += 1
+            if result.query_source == QUERY_FROM_UNIPROT:
+                judged_against_uniprot += 1
+        elif (previous.get(result.target_id) or {}).get("source"):
+            name = previous[result.target_id]["source"]
+            sources[name] = sources.get(name, 0) + 1
+            resolved += 1
+        elif not result.ok:
+            unresolved += 1
+
+        coverage = _recorded_coverage(result, previous)
+        if coverage is None:
+            if result.ok:
+                unchecked += 1
+            continue
+        coverages.append(coverage)
+        for name, low, high in COVERAGE_BANDS:
+            if low <= coverage < high:
+                bands[name] += 1
+                break
+
+    coverages.sort()
+    middle = None
+    if coverages:
+        half = len(coverages) // 2
+        middle = (coverages[half] if len(coverages) % 2
+                  else (coverages[half - 1] + coverages[half]) / 2)
+
+    return {
+        "surveyed": len(results),
+        "resolved": resolved,
+        "unresolved": unresolved,
+        "unchecked": unchecked,
+        "sources": sources,
+        "bands": bands,
+        "median_coverage": middle,
+        "mean_coverage": (sum(coverages) / len(coverages)) if coverages else None,
+        "judged_against_uniprot": judged_against_uniprot,
+    }
+
+
+def resolve_many(targets: Dict[str, str], cache_dir: Optional[Path] = None, *,
+                 workers: int = DEFAULT_WORKERS, download: bool = True,
+                 previous: Optional[Dict[str, dict]] = None,
+                 sources=None, uniprot=None, progress=None) -> list:
+    """Walk the hierarchy for many targets at once.
+
+    Shared by the pipeline stage and the standalone survey, so the two
+    cannot drift: a survey that answered a slightly different question from
+    the retrieval it predicts would be worse than no survey.
+
+    One HTTP client and one UniProt cache are shared across workers by
+    default, and that sharing is the point -- many targets resolve against
+    the same entries, and each lookup is a request to a free service.
+    """
+    previous = previous or {}
+    if sources is None or uniprot is None:
+        http = HttpClient()
+        sources = sources if sources is not None else default_sources(http)
+        uniprot = uniprot if uniprot is not None else UniProtSource(http)
+
+    # Load every canonical sequence first, in batches of 100, before any
+    # worker starts. Measured: asking per target from four threads got
+    # **seven of eight requests refused with HTTP 429**, and each refusal was
+    # then cached as though the accession did not exist -- so the survey ran
+    # for an hour and judged almost nothing. Prefetching turns 2,790 requests
+    # into 28 and leaves the workers with a warm cache they never have to
+    # refill. It also matters that this is a shared login node: the rate
+    # limit is per IP, so that quota belongs to everyone on the cluster.
+    if hasattr(uniprot, "prefetch"):
+        accessions = [t for t in targets if looks_like_accession(t)]
+        if accessions:
+            uniprot.prefetch(accessions)
 
     results = []
-    started = time.time()
     with ThreadPoolExecutor(max_workers=workers) as pool:
         futures = {
             pool.submit(retrieve_one, tid, seq, cache_dir, sources, uniprot,
@@ -356,9 +457,30 @@ def run(run_dir: Path, *, workers: int = DEFAULT_WORKERS,
                 results.append(future.result())
             except Exception as exc:  # noqa: BLE001
                 results.append(RetrievalResult(target_id, f"failed: {exc}"))
-            if done % 25 == 0 or done == len(targets):
-                elapsed = time.time() - started
-                print(f"  [{done}/{len(targets)}] {elapsed/60:.1f} min", flush=True)
+            if progress is not None:
+                progress(done, len(targets))
+    return results
+
+
+def run(run_dir: Path, *, workers: int = DEFAULT_WORKERS,
+        structure_dir: Optional[Path] = None, download: bool = True) -> list:
+    run_dir = Path(run_dir)
+    cache_dir = Path(structure_dir) if structure_dir else run_dir / "structures"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+
+    targets = targets_from_run(run_dir)
+    manifest = run_dir / "structures.csv"
+    previous = load_manifest(manifest)
+    print(f"Distinct targets: {len(targets)}", flush=True)
+
+    started = time.time()
+
+    def progress(done, total):
+        if done % 25 == 0 or done == total:
+            print(f"  [{done}/{total}] {(time.time() - started)/60:.1f} min", flush=True)
+
+    results = resolve_many(targets, cache_dir, workers=workers, download=download,
+                           previous=previous, progress=progress)
 
     write_manifest(results, manifest, previous)
 

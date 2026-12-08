@@ -145,6 +145,34 @@ thing. Where UniProt knows nothing of the accession either, `query_match` is
 answering "how many of our targets have a solved structure at all?" without
 pulling gigabytes from a public archive.
 
+### Surveying a dataset before committing to a run
+
+The same question, asked of a dataset you have not run yet:
+
+```sh
+ln3dp-check mydata.csv --structures                      # on a LOGIN node
+ln3dp-check mydata.csv --structures --structure-sample 200
+```
+
+It reports how many targets already have a structure, which tier each came
+from, and — separately — **how much of each target that structure covers**.
+The two are easy to conflate and a dataset can be 99% resolved while still
+being mostly fragments, so they are never reported as one number. Nothing is
+downloaded, nothing is written, and a target with no structure is not a
+problem: it simply gets predicted.
+
+It surveys the targets that would *actually be modelled*, after filtering, so
+the answer describes the run you would get rather than the file you have.
+`--structure-sample N` surveys a deterministic subset, which is what you want
+on a large dataset — the same input gives the same answer twice.
+
+**On rate limits.** UniProt answers a burst of concurrent requests with
+`429 Retry-After: 60`, and on a shared login node that limit is per *cluster
+IP*, not per user — the quota being spent belongs to everyone. Canonical
+sequences are therefore fetched in batches of 100, turning a 2,790-target
+survey from 2,790 requests into 28, and `Retry-After` is honoured when a
+service states one.
+
 Optional connectors install as extras:
 
 | Extra | Installs | For |
