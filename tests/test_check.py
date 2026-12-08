@@ -196,3 +196,39 @@ def main_with(argv):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class OnlineCrossCheckTest(unittest.TestCase):
+    """The --online half. Network-free: the PubChem comparison itself is
+    covered in tests/test_metadata.py, so what matters here is the wiring."""
+
+    def test_it_is_off_by_default(self):
+        """Every other check in this command costs nothing; this one costs a
+        request per compound, so it has to be asked for."""
+        report = check(EXAMPLE_CSV, use_ledger=False)
+        self.assertEqual(report.compounds_checked, 0)
+        self.assertEqual(report.metadata_disagreements, {})
+
+    def test_a_disagreement_is_advisory_and_does_not_block_a_run(self):
+        """What to do about a formula that differs from PubChem is a curation
+        decision for whoever maintains the database, not grounds for refusing
+        to model anything."""
+        from ln3d_pipeline.check import CheckReport
+
+        report = CheckReport(source="x", rows_read=10, would_run=10)
+        report.compounds_checked = 4
+        report.metadata_disagreements = {"ABC-D-E": ["Ligand Molecular Formula"]}
+        self.assertTrue(report.usable)
+        self.assertEqual(report.problems, [])
+
+    def test_disagreements_are_rendered_with_the_fields_that_differ(self):
+        from ln3d_pipeline.check import CheckReport
+
+        report = CheckReport(source="x", rows_read=10, would_run=10)
+        report.compounds_checked = 4
+        report.metadata_disagreements = {"ABC-D-E": ["Ligand Molecular Weight"]}
+        text = "\n".join(render(report))
+        self.assertIn("PubChem", text)
+        self.assertIn("ABC-D-E", text)
+        self.assertIn("Ligand Molecular Weight", text)
+        self.assertIn("advisory", text)

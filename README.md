@@ -87,6 +87,17 @@ It deliberately reuses Stage A's own parsing, type resolution and filter
 rules rather than reimplementing them, so its answer cannot drift from what
 a real run would do.
 
+`--online` additionally cross-checks each distinct small molecule against
+PubChem by InChIKey (paper section 2.2), comparing molecular formula, weight,
+InChI and SMILES. It needs internet, so a login node. Two comparisons are
+deliberately not literal: molecular weight allows 0.5 Da, so that rounding
+between databases passes while a salt form reported against its free base is
+flagged; and SMILES are compared only after RDKit canonicalises both sides,
+since two toolkits write the same molecule differently. **Disagreements are
+advisory** — they are reported, never corrected, and never make an input
+unusable, because what to do about them is a curation decision for whoever
+maintains the database.
+
 ## Finding an existing structure instead of predicting one
 
 Paper section 2.4 describes an experimental-first hierarchy: use a solved
