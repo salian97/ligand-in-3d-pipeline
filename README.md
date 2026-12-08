@@ -220,7 +220,8 @@ scrubs those first.
 ## Choosing a prediction backend
 
 Most rows need no choice: the ligand type picks the backend, as it always
-has. Small molecules and nucleic acids go to Boltz-2, antibodies to HADDOCK3.
+has. Small molecules and nucleic acids go to Boltz-2, paired antibodies to
+HADDOCK3.
 
 Proteins are the exception, and it is deliberate. A protein target or a
 protein–protein complex can be modelled by **either Boltz-2 or AlphaFold2**,
@@ -233,8 +234,47 @@ row:
 |---|---|---|---|---|
 | `small_molecule` | Boltz-2 | ✅ | ❌ no ligand pathway | ❌ |
 | `protein` | Boltz-2 | ✅ | ✅ | ❌ |
-| `antibody` | HADDOCK3 | ❌ | ❌ | ✅ |
+| `antibody`, paired, epitope known | HADDOCK3 | ✅ | ❌ | ✅ |
+| `antibody`, paired, no epitope | Boltz-2 | ✅ | ❌ | ✅ |
+| `antibody`, single-domain | Boltz-2 | ✅ | ❌ | ✅ |
 | `dna` / `rna` | Boltz-2 | ✅ | ❌ no nucleic-acid pathway | ❌ |
+
+**An antibody goes to HADDOCK3 only when the row knows where the interface
+is.** HADDOCK3 is *information-driven* docking, and almost all of its
+advantage is bought with epitope knowledge. On the same 82 SAbDab complexes
+(Giulini et al., *Bioinformatics* 2024), a true paratope and epitope give
+0.66 top-1 and 0.92 top-10; a vague epitope gives 0.28/0.60; and with no
+epitope at all — BonvinLab's "All Surface" scenario — it collapses to **0.075
+top-1**. Modern co-folding reaches roughly 0.38 at a single seed. So a row
+that cannot say where the antigen is contacted goes to Boltz-2: HADDOCK3
+would be about five times worse, and HADDOCK's own developers advise
+preferring AlphaFold-type methods when no epitope is known.
+
+Supply the epitope with the optional `Epitope Residues` column (and the
+paratope with `Paratope Residues`); both take selections like
+`31-35,50,52-56`. Filling `Epitope Residues` is what moves a paired antibody
+onto the docking route.
+
+**Single-domain antibodies go to Boltz-2 either way.** Camelid VHH,
+nanobodies, VNAR and human dAbs have no light chain, and the split is made on
+exactly that — the chain count in `Ligand Sequence`, where `|` separates
+chains — rather than on any attempt to recognise a VHH. The reason is
+concrete: ProABC-2, which supplies HADDOCK3's paratope restraints, requires a
+light-chain FASTA, so every single-domain class fails there in the same way.
+A sequence-hallmark test would be worse: the Kabat 37/44/45/47 tetrad leaks in
+both directions, and a humanised VHH loses the signature by construction,
+which is why OPIG uses a random forest for it rather than a rule.
+
+It is *not* that single-domain antibodies are easier to co-fold — they are
+harder, with AlphaFold3 scoring 38.1% on conventional antibodies against
+31.4% on nanobodies. The decision rests on HADDOCK3 being weak in the regime
+this pipeline actually runs it: with no known epitope, BonvinLab's own
+"All Surface" scenario scores 7.5% top-1 against AlphaFold-type methods'
+32.5% on the same complexes, and HADDOCK's developers advise preferring the
+latter when no epitope is available. `ln3dp-check` reports the split, so a
+row that went somewhere unexpected explains itself — including single-domain
+rows that name an epitope the run will not use, since Boltz-2 takes no
+restraints and silently discarding supplied information would be worse.
 
 **AlphaFold2 models proteins and nothing else** — there is no small-molecule
 pathway and no binding affinity. Asking for it on a small-molecule row is
@@ -243,23 +283,32 @@ with the reason, instead of the run failing inside a farm job hours later.
 Rows that leave the column empty behave exactly as they did before the
 column existed.
 
-AlphaFold2 needs its own virtualenv, and not by preference: installed from
-the Alliance wheelhouse it resolves to numpy 2.4.2 and scipy 1.17.1, while
-Boltz-2 here runs on numpy 1.26.4 and scipy 1.13.1 — the same major-version
-conflict that gives HADDOCK3 its own venv. `ln3dp-doctor` prints the exact
-setup commands.
+AlphaFold2 needs its own virtualenv, and not by preference: jaxlib ships its
+own CUDA 12 runtime and cannot share an interpreter with Boltz-2's torch.
+`ln3dp-doctor` prints the exact setup commands, and there are **two** of them.
 
 **Install `alphafold_colabfold`, not `alphafold`.** DeepMind's distribution
 cannot be installed on this cluster at all: the wheel is in the Alliance
 wheelhouse, but none of its pinned dependencies are available for Python 3.11
 — `dm-tree 0.1.6` ships only cp37 and cp310 builds, and `tensorflow 2.11.0`
 and `scipy 1.7.0` are absent entirely. `alphafold_colabfold` 2.3.4 is the
-same network and the same CC BY 4.0 weights with ColabFold's data pipeline
-and unpinned dependencies, and it is the variant built for precomputed MSAs,
-which is this pipeline's default mode. One compatibility shim is needed:
-biopython 1.80 removed `Bio.Data.SCOPData`, whose only use in AlphaFold2 is
-a single residue dictionary that still exists in `Bio.Data.PDBData`, so it
-is aliased before `alphafold.data.pipeline` is imported.
+same network and the same CC BY 4.0 weights with ColabFold's data pipeline,
+and it is the variant built for precomputed MSAs, which is this pipeline's
+default mode.
+
+**Then pin the stack, or complexes will fail and single chains will not.**
+Installed plainly it resolves to numpy 2.4.2 and jax 0.10.2, and in that
+combination AlphaFold2's monomer path works while every multimer raises
+inside `msa_pairing.py` — numpy 2.0 removed `np.string_` and stopped
+accepting `np.sum(generator)`. A farm built on the default install would
+fold single chains happily for hours and fail every protein–protein case.
+jax 0.10 in turn *requires* numpy ≥ 2, so the working combination is a
+matched older set: `numpy<2`, `jax==0.4.28`,
+`jaxlib==0.4.28+cuda12.cudnn89`, `dm_haiku==0.0.11`.
+
+One compatibility shim remains: biopython 1.80 removed `Bio.Data.SCOPData`,
+whose only use in AlphaFold2 is a single residue dictionary that still exists
+in `Bio.Data.PDBData`, so it is aliased before `alphafold.data` is imported.
 
 ### MSAs: reuse or native
 
@@ -282,20 +331,32 @@ AlphaFold2 derives its deletion matrix from that casing. Flattening it would
 produce a valid a3m that AlphaFold2 reads happily and folds slightly worse,
 with nothing in any log to say so.
 
-**Multimers are paired, not merely concatenated.** AlphaFold2-multimer pairs
-each chain's alignment by species, so handing it two independent alignments
-produces a structure it reports no complaint about and predicts the interface
-worse. The cache stores ColabFold's numeric taxonomy pairing keys rather than
-UniProt-style headers, which is why the conversion keeps them: `paired_a3m()`
-rebuilds ColabFold's combined multimer format from them — a `#len1,len2`
-header, the concatenated queries, the rows whose key appears in every chain
-paired in order, then each chain's remaining rows gap-padded as unpaired.
+**Multimers are paired, and AlphaFold2 does the pairing.** AlphaFold2-multimer
+infers which chains touch by seeing how their alignments co-vary *within* an
+organism. Hand it two independent alignments and it still returns a confident
+structure, built without the one signal that makes multimer prediction work.
 
-This was checked against a real two-chain cache rather than assumed: 6,077
-keys are shared across both chains and all 6,077 appear as paired rows in the
-output, which a real AlphaFold2 install then read back with the pairing
-intact. A case whose chains share no keys still folds — it simply falls back
-to the unpaired block, which is what stock AlphaFold2 would also do.
+Our cache has no organisms in it: ColabFold stores a numeric pairing key per
+row instead — a dense index, `-1` meaning "pairs with nothing", and emphatically
+not an NCBI taxon id despite looking like one. The obvious move is to pair the
+rows ourselves and hand over a pre-paired alignment. This pipeline does the
+opposite: it renders each key **as a species identifier** in the row's
+description, which is exactly where AlphaFold2's `msa_pairing` looks, and lets
+AlphaFold2's own tested code do the pairing. Each key occurs at most once per
+chain, so each synthetic species holds one row per chain and the pairing comes
+out identical to ColabFold's.
+
+The reason for preferring that is narrow and worth stating: a mistake in our
+own pairing would not crash, it would return a slightly worse structure with
+nothing in any log. Keeping our code out of that path is the point.
+
+Checked three ways rather than assumed — against a real two-chain cache
+(6,077 shared keys, every one encoding to a distinct species), against a
+synthetic two-chain case run through AlphaFold2's real `pair_and_merge`, and
+by asking the installed AlphaFold2's own `msa_identifiers` to read the keys
+back. A key too large for AlphaFold2's five-character species field is
+refused rather than truncated, because truncating would silently merge two
+organisms and pair the wrong rows.
 
 ## The Boltz-2 framework
 
@@ -355,7 +416,11 @@ Plus **one representation of the ligand**, which depends on its type:
 | `protein`, `antibody`, `dna`, `rna` | `Ligand Sequence` |
 
 Everything else is optional: `Ligand Name`, `Ligand InChIKey`,
-`Ligand Molecular Weight`, `Ligand Molecular Formula`. `Ligand Type` is
+`Ligand Molecular Weight`, `Ligand Molecular Formula`, and — for antibody
+rows — `Epitope Residues` and `Paratope Residues`, which take selections like
+`31-35,50,52-56`. Those two are not merely metadata: `Epitope Residues`
+**changes which backend runs the row**, because HADDOCK3 is only worth using
+when the interface is known. See the routing table above. `Ligand Type` is
 itself optional and inferred from whichever representation a row carries --
 **except antibodies, which must be declared**, because an antibody and an
 ordinary protein drug are indistinguishable by inspection and route to
