@@ -35,6 +35,11 @@ from ln3d_pipeline.connectors.base import (
     run_in_venv,
 )
 from ln3d_pipeline.connectors.boltz import BoltzPredictor
+from ln3d_pipeline.connectors.structures import (
+    StructureSource,
+    default_sources,
+    resolve_structure,
+)
 from ln3d_pipeline.connectors.validators import (
     DockQValidator,
     PoseBustersValidator,
@@ -67,9 +72,19 @@ TOOLS: Dict[str, Connector] = {
 }
 
 
+#: Web services that supply an already-solved or already-predicted structure,
+#: in the rank order of paper section 2.4's hierarchy. Built per call rather
+#: than instantiated here because each needs an HTTP client, and a module-level
+#: singleton would make every test that touches the registry share one.
+def structure_sources() -> List[StructureSource]:
+    """The section 2.4 hierarchy: experimental, then predicted, then homology."""
+    return default_sources()
+
+
 def all_connectors() -> List[Connector]:
     """Every registered connector, predictors first."""
-    return list(PREDICTORS.values()) + list(VALIDATORS.values()) + list(TOOLS.values())
+    return (list(PREDICTORS.values()) + list(VALIDATORS.values())
+            + structure_sources() + list(TOOLS.values()))
 
 
 def predictors_for(ligand_type) -> List[Predictor]:
