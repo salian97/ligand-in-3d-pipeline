@@ -34,6 +34,14 @@ LIGAND_FORMULA_COLUMN = "Ligand Molecular Formula"
 TARGET_ID_COLUMN = "Target ID"
 TARGET_SEQUENCE_COLUMN = "Target Sequence"
 
+#: Optional, and the only column that selects a *tool* rather than describing
+#: the data. Left empty -- which is the normal case -- the backend follows
+#: from the ligand type, as it always has. Naming one overrides that, which
+#: matters because more than one backend can model the same ligand type:
+#: a protein complex can go to Boltz-2 or to AlphaFold2, and which one is a
+#: scientific choice the input should be able to express.
+PREDICTION_BACKEND_COLUMN = "Prediction Backend"
+
 # Every row needs a ligand, a target, and enough to identify both. What
 # counts as "enough" for the ligand depends on its type -- see
 # required_ligand_columns.
@@ -74,6 +82,7 @@ CANONICAL_COLUMNS = [
     LIGAND_ID_COLUMN, LIGAND_NAME_COLUMN, LIGAND_TYPE_COLUMN, LIGAND_SMILES_COLUMN,
     LIGAND_SEQUENCE_COLUMN, LIGAND_CCD_COLUMN, LIGAND_INCHI_COLUMN, LIGAND_INCHIKEY_COLUMN,
     LIGAND_MW_COLUMN, LIGAND_FORMULA_COLUMN, TARGET_ID_COLUMN, TARGET_SEQUENCE_COLUMN,
+    PREDICTION_BACKEND_COLUMN,
 ]
 
 #: Folded heading -> canonical heading. Includes each canonical name itself,
@@ -89,6 +98,10 @@ COLUMN_ALIASES.update({
         "Drug Name": LIGAND_NAME_COLUMN,
         "UniProt ID": TARGET_ID_COLUMN,
         "Protein Sequence": TARGET_SEQUENCE_COLUMN,
+        # What a curator would plausibly head the backend column.
+        "Backend": PREDICTION_BACKEND_COLUMN,
+        "Predictor": PREDICTION_BACKEND_COLUMN,
+        "Prediction Tool": PREDICTION_BACKEND_COLUMN,
         # Synonyms from other sources.
         "GenBank ID": TARGET_ID_COLUMN,
         "SMILES": LIGAND_SMILES_COLUMN,

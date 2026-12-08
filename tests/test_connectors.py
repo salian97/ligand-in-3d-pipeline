@@ -155,11 +155,30 @@ class RegistryTest(unittest.TestCase):
             self.assertNotIn("--gpus-per-node", text)
             self.assertIn("--cpus-per-task=", text)
 
-    def test_only_boltz_handles_the_non_antibody_types(self):
-        for ligand_type in ("small_molecule", "protein", "dna", "rna"):
+    def test_boltz_is_the_only_backend_for_everything_except_proteins(self):
+        """Proteins are the exception, and the exception is the whole point
+        of the AlphaFold2 connector: a protein complex can be modelled by
+        either backend, so the ligand type alone stops determining the
+        route. Every other type still has exactly one candidate."""
+        for ligand_type in ("small_molecule", "dna", "rna"):
             with self.subTest(ligand_type=ligand_type):
                 self.assertEqual(
                     [p.name for p in predictors_for(ligand_type)], ["boltz"]
+                )
+
+    def test_a_protein_can_go_to_either_boltz_or_alphafold2(self):
+        self.assertEqual(
+            sorted(p.name for p in predictors_for("protein")),
+            ["alphafold2", "boltz"],
+        )
+
+    def test_alphafold2_claims_proteins_and_nothing_else(self):
+        """AlphaFold2 has no small-molecule or nucleic-acid pathway at all.
+        Claiming one would route a case to a tool that cannot model it."""
+        for ligand_type in ("small_molecule", "dna", "rna", "antibody"):
+            with self.subTest(ligand_type=ligand_type):
+                self.assertNotIn(
+                    "alphafold2", [p.name for p in predictors_for(ligand_type)]
                 )
 
     def test_haddock3_declares_antibodies(self):
@@ -319,11 +338,18 @@ class RoutingTest(unittest.TestCase):
 
         self.assertIsNone(route_for("peptoid"))
 
-    def test_two_backends_claiming_one_type_is_an_error_not_a_coin_toss(self):
+    def test_an_ambiguous_route_with_no_default_is_refused_not_a_coin_toss(self):
         """A subdirectory is submitted to a single backend, so an ambiguous
         route cannot be placed. Picking the first would send some antibodies
-        to the wrong tool and say nothing."""
-        from ln3d_pipeline.connectors import route_for
+        to the wrong tool and say nothing.
+
+        Since AlphaFold2 joined the registry, ambiguity is *ordinarily*
+        resolved by the default backend -- that is what keeps a protein going
+        to Boltz-2 as it always has. This pins the case the default cannot
+        settle: two backends claim the type and neither is the default. That
+        is a registry mistake, and it must still refuse rather than guess.
+        """
+        from ln3d_pipeline.connectors import resolve_backend
 
         class Greedy(Predictor):
             name = "greedy"
@@ -334,10 +360,46 @@ class RoutingTest(unittest.TestCase):
                 return Availability(name=self.name, installed=True)
 
         PREDICTORS["greedy"] = Greedy()
-        with self.assertRaises(ValueError) as caught:
-            route_for("antibody")
-        self.assertIn("haddock3", str(caught.exception))
-        self.assertIn("greedy", str(caught.exception))
+        predictor, reason = resolve_backend("antibody")
+        self.assertIsNone(predictor)
+        self.assertIn("haddock3", reason)
+        self.assertIn("greedy", reason)
+
+    def test_the_default_backend_settles_an_ordinary_ambiguity(self):
+        """Two backends model a protein; nobody said which; nothing may
+        change for runs that predate AlphaFold2."""
+        from ln3d_pipeline.connectors import resolve_backend
+
+        predictor, reason = resolve_backend("protein")
+        self.assertEqual(predictor.name, "boltz")
+        self.assertEqual(reason, "")
+
+    def test_naming_a_backend_overrides_the_default(self):
+        from ln3d_pipeline.connectors import resolve_backend
+
+        predictor, reason = resolve_backend("protein", "alphafold2")
+        self.assertEqual(predictor.name, "alphafold2")
+        self.assertEqual(reason, "")
+
+    def test_asking_alphafold2_for_a_small_molecule_is_refused_with_a_reason(self):
+        """The refusal a user is most likely to need: AlphaFold2 has no
+        ligand pathway, so this is impossible rather than merely unwise, and
+        silently rerouting to Boltz-2 would attribute the result to the
+        wrong tool."""
+        from ln3d_pipeline.connectors import resolve_backend
+
+        predictor, reason = resolve_backend("small_molecule", "alphafold2")
+        self.assertIsNone(predictor)
+        self.assertIn("small_molecule", reason)
+        self.assertIn("protein", reason)
+
+    def test_an_unknown_backend_name_lists_the_real_ones(self):
+        from ln3d_pipeline.connectors import resolve_backend
+
+        predictor, reason = resolve_backend("protein", "af2")
+        self.assertIsNone(predictor)
+        self.assertIn("unknown backend", reason)
+        self.assertIn("alphafold2", reason, "it should say what to write instead")
 
 
 class HaddockReasonCodeTest(unittest.TestCase):
