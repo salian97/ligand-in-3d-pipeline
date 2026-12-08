@@ -304,3 +304,117 @@ class BackendSelectionTest(unittest.TestCase):
         )
         report = check(path, use_ledger=False)
         self.assertEqual(report.backends, {"boltz": 1})
+
+
+class StructureSurveyTest(unittest.TestCase):
+    """--structures: how much of a dataset the section 2.4 hierarchy covers.
+
+    Network-free. The hierarchy itself is covered in tests/test_structures.py;
+    what matters here is that the survey asks about the rows that would
+    actually be modelled, and that it never turns a usable input into an
+    unusable one.
+    """
+
+    def setUp(self):
+        self._tmp = TemporaryDirectory()
+        self.dir = Path(self._tmp.name)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_it_is_off_by_default(self):
+        report = check(EXAMPLE_CSV, use_ledger=False)
+        self.assertEqual(report.structure_coverage, {})
+        self.assertEqual(report.structures_sampled, 0)
+
+    def test_coverage_is_advisory_and_never_blocks_a_run(self):
+        """A target with no solved structure gets predicted. That is the
+        pipeline working, not a broken input."""
+        from ln3d_pipeline.check import CheckReport
+
+        report = CheckReport(source="x", rows_read=5, would_run=5)
+        report.structure_coverage = {"surveyed": 5, "resolved": 0, "unresolved": 5,
+                                     "unchecked": 0, "sources": {}, "bands": {},
+                                     "median_coverage": None, "mean_coverage": None,
+                                     "judged_against_uniprot": 0}
+        self.assertTrue(report.usable)
+        self.assertEqual(report.problems, [])
+
+    def test_the_report_separates_having_a_structure_from_it_being_usable(self):
+        """The two numbers are easy to conflate, and a dataset can be 99%
+        resolved and still mostly fragments."""
+        from ln3d_pipeline.check import CheckReport
+
+        report = CheckReport(source="x", rows_read=10, would_run=10)
+        report.distinct_targets = 10
+        report.structures_sampled = 10
+        report.structure_coverage = {
+            "surveyed": 10, "resolved": 10, "unresolved": 0, "unchecked": 0,
+            "sources": {"pdb": 7, "afdb": 3},
+            "bands": {"complete (>=95%)": 2, "fragment (<50%)": 8},
+            "median_coverage": 0.41, "mean_coverage": 0.44,
+            "judged_against_uniprot": 0,
+        }
+        text = "\n".join(render(report))
+        self.assertIn("already have a structure", text)
+        self.assertIn("fragment", text)
+        self.assertIn("41.0%", text, "the median must be visible, not just counts")
+        self.assertIn("pdb", text)
+
+    def test_a_uniprot_judged_dataset_says_so(self):
+        """An 'exact' fit against a canonical entry is a weaker claim than
+        one against the construct being modelled."""
+        from ln3d_pipeline.check import CheckReport
+
+        report = CheckReport(source="x", rows_read=3, would_run=3)
+        report.distinct_targets = 3
+        report.structures_sampled = 3
+        report.structure_coverage = {
+            "surveyed": 3, "resolved": 3, "unresolved": 0, "unchecked": 0,
+            "sources": {"pdb": 3}, "bands": {"complete (>=95%)": 3},
+            "median_coverage": 1.0, "mean_coverage": 1.0,
+            "judged_against_uniprot": 3,
+        }
+        text = "\n".join(render(report))
+        self.assertIn("canonical UniProt sequence", text)
+
+    def test_an_unreachable_service_leaves_the_input_usable(self):
+        """A survey is a convenience. Failing one must not condemn a
+        database that is perfectly fine."""
+        from unittest.mock import patch
+        import ln3d_pipeline.retrieve as R
+
+        path = self.dir / "input.csv"
+        path.write_text(
+            "Ligand ID,Ligand Type,Ligand Sequence,Target ID,Target Sequence\n"
+            "L1,protein,MKTAYIAK,P00698,KVFGRCELAA\n"
+        )
+        with patch.object(R, "resolve_many", side_effect=RuntimeError("no internet")):
+            report = check(path, use_ledger=False, structures=True)
+        self.assertTrue(report.usable)
+        self.assertEqual(report.structure_coverage, {})
+
+    def test_the_sample_is_deterministic(self):
+        """The same input must give the same answer twice, or nobody can
+        tell a real change in coverage from the sampler's mood."""
+        from unittest.mock import patch
+        import ln3d_pipeline.retrieve as R
+
+        rows = "".join(
+            f"L{i},protein,MKTAYIAK,P{i:05d},KVFGRCELAA\n" for i in range(10)
+        )
+        path = self.dir / "many.csv"
+        path.write_text(
+            "Ligand ID,Ligand Type,Ligand Sequence,Target ID,Target Sequence\n" + rows
+        )
+        seen = []
+
+        def capture(targets, cache_dir=None, **kw):
+            seen.append(sorted(targets))
+            return []
+
+        with patch.object(R, "resolve_many", side_effect=capture):
+            check(path, use_ledger=False, structures=True, structure_sample=4)
+            check(path, use_ledger=False, structures=True, structure_sample=4)
+        self.assertEqual(len(seen[0]), 4)
+        self.assertEqual(seen[0], seen[1])
