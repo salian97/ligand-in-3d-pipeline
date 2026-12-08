@@ -121,6 +121,19 @@ depends on whether the binding site is among the residues present, which the
 pipeline cannot know — but the number is recorded so the decision is made
 with it in hand.
 
+`query_source` says which sequence that coverage was measured against:
+`input` when the run declares a `Target Sequence`, which is the sequence it
+will actually model, and `uniprot` when it does not and the canonical entry
+for the accession was used instead. The second is a weaker claim — it answers
+"does this structure cover the whole protein?" rather than "does it cover the
+construct we are modelling?" — so the two are never reported as the same
+thing. Where UniProt knows nothing of the accession either, `query_match` is
+`unchecked` and the structure is still retrieved.
+
+`--no-download` resolves and records without fetching coordinates, for
+answering "how many of our targets have a solved structure at all?" without
+pulling gigabytes from a public archive.
+
 Optional connectors install as extras:
 
 | Extra | Installs | For |
