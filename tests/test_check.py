@@ -467,3 +467,45 @@ class StructureSurveyTest(unittest.TestCase):
             check(path, use_ledger=False, structures=True, structure_sample=4)
         self.assertEqual(len(seen[0]), 4)
         self.assertEqual(seen[0], seen[1])
+
+
+class UnimplementedBackendTest(unittest.TestCase):
+    """Routing to a backend we have not finished is a blocking problem.
+
+    `write_runner` is called once per farm during Stage B, so a single row
+    routed to an unimplemented backend fails the whole run -- after Stage A
+    has already written every YAML. The trap is specific and recent: filling
+    in `Epitope Residues`, which the README tells you to fill, is what sends
+    a row to HADDOCK3.
+    """
+
+    def test_haddock3_declares_that_it_cannot_run_yet(self):
+        from ln3d_pipeline.connectors import PREDICTORS
+
+        self.assertFalse(PREDICTORS["haddock3"].runner_implemented)
+        self.assertTrue(PREDICTORS["boltz"].runner_implemented)
+        self.assertTrue(PREDICTORS["alphafold2"].runner_implemented)
+
+    def test_an_epitope_row_makes_the_input_unusable_rather_than_ready(self):
+        import csv as _csv
+        from tempfile import TemporaryDirectory
+        from ln3d_pipeline.check import check
+
+        with TemporaryDirectory() as tmp:
+            source = Path(tmp) / "ab.csv"
+            with open(source, "w", newline="") as handle:
+                w = _csv.writer(handle)
+                w.writerow(["Ligand ID", "Ligand Type", "Ligand Sequence",
+                            "Target ID", "Target Sequence", "Epitope Residues"])
+                w.writerow(["AB1", "antibody",
+                            "QVQLVESGGGLVQPGGSLRLSCAAS|DIQMTQSPSSLSASVGDRVTITC",
+                            "P1", "MKVLWAALLVTFLAGCAKAKAVLVPVLYLLVCAAGL", "12-18"])
+            report = check(source, use_ledger=False)
+
+        self.assertEqual(report.backends.get("haddock3"), 1,
+                         "the epitope must still route it to HADDOCK3")
+        self.assertFalse(report.usable, "but the input must not be called ready")
+        self.assertTrue(
+            any("cannot run yet" in p for p in report.problems),
+            f"the reason must be stated; got {report.problems}",
+        )
