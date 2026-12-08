@@ -667,3 +667,61 @@ class RestraintsTest(unittest.TestCase):
 
         self.assertIn("assign ( resid 31 and segid A )", text)
         self.assertIn("resid 10 and segid B", text)
+
+
+class FarmDependencyTest(unittest.TestCase):
+    """Holding a CPU docking farm behind a GPU folding farm.
+
+    This is structural, not cosmetic. HADDOCK3 docks coordinates that
+    Boltz-2 produces on a GPU, and a CPU farm cannot fold them itself. The
+    dependency is what lets each farm ask for the resources it actually
+    needs instead of one farm asking for both.
+    """
+
+    def _resources(self, gpu=None):
+        from ln3d_pipeline.connectors.base import FarmResources
+
+        return FarmResources(cpus_per_task=2, mem="8G", runtime="1:00:00",
+                             gpu_spec=gpu)
+
+    def test_a_dependency_becomes_an_sbatch_directive(self):
+        from tempfile import TemporaryDirectory
+        from ln3d_pipeline.prepare_farm import write_job_script
+
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "job_script.sh"
+            write_job_script(path, self._resources(), dependency="afterok:11:12")
+            text = path.read_text()
+        self.assertIn("#SBATCH --dependency=afterok:11:12", text)
+
+    def test_no_dependency_writes_no_directive(self):
+        """An empty --dependency is a submission error, not a way of asking
+        for nothing -- the same trap as an empty --gpus-per-node."""
+        from tempfile import TemporaryDirectory
+        from ln3d_pipeline.prepare_farm import write_job_script
+
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "job_script.sh"
+            write_job_script(path, self._resources())
+            text = path.read_text()
+        self.assertNotIn("--dependency", text)
+
+    def test_the_directive_sits_inside_the_sbatch_block(self):
+        """Slurm stops reading #SBATCH lines at the first non-comment line,
+        so a dependency emitted after `module load` would be ignored and the
+        docking farm would start before any structure existed."""
+        from tempfile import TemporaryDirectory
+        from ln3d_pipeline.prepare_farm import write_job_script
+
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "job_script.sh"
+            write_job_script(path, self._resources(gpu="h100:1"),
+                             dependency="afterok:99")
+            lines = path.read_text().splitlines()
+
+        dependency_at = next(i for i, l in enumerate(lines) if "--dependency" in l)
+        first_command = next(
+            i for i, l in enumerate(lines)
+            if l.strip() and not l.startswith("#")
+        )
+        self.assertLess(dependency_at, first_command)
