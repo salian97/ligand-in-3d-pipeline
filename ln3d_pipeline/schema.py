@@ -42,6 +42,24 @@ TARGET_SEQUENCE_COLUMN = "Target Sequence"
 #: scientific choice the input should be able to express.
 PREDICTION_BACKEND_COLUMN = "Prediction Backend"
 
+#: Optional interface knowledge, for antibody cases docked with HADDOCK3.
+#: Both are residue selections like ``"31-35,50,52-56"``; see
+#: ``connectors.paratope.parse_residue_selection``.
+#:
+#: `Paratope Residues` is the **highest-precedence** paratope source: a row
+#: that fills it never invokes a predictor. That ordering is deliberate --
+#: a curator who has read the structure knows more than ProABC-2 does.
+#:
+#: `Epitope Residues` matters more than it looks. HADDOCK3 is *information-
+#: driven* docking, and with no epitope the antigen's whole accessible
+#: surface goes in as passive restraints -- BonvinLab's "All Surface"
+#: scenario, which scores 7.5% top-1 against 32.5% for the same complexes
+#: with a known epitope. Before this column there was no way for an input to
+#: carry an epitope even when the curator knew it, so every antibody case
+#: silently took the weak path.
+PARATOPE_COLUMN = "Paratope Residues"
+EPITOPE_COLUMN = "Epitope Residues"
+
 # Every row needs a ligand, a target, and enough to identify both. What
 # counts as "enough" for the ligand depends on its type -- see
 # required_ligand_columns.
@@ -82,7 +100,7 @@ CANONICAL_COLUMNS = [
     LIGAND_ID_COLUMN, LIGAND_NAME_COLUMN, LIGAND_TYPE_COLUMN, LIGAND_SMILES_COLUMN,
     LIGAND_SEQUENCE_COLUMN, LIGAND_CCD_COLUMN, LIGAND_INCHI_COLUMN, LIGAND_INCHIKEY_COLUMN,
     LIGAND_MW_COLUMN, LIGAND_FORMULA_COLUMN, TARGET_ID_COLUMN, TARGET_SEQUENCE_COLUMN,
-    PREDICTION_BACKEND_COLUMN,
+    PREDICTION_BACKEND_COLUMN, PARATOPE_COLUMN, EPITOPE_COLUMN,
 ]
 
 #: Folded heading -> canonical heading. Includes each canonical name itself,
@@ -110,6 +128,13 @@ COLUMN_ALIASES.update({
         "Molecular Weight": LIGAND_MW_COLUMN,
         "Molecular Formula": LIGAND_FORMULA_COLUMN,
         "CCD": LIGAND_CCD_COLUMN,
+        # Interface knowledge. "Binding Site" is deliberately NOT aliased to
+        # either: it is used for both sides in the literature, and guessing
+        # wrong would drive the docking at the wrong molecule.
+        "Paratope": PARATOPE_COLUMN,
+        "Antibody Residues": PARATOPE_COLUMN,
+        "Epitope": EPITOPE_COLUMN,
+        "Antigen Residues": EPITOPE_COLUMN,
     }.items()
 })
 
@@ -204,6 +229,129 @@ def resolve_ligand_type(row: dict) -> Optional[LigandType]:
         return infer_ligand_type(row)
     except ValueError:
         return None
+
+
+#: Separator for a sequence cell that holds several chains, such as an
+#: antibody's heavy and light. `DataProcessorConfig.chain_separator` defaults
+#: to this; it is defined here because routing now depends on the chain count,
+#: and the two must not drift apart.
+CHAIN_SEPARATOR = "|"
+
+#: How an antibody is built. Derived, never declared -- see `antibody_format`.
+ANTIBODY_SINGLE_DOMAIN = "single_domain"
+ANTIBODY_CONVENTIONAL = "conventional"
+
+
+def sequence_chains(value) -> list:
+    """The chains in one sequence cell. A single sequence is the normal case."""
+    if value is None or (isinstance(value, float) and value != value):
+        return []
+    parts = str(value).split(CHAIN_SEPARATOR)
+    return [part.strip() for part in parts if part.strip()]
+
+
+def parse_residue_selection(value) -> list:
+    """Residue numbers from an input cell: `"31-35, 50, 52-56"` -> [31,...].
+
+    Accepts commas, semicolons or whitespace as separators and `a-b` ranges,
+    because a curator copying from a paper, a PyMOL selection or a spreadsheet
+    will produce all three. Returns a sorted, de-duplicated list.
+
+    Raises ValueError on anything it cannot read, rather than skipping it. A
+    silently dropped residue is a differently-docked complex, not a smaller
+    one -- the restraints are the whole point of using HADDOCK3 at all.
+    """
+    text = str(value or "").strip()
+    if not text:
+        return []
+    residues = set()
+    for token in re.split(r"[,;\s]+", text):
+        if not token:
+            continue
+        match = re.fullmatch(r"(-?\d+)\s*-\s*(-?\d+)", token)
+        if match:
+            low, high = int(match.group(1)), int(match.group(2))
+            if low > high:
+                raise ValueError(
+                    f"residue range {token!r} runs backwards; expected low-high"
+                )
+            residues.update(range(low, high + 1))
+            continue
+        if re.fullmatch(r"-?\d+", token):
+            residues.add(int(token))
+            continue
+        raise ValueError(
+            f"cannot read {token!r} as a residue number or range in {text!r}"
+        )
+    return sorted(residues)
+
+
+def epitope_residues(row: dict) -> list:
+    """The antigen residues this row declares, or []."""
+    return parse_residue_selection(row.get(EPITOPE_COLUMN, ""))
+
+
+def paratope_residues(row: dict) -> list:
+    """The antibody residues this row declares, or []."""
+    return parse_residue_selection(row.get(PARATOPE_COLUMN, ""))
+
+
+def epitope_known(row: dict) -> bool:
+    """Whether the input tells us where on the antigen to dock.
+
+    This is a *routing* input, not a detail: it decides whether an antibody
+    row goes to HADDOCK3 or to Boltz-2. HADDOCK3 scores 0.66 top-1 with a
+    true epitope and 0.075 without, against roughly 0.38 for modern
+    co-folding, so a row that cannot say where the interface is belongs on
+    the co-folding path. See `connectors.ANTIBODY_ROUTES`.
+
+    Unreadable text counts as "not known" rather than raising, because this
+    is asked while deciding where a row goes, and refusing to route a row is
+    a worse answer than routing it to the method that needs no epitope. The
+    parse error still surfaces: `ln3dp-check` validates the column directly
+    and reports it against the offending rows.
+    """
+    try:
+        return bool(epitope_residues(row))
+    except ValueError:
+        return False
+
+
+def antibody_format(row: dict) -> str:
+    """Whether an antibody row is single-domain or conventional, or "".
+
+    Returns "" for any row that is not an antibody, so a caller can pass the
+    result straight to `resolve_backend` without branching.
+
+    **Why this exists, and why it keys on chain count.** Single-domain
+    antibodies -- camelid VHH, nanobodies, VNAR, humanised VHH, human dAbs --
+    go to Boltz-2, while conventional antibodies go to HADDOCK3. The trigger
+    is the chain count rather than any test for "is this a VHH", because what
+    actually breaks is ProABC-2's requirement for a light-chain FASTA, and
+    that is a chain-count property. Routing on it catches every single-domain
+    class identically, which a hallmark test would not: the Kabat 37/44/45/47
+    tetrad leaks in both directions, and a humanised VHH loses the signature
+    by construction, which is why OPIG uses a random forest for it rather
+    than a rule.
+
+    **And why single-domain goes to Boltz-2 is not because it is easier.**
+    It is harder -- AlphaFold3 scores 38.1% on conventional antibodies
+    against 31.4% on nanobodies, and CDR-H3 accuracy degrades without the
+    light chain. The decision rests on HADDOCK3 being weak in the regime this
+    pipeline actually runs it: with no epitope known, BonvinLab's own
+    "All Surface" scenario scores 7.5% top-1 against AlphaFold-type methods'
+    32.5% on the same complexes, and HADDOCK's developers advise preferring
+    the latter when no epitope is available.
+
+    Precedent for splitting on exactly this: ImmuneBuilder ships two models
+    on the same line, `ABodyBuilder2` for paired sequences and
+    `NanoBodyBuilder2` for a single heavy chain.
+    """
+    declared = str(row.get(LIGAND_TYPE_COLUMN, "") or "").strip()
+    if not declared or fold_heading(declared) != fold_heading(LigandType.ANTIBODY.value):
+        return ""
+    chains = sequence_chains(row.get(LIGAND_SEQUENCE_COLUMN, ""))
+    return ANTIBODY_SINGLE_DOMAIN if len(chains) == 1 else ANTIBODY_CONVENTIONAL
 
 
 def required_ligand_columns(ligand_type: LigandType) -> tuple:

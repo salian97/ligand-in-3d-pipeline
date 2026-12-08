@@ -58,9 +58,58 @@ class ExampleDatabaseTest(unittest.TestCase):
         )
 
     def test_routing_is_reported_per_backend(self):
-        """The antibody goes to HADDOCK3 and everything else to Boltz-2 --
-        the same routing table a real run would use."""
-        self.assertEqual(self.report.backends, {"boltz": 10, "haddock3": 1})
+        """Everything goes to Boltz-2 -- including the antibody, because the
+        example is cAb-Lys3, a camelid VHH.
+
+        That is not an accident of the fixture, it is the routing decision
+        working: a single-domain antibody has no light chain, so ProABC-2
+        cannot produce the restraints HADDOCK3 would need, and the row goes
+        to Boltz-2 instead. A paired antibody in the same column would go to
+        HADDOCK3 -- see AntibodyRoutingTest in tests/test_connectors.py, and
+        the nanobody case in tests/test_pipeline_smoke.py which asserts the
+        same thing on real Stage A grouping.
+        """
+        self.assertEqual(self.report.backends, {"boltz": 11})
+
+    def test_the_antibody_split_is_reported_not_just_applied(self):
+        """A user whose nanobody went to Boltz-2 should see why in the report,
+        rather than having to read the routing table to find out."""
+        self.assertEqual(self.report.antibody_formats, {"single_domain": 1})
+
+    def test_the_printed_report_names_the_antibody_format(self):
+        from ln3d_pipeline.check import render
+
+        text = "\n".join(render(self.report))
+        self.assertIn("single-domain", text)
+        self.assertIn("boltz", text, "the per-backend counts say where it went")
+
+    def test_the_format_line_does_not_claim_a_backend(self):
+        """It used to print "conventional -> HADDOCK3" flatly.
+
+        That stopped being true when routing became information-conditional:
+        a conventional antibody goes to HADDOCK3 only when its row knows an
+        epitope, and to Boltz-2 otherwise. A report that states the old rule
+        is worse than one that states none, because people act on it.
+        """
+        from ln3d_pipeline.check import render
+
+        for line in render(self.report):
+            if "antibodies" in line and "of those are" in line:
+                self.assertNotIn("HADDOCK3", line)
+
+    def test_an_unusable_epitope_is_reported_not_dropped(self):
+        """A single-domain row naming an epitope has supplied information the
+        run will ignore. Saying so is the point: silently ignoring supplied
+        information is the failure mode this pipeline keeps finding."""
+        from ln3d_pipeline.check import CheckReport, render
+
+        report = CheckReport(source="x", rows_read=1, would_run=1)
+        report.ligand_types = {"antibody": 1}
+        report.backends = {"boltz": 1}
+        report.antibody_formats = {"single_domain": 1}
+        report.unused_epitopes = 1
+        text = "\n".join(render(report))
+        self.assertIn("will NOT be used", text)
 
     def test_conformer_work_is_counted_per_ligand_not_per_pair(self):
         self.assertEqual(self.report.unique_small_molecules, 6)
