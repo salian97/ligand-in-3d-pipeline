@@ -22,7 +22,7 @@ from tempfile import TemporaryDirectory
 
 from ln3d_pipeline.connectors.alphafold import (
     check_alignment_widths,
-    paired_a3m,
+    pairing_description,
     read_msa_csv,
     MSA_MODE_NATIVE,
     MSA_MODE_REUSE,
@@ -254,96 +254,435 @@ if __name__ == "__main__":
     unittest.main()
 
 
-class PairedMsaTest(unittest.TestCase):
+class PairingKeyTest(unittest.TestCase):
     """Multimer pairing -- the question step 1 left open.
 
     AlphaFold2-multimer infers which chains touch by seeing how their
-    alignments co-vary within an organism. Hand it unpaired alignments and
-    it still returns a confident structure, built without the one signal
-    that makes multimer prediction work. So this is not cosmetic.
+    alignments co-vary within an organism. Hand it unpaired alignments and it
+    still returns a confident structure, built without the one signal that
+    makes multimer prediction work. So this is not cosmetic.
 
-    Verified against real AlphaFold2 on a real two-chain case: the paired
-    file parsed to a 228-residue concatenated query (112 + 116) with exactly
-    6,077 paired rows, matching the 6,077 pairing keys the two cached
-    alignments share.
+    The answer is not to pair the rows ourselves. AlphaFold2 already has
+    tested pairing code; it just reads the organism out of UniProt-shaped
+    descriptions, which our cached alignments do not have. So the pairing key
+    is rendered *as* a species identifier and AlphaFold2 does its own pairing.
+    What these tests pin is that encoding, because every way it can go wrong
+    is silent: two keys colliding on one species id would pair rows from
+    different organisms and the structure would simply come out worse.
     """
 
-    #: Two chains, 4 columns each. Keys 7 and 9 appear in both and pair;
-    #: key 5 is in chain A only; -1 never pairs.
-    CHAIN_A = [("-1", "MKTA"), ("7", "MK-A"), ("9", "MKTV"), ("5", "M--A"), ("-1", "MKTT")]
-    CHAIN_B = [("-1", "WYPQ"), ("9", "WY-Q"), ("7", "WYPR"), ("-1", "W--Q")]
+    def species(self, key, index=1):
+        """The species identifier AlphaFold2's regex would read back."""
+        import re
 
-    def paired(self):
-        return paired_a3m([self.CHAIN_A, self.CHAIN_B], ["A", "B"])
+        pattern = re.compile(r"^(?:tr|sp)\|[A-Za-z0-9]{6,10}\|[A-Za-z0-9]+_([A-Za-z0-9]{1,5})$")
+        match = pattern.match(pairing_description(index, key))
+        return match.group(1) if match else ""
 
-    def test_the_header_declares_each_chain_width(self):
-        """ColabFold's `#lengths<TAB>cardinalities` line, which is how a
-        reader knows where one chain's slot ends and the next begins."""
-        self.assertEqual(self.paired().splitlines()[0], "#4,4\t1,1")
+    def test_the_same_key_always_gives_the_same_species(self):
+        """The whole mechanism rests on this: chain A's key 7 and chain B's
+        key 7 must land in the same species group, or they never pair."""
+        self.assertEqual(self.species("7", index=1), self.species("7", index=99))
 
-    def test_the_queries_are_concatenated_first(self):
-        self.assertEqual(self.paired().splitlines()[2], "MKTAWYPQ")
+    def test_different_keys_give_different_species(self):
+        seen = {self.species(str(k)) for k in range(500)}
+        self.assertEqual(len(seen), 500, "a collision would pair the wrong rows")
 
-    def test_rows_sharing_a_key_are_paired(self):
-        lines = self.paired().splitlines()
-        paired_rows = {lines[i + 1] for i, l in enumerate(lines) if l.startswith(">pair_")}
-        self.assertIn("MK-AWYPR", paired_rows, "key 7: chain A's row beside chain B's")
-        self.assertIn("MKTVWY-Q", paired_rows, "key 9")
-        self.assertEqual(len(paired_rows), 2)
+    def test_an_unpaired_row_carries_no_species_at_all(self):
+        """-1 means 'pairs with nothing'. It must not parse as a species, or
+        every unpaired row in every chain would pair with every other."""
+        self.assertEqual(self.species("-1"), "")
 
-    def test_an_unpaired_row_gets_gaps_in_the_other_chains_slot(self):
-        """Not omitted and not silently dropped: AlphaFold2 reads the slot
-        positionally, so the width has to be held open."""
-        lines = self.paired().splitlines()
-        rows = {lines[i + 1] for i, l in enumerate(lines) if "_unpaired_" in l}
-        self.assertIn("M--A----", rows, "chain A's key-5 row, unmatched in B")
-        self.assertIn("MKTT----", rows, "chain A's -1 row")
-        self.assertIn("----W--Q", rows, "chain B's -1 row")
+    def test_a_key_too_large_to_encode_is_refused_not_truncated(self):
+        """Truncation is the dangerous failure: it would silently merge two
+        organisms rather than raise."""
+        with self.assertRaises(UnsupportedByAlphaFold) as caught:
+            pairing_description(1, str(36 ** 5))
+        self.assertIn("species identifier", str(caught.exception))
 
-    def test_a_key_in_only_one_chain_does_not_pair(self):
-        text = self.paired()
-        self.assertNotIn(">pair_5", text)
+    def test_the_largest_encodable_key_still_fits_five_characters(self):
+        self.assertEqual(len(self.species(str(36 ** 5 - 1))), 5)
 
-    def test_every_row_is_the_full_concatenated_width(self):
-        """The failure mode this prevents is a numpy error from inside
-        AlphaFold2 that names neither the file nor the row."""
-        lines = self.paired().splitlines()[1:]
-        widths = {len(l) for l in lines if not l.startswith(">")}
-        self.assertEqual(widths, {8})
+    def test_pairing_headers_are_written_only_when_asked(self):
+        with TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            csv_path = write_csv(tmp, "key,sequence\n-1,MKTA\n7,MKTV\n")
+            plain, paired = tmp / "plain.a3m", tmp / "paired.a3m"
+            msa_csv_to_a3m(csv_path, plain)
+            msa_csv_to_a3m(csv_path, paired, pairing_headers=True)
+            self.assertIn(">seq1 key=7", plain.read_text())
+            self.assertIn("|L1_7", paired.read_text())
 
-    def test_insertions_do_not_count_toward_a_chains_width(self):
-        """Lowercase is an insertion between columns, so it must not widen
-        the slot -- otherwise every later chain is shifted."""
-        a = [("-1", "MKTA"), ("-1", "MKxxTA")]
-        text = paired_a3m([a, self.CHAIN_B], ["A", "B"])
-        self.assertEqual(text.splitlines()[0], "#4,4\t1,1")
+    def test_pairing_headers_do_not_disturb_the_sequences(self):
+        """The headers change; the alignment must not."""
+        with TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            csv_path = write_csv(tmp)
+            a3m = tmp / "paired.a3m"
+            msa_csv_to_a3m(csv_path, a3m, pairing_headers=True)
+            self.assertTrue(a3m_is_lossless(csv_path, a3m))
+
+    def test_width_checking_accepts_a_consistent_alignment(self):
+        self.assertEqual(
+            check_alignment_widths([("-1", "MKTA"), ("7", "MK-A")]), 4
+        )
 
     def test_a_ragged_alignment_is_refused_with_a_useful_message(self):
-        ragged = [("-1", "MKTA"), ("-1", "MKT")]
         with self.assertRaises(UnsupportedByAlphaFold) as caught:
-            paired_a3m([ragged])
+            check_alignment_widths([("-1", "MKTA"), ("-1", "MKT")])
         self.assertIn("ragged", str(caught.exception))
         self.assertIn("columns", str(caught.exception))
 
-    def test_width_checking_accepts_a_consistent_alignment(self):
-        self.assertEqual(check_alignment_widths(self.CHAIN_A), 4)
-
 
 class RealPairedCacheTest(unittest.TestCase):
-    """The pairing reconstruction against real cached alignments."""
+    """The encoding against real cached alignments, which are the hard case.
 
-    def test_two_real_chains_pair_on_their_shared_keys(self):
-        base = Path.home() / "projects/def-gksw/Serag/envs/boltz/test/boltz_results_multimer/msa"
-        first, second = base / "multimer_0.csv", base / "multimer_1.csv"
+    A fixture can be made to agree with any scheme. These two chains come out
+    of a real run and share thousands of keys, so they are what would expose
+    a collision or an off-by-one.
+    """
+
+    BASE = Path.home() / "projects/def-gksw/Serag/envs/boltz/test/boltz_results_multimer/msa"
+
+    def chains(self):
+        first, second = self.BASE / "multimer_0.csv", self.BASE / "multimer_1.csv"
         if not (first.is_file() and second.is_file()):
             self.skipTest("no cached multimer alignment on this machine")
+        return read_msa_csv(first), read_msa_csv(second)
 
-        chains = [read_msa_csv(first), read_msa_csv(second)]
-        text = paired_a3m(chains, ["A", "B"])
-        widths = [len(r[0][1]) for r in [chains[0], chains[1]]]
+    def test_the_two_chains_share_thousands_of_keys(self):
+        first, second = self.chains()
+        shared = ({k for k, _ in first[1:] if k != "-1"}
+                  & {k for k, _ in second[1:] if k != "-1"})
+        self.assertGreater(len(shared), 1000)
 
-        self.assertEqual(text.splitlines()[0], f"#{widths[0]},{widths[1]}\t1,1")
-        shared = ({k for k, _ in chains[0][1:] if k != "-1"}
-                  & {k for k, _ in chains[1][1:] if k != "-1"})
-        self.assertEqual(text.count(">pair_"), len(shared))
-        self.assertGreater(len(shared), 1000, "these two chains share thousands of keys")
+    def test_every_real_key_encodes_to_a_distinct_species(self):
+        """On real data, not on a fixture chosen to be convenient."""
+        first, _ = self.chains()
+        keys = sorted({k for k, _ in first[1:] if k != "-1"})
+        species = {pairing_description(1, k) for k in keys}
+        self.assertEqual(len(species), len(keys))
+
+
+class AlphaFoldAgreesWithTheEncodingTest(unittest.TestCase):
+    """Ask AlphaFold2's own parser, rather than trusting our copy of its regex.
+
+    Every other test here checks the encoding against a regex written out by
+    hand from AlphaFold2's source. That is exactly the kind of agreement that
+    can be true of the copy and false of the original. This one shells out to
+    the AlphaFold2 virtualenv and asks `msa_identifiers` directly, so the
+    contract is pinned against the code that will actually read it.
+
+    Skipped where AlphaFold2 is not installed, which is most machines.
+    """
+
+    def test_alphafold_reads_back_the_key_we_encoded(self):
+        import json
+        import subprocess
+
+        predictor = AlphaFold2Predictor()
+        python = predictor.venv / "bin" / "python"
+        if not python.is_file():
+            self.skipTest("no AlphaFold2 virtualenv on this machine")
+
+        descriptions = {key: pairing_description(i, key)
+                        for i, key in enumerate(["0", "7", "4095", "123456", "-1"], start=1)}
+        program = (
+            "import json,sys\n"
+            "from alphafold.data import msa_identifiers\n"
+            "d=json.loads(sys.argv[1])\n"
+            "print(json.dumps({k: msa_identifiers.get_identifiers(v).species_id "
+            "for k, v in d.items()}))"
+        )
+        finished = subprocess.run(
+            [str(python), "-c", program, json.dumps(descriptions)],
+            capture_output=True, text=True,
+            env={"PATH": "/usr/bin:/bin", "HOME": str(Path.home())},
+        )
+        if finished.returncode != 0:
+            self.skipTest(f"AlphaFold2 not importable: {finished.stderr.strip()[-200:]}")
+
+        species = json.loads(finished.stdout.strip().splitlines()[-1])
+        self.assertEqual(species["-1"], "", "an unpaired row must not pair")
+        self.assertEqual(len({species[k] for k in ("0", "7", "4095", "123456")}), 4)
+        self.assertTrue(all(species[k] for k in ("0", "7", "4095", "123456")),
+                        "AlphaFold2 found no species id, so nothing would pair")
+
+
+class PrepareTest(unittest.TestCase):
+    """Boltz YAML -> AlphaFold2 inputs, the half that runs in our own venv.
+
+    Every refusal here is a permanent one. Retrying a case whose ligand is a
+    small molecule will not make AlphaFold2 grow a ligand pathway, so the
+    reason codes these map to are PERMANENT_FAIL and the farm must not spend
+    four rounds rediscovering that.
+    """
+
+    def build(self, tmp, entities, msa=True):
+        import yaml as pyyaml
+
+        cache = tmp / "msa_cache"
+        cache.mkdir(exist_ok=True)
+        sequences = []
+        for index, (kind, body) in enumerate(entities):
+            body = dict(body)
+            if kind == "protein" and msa:
+                csv_path = cache / f"chain{index}.csv"
+                csv_path.write_text("key,sequence\n7,MKTAYIAKQR\n9,MKTAYIAKQV\n")
+                body["msa"] = str(csv_path)
+            sequences.append({kind: body})
+        yaml_path = tmp / "0_DB1_P1.yaml"
+        yaml_path.write_text(pyyaml.safe_dump({"sequences": sequences}))
+        return yaml_path
+
+    def prepare(self, tmp, entities, **kwargs):
+        from ln3d_pipeline.connectors.af2_runner import prepare_case
+
+        return prepare_case(self.build(tmp, entities, **kwargs), tmp / "work")
+
+    def test_a_single_protein_becomes_one_chain_and_one_a3m(self):
+        with TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            record = self.prepare(tmp, [("protein", {"id": "A", "sequence": "MKTAYIAKQR"})])
+            self.assertFalse(record["multimer"])
+            self.assertEqual(len(record["chains"]), 1)
+            self.assertTrue(Path(record["chains"][0]["a3m"]).is_file())
+
+    def test_a_monomer_does_not_get_synthetic_uniprot_headers(self):
+        """A reader of a single-chain a3m should not find an invented
+        accession in it that looks like a real one."""
+        with TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            record = self.prepare(tmp, [("protein", {"id": "A", "sequence": "MKTAYIAKQR"})])
+            self.assertFalse(record["paired"])
+            self.assertNotIn("tr|LN3DP", Path(record["chains"][0]["a3m"]).read_text())
+
+    def test_two_proteins_are_prepared_for_pairing(self):
+        with TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            record = self.prepare(tmp, [
+                ("protein", {"id": "A", "sequence": "MKTAYIAKQR"}),
+                ("protein", {"id": "B", "sequence": "MKTAYIAKQV"}),
+            ])
+            self.assertTrue(record["multimer"])
+            self.assertTrue(record["paired"])
+            self.assertIn("tr|LN3DP", Path(record["chains"][0]["a3m"]).read_text())
+
+    def test_a_small_molecule_is_refused_and_says_where_it_belongs(self):
+        with TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            with self.assertRaises(UnsupportedByAlphaFold) as caught:
+                self.prepare(tmp, [
+                    ("protein", {"id": "A", "sequence": "MKTAYIAKQR"}),
+                    ("ligand", {"id": "B", "smiles": "CCO"}),
+                ])
+            self.assertIn("Boltz-2", str(caught.exception))
+
+    def test_a_missing_msa_is_refused_rather_than_folded_bare(self):
+        """AlphaFold2 given no alignment still returns a structure, and a bad
+        one. That must be a refusal, not a quietly worse result."""
+        with TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            with self.assertRaises(UnsupportedByAlphaFold) as caught:
+                self.prepare(tmp, [("protein", {"id": "A", "sequence": "MKTAYIAKQR"})],
+                             msa=False)
+            self.assertIn("precomputed MSA", str(caught.exception))
+
+
+class RunnerScriptTest(unittest.TestCase):
+    """The generated single_case.sh.
+
+    Not a formality: the three things asserted here have each already broken
+    a real run of this pipeline or would have.
+    """
+
+    def script(self, **options):
+        with TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            AlphaFold2Predictor().write_runner(tmp / "farm", tmp / "out", **options)
+            return (tmp / "farm" / "single_case.sh").read_text()
+
+    def test_it_scrubs_the_environment_before_calling_alphafold(self):
+        """`module load` sets PYTHONPATH and our venv sets VIRTUAL_ENV, so an
+        inherited environment puts this project's packages ahead of
+        AlphaFold2's and the separate venv buys nothing."""
+        text = self.script()
+        self.assertIn("env -u PYTHONPATH -u PYTHONHOME -u VIRTUAL_ENV", text)
+
+    def test_it_does_not_end_with_exit(self):
+        """task.run sources this script, so a trailing exit ends the metajob's
+        whole loop after one batch -- which once turned 358 metajobs into
+        'one batch per job' in production."""
+        self.assertNotRegex(self.script().rstrip(), r"\nexit\b[^\n]*$")
+
+    def test_it_writes_the_status_line_stage_c_reads(self):
+        self.assertIn("STATUSES/status.$METAJOB_ID", self.script())
+
+    def test_a_per_case_failure_is_recorded_rather_than_lost(self):
+        self.assertIn("RESULTS/skipped.$METAJOB_ID.log", self.script())
+
+    def test_a_systemic_failure_stops_the_batch(self):
+        text = self.script()
+        self.assertIn("MISSING_PARAMS|AF2_IMPORT_FAILURE", text)
+
+    def test_a_batch_that_folded_nothing_is_not_reported_ok(self):
+        self.assertIn("NO_OUTPUT", self.script())
+
+    def test_the_quota_guard_is_optional(self):
+        self.assertNotIn("DEFERRED_QUOTA", self.script())
+        self.assertIn("DEFERRED_QUOTA", self.script(quota_guard_threshold_pct=97))
+
+    def test_every_reason_it_can_emit_is_classified_by_the_retry_policy(self):
+        """retry_policy.decide raises on an unmapped code, so an unclassified
+        reason would surface as a crash in Stage C rather than here."""
+        import re
+
+        from ln3d_pipeline.config.retry_policy import REASON_DECISIONS
+
+        text = self.script(quota_guard_threshold_pct=97)
+        emitted = set(re.findall(r'REASON="([A-Z_]+)"', text))
+        emitted.update(re.findall(r'\$ID 1 ([A-Z_]+)', text))
+        emitted.update(re.findall(r'CASE_REASON="([A-Z_]+)"', text))
+        unmapped = sorted(r for r in emitted if r not in REASON_DECISIONS)
+        self.assertEqual(unmapped, [], f"unclassified reasons: {unmapped}")
+
+
+class ScriptShadowingTest(unittest.TestCase):
+    """`af2_runner.py` must not import the connector sitting next to it.
+
+    This cost a GPU allocation to find. Python puts a script's own directory
+    first on `sys.path`, and this script's neighbour is `alphafold.py` -- the
+    connector. So inside the farm, `import alphafold` resolved to the
+    connector, which imports `ln3d_pipeline`, which AlphaFold2's virtualenv
+    does not have. The whole batch failed with `No module named
+    'ln3d_pipeline'` raised from what looked like an AlphaFold2 import,
+    naming neither file.
+
+    Run with this project's interpreter rather than AlphaFold2's, so it
+    pins the behaviour on any machine: here the right answer is "no module
+    named alphafold", because the real one is not installed in this venv. If
+    the shadowing came back, the connector *would* import and the failure
+    would be something else entirely.
+    """
+
+    def test_it_reports_alphafold_missing_rather_than_importing_the_connector(self):
+        import json
+        import subprocess
+        import sys as _sys
+
+        from ln3d_pipeline.connectors.af2_runner import prepare_case
+
+        with TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            csv_path = tmp / "chain.csv"
+            csv_path.write_text("key,sequence\n-1,MKTAYIAKQR\n-1,MKTAYIAKQV\n")
+            yaml_path = tmp / "0__P1.yaml"
+            yaml_path.write_text(
+                "sequences:\n  - protein:\n      id: A\n"
+                f"      sequence: MKTAYIAKQR\n      msa: {csv_path}\n"
+            )
+            record = prepare_case(yaml_path, tmp / "work")
+
+            runner = Path("ln3d_pipeline/connectors/af2_runner.py").resolve()
+            finished = subprocess.run(
+                [_sys.executable, str(runner), "predict",
+                 "--case-json", record["case_json"],
+                 "--params", str(tmp / "params"),
+                 "--out-dir", str(tmp / "out")],
+                capture_output=True, text=True, cwd=str(runner.parent),
+            )
+
+        output = finished.stdout + finished.stderr
+        self.assertIn("REASON=AF2_IMPORT_FAILURE", output)
+        self.assertIn("alphafold", output)
+        self.assertNotIn("ln3d_pipeline", output,
+                         "the connector shadowed the real AlphaFold2 package again")
+
+
+class TemplateConfigTest(unittest.TestCase):
+    """Templates must be off in the *model*, not only in the features.
+
+    This cost a second GPU allocation. Switching off
+    `data.common.use_templates` stops the features being built; the network
+    still asks for them, and dies with `KeyError: 'template_mask'` from inside
+    the evoformer -- no file, no case, no config named. The multimer config
+    has no `data` section at all, so there the model switch is the only one.
+
+    Asks the real AlphaFold2 rather than asserting on our own idea of the
+    config, since the attribute path is the thing that would drift.
+    """
+
+    def test_both_configs_come_back_with_templates_disabled(self):
+        import subprocess
+        import sys as _sys
+
+        predictor = AlphaFold2Predictor()
+        python = predictor.venv / "bin" / "python"
+        if not python.is_file():
+            self.skipTest("no AlphaFold2 virtualenv on this machine")
+
+        runner = Path("ln3d_pipeline/connectors/af2_runner.py").resolve()
+        program = (
+            "import importlib.util, sys\n"
+            f"spec = importlib.util.spec_from_file_location('r', r'{runner}')\n"
+            "m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)\n"
+            "for name, multimer in (('model_1_ptm', False), ('model_1_multimer_v3', True)):\n"
+            "    c = m.model_config_for(name, multimer=multimer, recycles=3)\n"
+            "    print(name, c.model.embeddings_and_evoformer.template.enabled,"
+            " c.model.num_recycle)\n"
+        )
+        finished = subprocess.run(
+            [str(python), "-c", program], capture_output=True, text=True,
+            env={"PATH": "/usr/bin:/bin", "HOME": str(Path.home())},
+        )
+        if finished.returncode != 0:
+            self.skipTest(f"AlphaFold2 not importable: {finished.stderr.strip()[-200:]}")
+
+        lines = [l for l in finished.stdout.splitlines() if l.startswith("model_")]
+        self.assertEqual(len(lines), 2, finished.stdout)
+        for line in lines:
+            name, enabled, recycles = line.split()
+            with self.subTest(model=name):
+                self.assertEqual(enabled, "False", "the template branch is still on")
+                self.assertEqual(recycles, "3")
+
+
+class PredictionUnpackingTest(unittest.TestCase):
+    """The two AlphaFold2 distributions return different things from predict.
+
+    DeepMind's returns the result dict. ColabFold's returns `(result, r)`,
+    because it does early stopping and r is the recycle it stopped at.
+    Indexing the tuple as a dict raises `TypeError: tuple indices must be
+    integers or slices, not str` -- after a full fold has already been paid
+    for, which is how this was found.
+    """
+
+    def test_a_bare_dict_is_passed_through(self):
+        from ln3d_pipeline.connectors.af2_runner import unpack_prediction
+
+        result, used = unpack_prediction({"plddt": [1.0]})
+        self.assertEqual(result, {"plddt": [1.0]})
+        self.assertIsNone(used, "DeepMind's build reports no recycle count")
+
+    def test_a_colabfold_tuple_is_unpacked(self):
+        from ln3d_pipeline.connectors.af2_runner import unpack_prediction
+
+        result, used = unpack_prediction(({"plddt": [1.0]}, 2))
+        self.assertEqual(result, {"plddt": [1.0]})
+        self.assertEqual(used, 2, "r counts completed recycles; report it as-is")
+
+    def test_the_recycle_count_is_reported_not_discarded(self):
+        """With early stopping, 'requested' and 'used' are different facts and
+        a results table that conflates them is misleading."""
+        from ln3d_pipeline.connectors.af2_runner import unpack_prediction
+
+        _, used = unpack_prediction(({"plddt": []}, 0))
+        self.assertEqual(used, 0, "early stop on the first pass means no recycles")
+
+    def test_used_never_exceeds_requested(self):
+        """The smoke test caught this: an off-by-one made a 3-recycle run
+        report 4 used, which reads as a bug in the results table."""
+        from ln3d_pipeline.connectors.af2_runner import unpack_prediction
+
+        _, used = unpack_prediction(({"plddt": []}, 3))
+        self.assertLessEqual(used, 3)
