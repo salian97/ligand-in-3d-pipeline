@@ -1,0 +1,354 @@
+"""
+Check an input database without running anything.
+
+    ln3dp-check my_pairs.xlsx
+    python -m ln3d_pipeline.check my_pairs.xlsx          # equivalent
+    ln3dp-check 'mysql+pymysql://user@host/drugbank' --sql-query extract.sql
+
+Answers one question: **if I started a run with this file, what would
+happen?** How many pairs would be modelled, how many would be dropped and
+why, which backend each would go to, and whether anything is wrong with the
+file itself. It reads the source, writes nothing outside a temporary
+directory it then deletes, and takes seconds.
+
+Why this exists as its own command: until now the only way to find out that
+400 rows carry unreadable SMILES was to start a real run, which creates a run
+directory, generates every YAML and computes conformer ensembles before
+saying so. For a large or unfamiliar database that is a slow and littered way
+to ask a cheap question.
+
+**It reuses the real Stage A chain rather than reimplementing the rules.**
+Same `load_source`, same InChI conversion, same type resolution, same
+`apply_filters`, same routing table. A checker with its own copy of the rules
+would drift from the pipeline and then confidently report the wrong answer --
+which is worse than having no checker, because people would trust it.
+
+Exit codes, so this is usable in a script:
+
+    0   at least one pair would be modelled
+    1   nothing would be modelled, or the input is unusable as it stands
+"""
+
+import argparse
+import sys
+from collections import Counter, defaultdict
+from dataclasses import dataclass, field
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from typing import Dict, List, Optional, Tuple
+
+from ln3d_pipeline.config import cluster_settings
+from ln3d_pipeline.parsers import load_source, order_columns, redact
+from ln3d_pipeline.run_ledger import RunLedger
+from ln3d_pipeline.schema import (
+    LIGAND_ID_COLUMN,
+    LIGAND_TYPE_COLUMN,
+    TARGET_ID_COLUMN,
+    TARGET_SEQUENCE_COLUMN,
+    resolve_ligand_type,
+)
+
+#: How many example identifiers to show per drop reason. Enough to go and
+#: look at one, not enough to bury the summary.
+EXAMPLES_PER_REASON = 3
+
+
+@dataclass
+class CheckReport:
+    """What a check found. Structured so tests assert on values, not on
+    printed text, and so another tool could consume it."""
+
+    source: str
+    rows_read: int = 0
+    would_run: int = 0
+    distinct_targets: int = 0
+    distinct_ligands: int = 0
+
+    ligand_types: Dict[str, int] = field(default_factory=dict)
+    backends: Dict[str, int] = field(default_factory=dict)
+    unroutable: Dict[str, int] = field(default_factory=dict)
+
+    #: reason -> (count, example "ligand/target" identifiers)
+    dropped: Dict[str, Tuple[int, List[str]]] = field(default_factory=dict)
+
+    smiles_from_inchi: int = 0
+    unreadable_inchi: int = 0
+
+    #: Protein lengths, for the cost question. Sequence length drives both
+    #: runtime and peak memory, so a summary without it hides the thing that
+    #: decides whether a run fits.
+    longest_target: int = 0
+    median_target: int = 0
+    over_length: int = 0
+
+    duplicate_pairs: int = 0
+    unique_small_molecules: int = 0
+
+    problems: List[str] = field(default_factory=list)
+
+    @property
+    def usable(self) -> bool:
+        return self.would_run > 0 and not self.problems
+
+
+def check(source, *, sql_query: Optional[str] = None,
+          use_ledger: bool = True) -> CheckReport:
+    """Run the Stage A chain against `source` and report, writing nothing.
+
+    The temporary directory exists because BoltzYAMLGenerator reads its input
+    from a path -- it is an implementation detail of reuse, not a place
+    anything is kept. Nothing is generated inside it: the walk stops short of
+    `generator.generate()`, which is the expensive part.
+    """
+    from ln3d_pipeline.filtering import apply_filters, fill_smiles_from_inchi
+    from ln3d_pipeline.framework.config import BoltzConfig
+    from ln3d_pipeline.framework.yaml_generator import BoltzYAMLGenerator
+    from ln3d_pipeline.schema import (
+        LIGAND_CCD_COLUMN,
+        LIGAND_SEQUENCE_COLUMN,
+        LIGAND_SMILES_COLUMN,
+    )
+
+    report = CheckReport(source=redact(str(source)))
+
+    try:
+        frame = load_source(source, query=sql_query)
+    except Exception as exc:  # noqa: BLE001 - the message is the deliverable
+        report.problems.append(f"could not read the input: {exc}")
+        return report
+
+    report.rows_read = len(frame)
+    if report.rows_read == 0:
+        report.problems.append("the input has no rows")
+        return report
+
+    frame, report.smiles_from_inchi, report.unreadable_inchi = fill_smiles_from_inchi(frame)
+
+    resolved = [resolve_ligand_type(row) for row in frame.to_dict("records")]
+    frame[LIGAND_TYPE_COLUMN] = [t.value if t is not None else "" for t in resolved]
+    frame = order_columns(frame)
+    report.ligand_types = dict(Counter(t.value if t else "(undetermined)" for t in resolved))
+
+    # Duplicates are worth naming before anything else: the ledger is keyed on
+    # (ligand, target), so a file with the same pair twice silently models it
+    # once and the row counts stop adding up.
+    pairs = list(zip(frame.get(LIGAND_ID_COLUMN, []), frame.get(TARGET_ID_COLUMN, [])))
+    report.duplicate_pairs = len(pairs) - len(set(pairs))
+
+    with TemporaryDirectory() as tmp:
+        work = Path(tmp)
+        input_csv = work / "input.csv"
+        frame.to_csv(input_csv, index=False)
+
+        config = BoltzConfig(
+            input_csv=str(input_csv), output_dir=str(work), yaml_output_dir="yamls",
+            protein_id_column=TARGET_ID_COLUMN, protein_seq_column=TARGET_SEQUENCE_COLUMN,
+            ligand_id_column=LIGAND_ID_COLUMN, ligand_smiles_column=LIGAND_SMILES_COLUMN,
+            ligand_type_column=LIGAND_TYPE_COLUMN,
+            ligand_sequence_column=LIGAND_SEQUENCE_COLUMN,
+            ligand_ccd_column=LIGAND_CCD_COLUMN,
+            enable_msa=False, verbose=False,
+        )
+
+        # "Ignore the ledger" is an *empty* ledger, not a missing one.
+        # apply_filters requires a real RunLedger and calls is_settled on it;
+        # passing None raises inside the filter, which this function would
+        # then report as though the input were at fault. A RunLedger pointed
+        # at a path that does not exist loads no rows and settles nothing,
+        # which is the behaviour wanted here and keeps the code path
+        # identical to a real run's.
+        ledger_path = (
+            cluster_settings.RUN_LEDGER_PATH if use_ledger else work / "no_ledger.csv"
+        )
+
+        try:
+            generator = BoltzYAMLGenerator(config).load_data().filter_data()
+            apply_filters(
+                generator.data_processor,
+                max_protein_length=cluster_settings.MAX_PROTEIN_LENGTH,
+                run_ledger=RunLedger(ledger_path),
+            )
+        except Exception as exc:  # noqa: BLE001
+            report.problems.append(str(exc))
+            return report
+
+        _summarise_drops(generator.data_processor, report)
+        survivors = generator.data_processor.get_data()
+
+    _summarise_survivors(survivors, report)
+    return report
+
+
+def _summarise_drops(data_processor, report: CheckReport) -> None:
+    grouped: Dict[str, List[str]] = defaultdict(list)
+    for entry in data_processor.dropped_log:
+        row = entry["row"]
+        grouped[entry["reason"]].append(
+            f"{row.get(LIGAND_ID_COLUMN, '?')}/{row.get(TARGET_ID_COLUMN, '?')}"
+        )
+    report.dropped = {
+        reason: (len(ids), ids[:EXAMPLES_PER_REASON])
+        for reason, ids in sorted(grouped.items(), key=lambda kv: -len(kv[1]))
+    }
+
+
+def _summarise_survivors(frame, report: CheckReport) -> None:
+    from ln3d_pipeline.connectors import route_for
+
+    report.would_run = len(frame)
+    if report.would_run == 0:
+        return
+
+    report.distinct_targets = frame[TARGET_ID_COLUMN].nunique()
+    report.distinct_ligands = frame[LIGAND_ID_COLUMN].nunique()
+
+    backends: Counter = Counter()
+    unroutable: Counter = Counter()
+    for ligand_type, count in Counter(frame[LIGAND_TYPE_COLUMN].fillna("")).items():
+        predictor = route_for(ligand_type)
+        if predictor is None:
+            unroutable[ligand_type or "(undetermined)"] += count
+        else:
+            backends[predictor.name] += count
+    report.backends = dict(backends)
+    report.unroutable = dict(unroutable)
+    if unroutable:
+        report.problems.append(
+            "no backend handles ligand type(s): " + ", ".join(sorted(unroutable))
+        )
+
+    lengths = sorted(len(str(s)) for s in frame[TARGET_SEQUENCE_COLUMN].fillna(""))
+    if lengths:
+        report.longest_target = lengths[-1]
+        report.median_target = lengths[len(lengths) // 2]
+        report.over_length = sum(
+            1 for n in lengths if n > cluster_settings.MAX_PROTEIN_LENGTH
+        )
+
+    small = frame[frame[LIGAND_TYPE_COLUMN] == "small_molecule"]
+    report.unique_small_molecules = small[LIGAND_ID_COLUMN].nunique() if len(small) else 0
+
+
+def render(report: CheckReport) -> List[str]:
+    """The report as printable lines."""
+    lines = [f"Ln3DP input check: {report.source}", ""]
+
+    if report.problems and report.rows_read == 0:
+        lines += ["  " + p for p in report.problems]
+        return lines
+
+    lines.append(f"  {report.rows_read:>8} rows read")
+    lines.append(f"  {report.would_run:>8} would be modelled")
+    if report.would_run:
+        lines.append(
+            f"           across {report.distinct_targets} targets "
+            f"and {report.distinct_ligands} ligands"
+        )
+    lines.append("")
+
+    if report.ligand_types:
+        lines.append("Ligand types found")
+        for name, count in sorted(report.ligand_types.items(), key=lambda kv: -kv[1]):
+            lines.append(f"  {count:>8}  {name}")
+        lines.append("")
+
+    if report.backends or report.unroutable:
+        lines.append("Where they would be sent")
+        for name, count in sorted(report.backends.items(), key=lambda kv: -kv[1]):
+            lines.append(f"  {count:>8}  {name}")
+        for name, count in sorted(report.unroutable.items()):
+            lines.append(f"  {count:>8}  {name}  -- NO BACKEND HANDLES THIS")
+        lines.append("")
+
+    if report.dropped:
+        total = sum(n for n, _ in report.dropped.values())
+        lines.append(f"Dropped before modelling ({total} rows)")
+        for reason, (count, examples) in report.dropped.items():
+            lines.append(f"  {count:>8}  {reason}")
+            if examples:
+                lines.append(f"            e.g. {', '.join(examples)}")
+        lines.append("")
+
+    if report.would_run:
+        lines.append("Cost drivers")
+        lines.append(
+            f"  target sequence length: median {report.median_target}, "
+            f"longest {report.longest_target}"
+            f"  (limit {cluster_settings.MAX_PROTEIN_LENGTH})"
+        )
+        if report.unique_small_molecules:
+            lines.append(
+                f"  conformer ensembles to build: {report.unique_small_molecules} "
+                f"(one per unique small molecule, not per pair)"
+            )
+        lines.append("")
+
+    notes = []
+    if report.smiles_from_inchi:
+        notes.append(f"{report.smiles_from_inchi} SMILES were derived from InChI")
+    if report.unreadable_inchi:
+        notes.append(f"{report.unreadable_inchi} InChI strings could not be read")
+    if report.duplicate_pairs:
+        notes.append(
+            f"{report.duplicate_pairs} duplicate ligand/target pairs "
+            f"(each would be modelled once)"
+        )
+    if report.over_length:
+        notes.append(f"{report.over_length} targets exceed the length limit")
+    if notes:
+        lines.append("Worth knowing")
+        lines += [f"  - {n}" for n in notes]
+        lines.append("")
+
+    if report.problems:
+        lines.append("Problems")
+        lines += [f"  - {p}" for p in report.problems]
+        lines.append("")
+
+    lines.append(
+        "This input is ready to run." if report.usable
+        else "This input would not produce a usable run as it stands."
+    )
+    return lines
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        description="Check an input database without running anything.",
+        epilog="Exits 0 if at least one pair would be modelled, 1 otherwise.",
+    )
+    parser.add_argument("source", help="Input file (.csv/.tsv/.json/.xml/.xlsx) or a database URL")
+    parser.add_argument("--sql-query", default=None, help="SQL file, when source is a database URL")
+    parser.add_argument(
+        "--ignore-ledger", action="store_true",
+        help="Count pairs already settled in previous runs as runnable",
+    )
+    parser.add_argument(
+        "--filtered-out", type=Path, default=None,
+        help="Also write the full list of dropped rows to this CSV",
+    )
+    args = parser.parse_args()
+
+    report = check(args.source, sql_query=args.sql_query, use_ledger=not args.ignore_ledger)
+    print("\n".join(render(report)))
+
+    if args.filtered_out and report.dropped:
+        _write_dropped(report, args.filtered_out)
+        print(f"\nFull list of dropped rows: {args.filtered_out}")
+
+    return 0 if report.would_run else 1
+
+
+def _write_dropped(report: CheckReport, path: Path) -> None:
+    import csv
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "w", newline="") as f:
+        writer = csv.writer(f)
+        writer.writerow(["reason", "count", "examples"])
+        for reason, (count, examples) in report.dropped.items():
+            writer.writerow([reason, count, "; ".join(examples)])
+
+
+if __name__ == "__main__":
+    sys.exit(main())
