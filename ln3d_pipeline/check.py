@@ -84,6 +84,13 @@ class CheckReport:
     duplicate_pairs: int = 0
     unique_small_molecules: int = 0
 
+    #: Set only with --online. compound -> list of fields that disagree with
+    #: PubChem. Advisory: a disagreement is a fact about the database and a
+    #: curation decision for whoever maintains it, so it never makes an input
+    #: "unusable" and never appears in `problems`.
+    metadata_disagreements: Dict[str, List[str]] = field(default_factory=dict)
+    compounds_checked: int = 0
+
     problems: List[str] = field(default_factory=list)
 
     @property
@@ -92,7 +99,7 @@ class CheckReport:
 
 
 def check(source, *, sql_query: Optional[str] = None,
-          use_ledger: bool = True) -> CheckReport:
+          use_ledger: bool = True, online: bool = False) -> CheckReport:
     """Run the Stage A chain against `source` and report, writing nothing.
 
     The temporary directory exists because BoltzYAMLGenerator reads its input
@@ -176,7 +183,36 @@ def check(source, *, sql_query: Optional[str] = None,
         survivors = generator.data_processor.get_data()
 
     _summarise_survivors(survivors, report)
+    if online and report.would_run:
+        _cross_check_metadata(survivors, report)
     return report
+
+
+def _cross_check_metadata(frame, report: CheckReport) -> None:
+    """Compare declared ligand chemistry against PubChem (section 2.2).
+
+    Opt-in, because it costs one request per distinct compound while every
+    other check here costs nothing. Failures are swallowed: an unreachable
+    service means this input simply was not cross-checked, which must not
+    turn a usable database into an unusable one.
+    """
+    try:
+        from ln3d_pipeline.connectors.metadata import check_frame
+    except ImportError:
+        return
+
+    try:
+        findings = check_frame(frame)
+    except Exception as exc:  # noqa: BLE001
+        report.problems.append(f"(advisory) PubChem cross-check unavailable: {exc}")
+        return
+
+    report.compounds_checked = len(findings)
+    report.metadata_disagreements = {
+        compound: [c.field for c in checks if c.is_problem]
+        for compound, checks in findings.items()
+        if any(c.is_problem for c in checks)
+    }
 
 
 def _summarise_drops(data_processor, report: CheckReport) -> None:
@@ -300,6 +336,20 @@ def render(report: CheckReport) -> List[str]:
         lines += [f"  - {n}" for n in notes]
         lines.append("")
 
+    if report.compounds_checked:
+        lines.append("Cross-checked against PubChem")
+        disagreeing = len(report.metadata_disagreements)
+        lines.append(f"  {report.compounds_checked:>8} distinct compounds looked up")
+        lines.append(f"  {disagreeing:>8} disagree with PubChem on at least one field")
+        for compound, fields in list(report.metadata_disagreements.items())[:5]:
+            lines.append(f"            {compound}: {', '.join(fields)}")
+        if disagreeing:
+            lines.append(
+                "            (advisory -- what to do about these is a curation"
+                " decision, so nothing was changed)"
+            )
+        lines.append("")
+
     if report.problems:
         lines.append("Problems")
         lines += [f"  - {p}" for p in report.problems]
@@ -324,12 +374,19 @@ def main() -> int:
         help="Count pairs already settled in previous runs as runnable",
     )
     parser.add_argument(
+        "--online", action="store_true",
+        help="Also cross-check ligand chemistry against PubChem. Needs internet, "
+             "so a login node rather than a compute node. One request per "
+             "distinct compound.",
+    )
+    parser.add_argument(
         "--filtered-out", type=Path, default=None,
         help="Also write the full list of dropped rows to this CSV",
     )
     args = parser.parse_args()
 
-    report = check(args.source, sql_query=args.sql_query, use_ledger=not args.ignore_ledger)
+    report = check(args.source, sql_query=args.sql_query,
+                   use_ledger=not args.ignore_ledger, online=args.online)
     print("\n".join(render(report)))
 
     if args.filtered_out and report.dropped:
