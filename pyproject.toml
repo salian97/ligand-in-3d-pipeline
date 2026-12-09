@@ -102,6 +102,11 @@ dev = ["pytest>=8"]
 # deliberately does not do -- see ln3d_pipeline/doctor.py.
 ln3dp-doctor = "ln3d_pipeline.doctor:main"
 ln3dp-check = "ln3d_pipeline.check:main"
+# Projects what a dataset will cost before committing to it. The half that
+# matters most needs no compute at all: "this run exceeds your file quota at
+# about case 244,750 of 400,000" is arithmetic, and it is the failure that
+# actually stops large runs here.
+ln3dp-estimate = "ln3d_pipeline.estimate:main"
 
 [project.urls]
 Homepage = "https://github.com/salian97/ligand-in-3d-pipeline"
