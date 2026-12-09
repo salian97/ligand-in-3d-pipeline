@@ -160,6 +160,16 @@ def resolve_backend(ligand_type, requested: str = "",
     candidates = predictors_for(ligand_type)
     requested = (requested or "").strip()
 
+    # No ligand type at all means no ligand: fold the target on its own.
+    # Routing it to the default backend is right because that is literally
+    # what Boltz-2 does with a single chain, and because by the time a row
+    # reaches routing, filtering has already dropped the other thing an
+    # empty type could mean -- a ligand that was named but never described.
+    if not str(ligand_type or "").strip() and not requested:
+        default = PREDICTORS.get(DEFAULT_BACKEND)
+        if default is not None:
+            return default, ""
+
     if requested:
         chosen = PREDICTORS.get(requested)
         if chosen is None:
