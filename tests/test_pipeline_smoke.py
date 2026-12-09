@@ -710,3 +710,143 @@ class ApoCaseIdentityTest(unittest.TestCase):
         case = parse_case_stem("12__a1b2c3d4e5f6a7b8")
         self.assertTrue(case.is_apo)
         self.assertEqual(case.target_id, "a1b2c3d4e5f6a7b8")
+
+
+class ApoFoldThroughStageATest(unittest.TestCase):
+    """A row with no ligand folds its target alone.
+
+    The single most basic thing Boltz-2 does, and the pipeline could not
+    express it: build_complex refused a case with no ligand, and every row
+    had to carry a ligand representation.
+    """
+
+    TARGET = "MKVLWAALLVTFLAGCAKAKAVLVPVLYLLVCAAGL"
+
+    def setUp(self):
+        self._tmp = TemporaryDirectory()
+        self.work = Path(self._tmp.name)
+        self._saved = (cs.STATE_DIR, cs.RUN_LEDGER_PATH, cs.GENERATE_CONFORMERS)
+        cs.STATE_DIR = self.work / "state"
+        cs.RUN_LEDGER_PATH = cs.STATE_DIR / "run_ledger.csv"
+        cs.GENERATE_CONFORMERS = False
+
+    def tearDown(self):
+        (cs.STATE_DIR, cs.RUN_LEDGER_PATH, cs.GENERATE_CONFORMERS) = self._saved
+        self._tmp.cleanup()
+
+    def _input(self, rows, header):
+        path = self.work / "input.csv"
+        with open(path, "w", newline="") as handle:
+            writer = csv.writer(handle)
+            writer.writerow(header)
+            writer.writerows(rows)
+        return path
+
+    def test_a_row_with_no_ligand_produces_a_case(self):
+        from ln3d_pipeline.generate_yamls import run as stage_a_run
+
+        source = self._input(
+            [["", "", "", "P00001", self.TARGET]],
+            ["Ligand ID", "Ligand Type", "Ligand SMILES", "Target ID",
+             "Target Sequence"],
+        )
+        run_dir = self.work / "run"
+        stage_a_run(run_dir, source, generate_conformers=False)
+
+        written = sorted((run_dir / "yamls").rglob("*.yaml"))
+        self.assertEqual(len(written), 1, "the apo row must produce one case")
+
+    def test_the_case_is_named_with_an_empty_ligand_slot(self):
+        from ln3d_pipeline.generate_yamls import run as stage_a_run
+        from ln3d_pipeline.schema import parse_case_stem
+
+        source = self._input(
+            [["", "", "", "P00001", self.TARGET]],
+            ["Ligand ID", "Ligand Type", "Ligand SMILES", "Target ID",
+             "Target Sequence"],
+        )
+        run_dir = self.work / "run"
+        stage_a_run(run_dir, source, generate_conformers=False)
+
+        stem = next((run_dir / "yamls").rglob("*.yaml")).stem
+        case = parse_case_stem(stem)
+        self.assertIsNotNone(case, f"{stem!r} must parse back")
+        self.assertTrue(case.is_apo)
+        self.assertEqual(case.target_id, "P00001")
+
+    def test_the_case_carries_the_target_and_no_affinity(self):
+        import yaml
+        from ln3d_pipeline.generate_yamls import run as stage_a_run
+
+        source = self._input(
+            [["", "", "", "P00001", self.TARGET]],
+            ["Ligand ID", "Ligand Type", "Ligand SMILES", "Target ID",
+             "Target Sequence"],
+        )
+        run_dir = self.work / "run"
+        stage_a_run(run_dir, source, generate_conformers=False)
+
+        case = yaml.safe_load(next((run_dir / "yamls").rglob("*.yaml")).read_text())
+        self.assertEqual(len(case["sequences"]), 1)
+        self.assertNotIn("properties", case, "no binder, so no affinity block")
+
+    def test_a_named_but_undescribed_ligand_is_still_an_error(self):
+        """The distinction that keeps this safe. A row naming a ligand it
+        does not describe is a mistake -- somebody meant to supply one and
+        it went missing -- while a row naming none is a fold request."""
+        from ln3d_pipeline.generate_yamls import run as stage_a_run
+
+        # A valid companion row, so the run completes and the assertion is
+        # about the bad row rather than about an input where everything was
+        # dropped -- which Stage A refuses outright, for good reason.
+        source = self._input(
+            [["DB00001", "", "", "P00001", self.TARGET],
+             ["DB2", "small_molecule", "CC(=O)Oc1ccccc1C(=O)O", "P00002", self.TARGET]],
+            ["Ligand ID", "Ligand Type", "Ligand SMILES", "Target ID",
+             "Target Sequence"],
+        )
+        run_dir = self.work / "run"
+        stage_a_run(run_dir, source, generate_conformers=False)
+
+        stems = [p.stem for p in (run_dir / "yamls").rglob("*.yaml")]
+        self.assertEqual(len(stems), 1, "only the valid row may produce a case")
+        self.assertIn("DB2", stems[0],
+                      "a named-but-undescribed ligand must not silently "
+                      "become an apo fold")
+
+    def test_an_ordinary_row_still_needs_its_ligand(self):
+        """Relaxing the rule must not relax it for rows that do have a
+        ligand type declared."""
+        from ln3d_pipeline.generate_yamls import run as stage_a_run
+
+        source = self._input(
+            [["DB1", "small_molecule", "", "P00001", self.TARGET],
+             ["DB2", "small_molecule", "CC(=O)Oc1ccccc1C(=O)O", "P00002", self.TARGET]],
+            ["Ligand ID", "Ligand Type", "Ligand SMILES", "Target ID",
+             "Target Sequence"],
+        )
+        run_dir = self.work / "run"
+        stage_a_run(run_dir, source, generate_conformers=False)
+
+        stems = [p.stem for p in (run_dir / "yamls").rglob("*.yaml")]
+        self.assertEqual(len(stems), 1)
+        self.assertIn("DB2", stems[0],
+                      "a declared small molecule with no SMILES is still an "
+                      "error, not an apo fold")
+
+    def test_an_apo_row_and_a_normal_row_can_share_an_input(self):
+        from ln3d_pipeline.generate_yamls import run as stage_a_run
+        from ln3d_pipeline.schema import parse_case_stem
+
+        source = self._input(
+            [["", "", "", "P00001", self.TARGET],
+             ["DB1", "small_molecule", "CC(=O)Oc1ccccc1C(=O)O", "P00002", self.TARGET]],
+            ["Ligand ID", "Ligand Type", "Ligand SMILES", "Target ID",
+             "Target Sequence"],
+        )
+        run_dir = self.work / "run"
+        stage_a_run(run_dir, source, generate_conformers=False)
+
+        cases = [parse_case_stem(p.stem) for p in (run_dir / "yamls").rglob("*.yaml")]
+        self.assertEqual(len(cases), 2)
+        self.assertEqual(sorted(c.is_apo for c in cases), [False, True])

@@ -79,6 +79,19 @@ REQUIRED_COLUMNS = [
     TARGET_SEQUENCE_COLUMN,
 ]
 
+#: What every *row* must actually fill in, as opposed to what the table must
+#: have a column for. The two differ for exactly one reason: a row may
+#: legitimately have **no ligand at all** -- folding one partner on its own,
+#: which is both an apo request and how a docking case gets coordinates.
+#:
+#: `Ligand ID` stays in REQUIRED_COLUMNS so a table missing the column
+#: entirely is still rejected up front, which catches a genuinely wrong file
+#: rather than letting every row fail one at a time.
+ROW_REQUIRED_COLUMNS = [
+    TARGET_ID_COLUMN,
+    TARGET_SEQUENCE_COLUMN,
+]
+
 
 class LigandType(str, Enum):
     """How a ligand should be modelled, which decides its route through the
