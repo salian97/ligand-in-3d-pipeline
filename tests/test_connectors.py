@@ -150,18 +150,53 @@ class RegistryTest(unittest.TestCase):
 
     def test_a_backend_without_a_runner_refuses_rather_than_borrowing_one(self):
         """The latent bug this closes: build_farm used to write Boltz-2's
-        batch script whatever backend it was given."""
+        batch script whatever backend it was given, so a farm for another
+        tool would have run `boltz predict` and reported success for a batch
+        in which nothing of its own had run.
+
+        Tested against a backend that genuinely has no runner. HADDOCK3 was
+        the example until it got one; using a registered backend here would
+        make this test quietly stop checking anything the day that backend
+        was finished.
+        """
+        from ln3d_pipeline.connectors.base import FarmResources, Predictor
+        from ln3d_pipeline.prepare_farm import build_farm
+
+        class Unfinished(Predictor):
+            name = "unfinished"
+            farm_prefix = "unfinished_farm"
+
+            def resources(self):
+                return FarmResources(cpus_per_task=1, mem="1G",
+                                     runtime="1:00:00", gpu_spec=None)
+
+        with TemporaryDirectory() as tmp:
+            run_dir = Path(tmp)
+            (run_dir / "yamls" / "0000").mkdir(parents=True)
+            (run_dir / "yamls" / "0000" / "0_L1_T1.yaml").write_text("sequences: []\n")
+            with self.assertRaises(NotImplementedError):
+                build_farm(run_dir / "round_1" / "unfinished_farm", run_dir / "yamls",
+                           run_dir / "out", predictor=Unfinished(),
+                           subdir_names=["0000"])
+
+    def test_haddock3_now_writes_its_own_runner(self):
+        """The counterpart: it used to raise, and no longer does."""
         from ln3d_pipeline.prepare_farm import build_farm
 
         with TemporaryDirectory() as tmp:
             run_dir = Path(tmp)
             (run_dir / "yamls" / "0000").mkdir(parents=True)
             (run_dir / "yamls" / "0000" / "0_L1_T1.yaml").write_text("sequences: []\n")
-            with self.assertRaises(NotImplementedError) as caught:
-                build_farm(run_dir / "round_1" / "haddock3_farm", run_dir / "yamls",
-                           run_dir / "out", predictor=PREDICTORS["haddock3"],
-                           subdir_names=["0000"])
-            self.assertIn("HADDOCK3", str(caught.exception))
+            build_farm(run_dir / "round_1" / "haddock3_farm", run_dir / "yamls",
+                       run_dir / "out", predictor=PREDICTORS["haddock3"],
+                       subdir_names=["0000"])
+            script = (run_dir / "round_1" / "haddock3_farm" / "single_case.sh").read_text()
+
+        self.assertIn("haddock3_runner.py", script)
+        self.assertNotIn("boltz predict", script,
+                         "it must not have inherited Boltz-2's invocation")
+        self.assertIn("STATUSES/status.$METAJOB_ID", script,
+                      "the entire contract with Stage C")
 
     def test_boltz_still_writes_the_script_it_always_did(self):
         """Wrapping an eight-year-old shell script behind an interface must

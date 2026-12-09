@@ -103,6 +103,51 @@ def restraint_spec(paratope: Sequence[int],
     ]
 
 
+def antibody_restraint_spec(paratope_by_chain: dict,
+                            antigen_active: Sequence[int] = (),
+                            antigen_passive: Sequence[int] = (),
+                            antigen_chain: str = "C") -> list:
+    """A restraint spec for an antibody whose paratope spans several chains.
+
+    A paired antibody occupies two chains, so `restraint_spec`'s single
+    `antibody_chain` cannot describe it -- and the antigen then cannot be
+    chain B either, because B is the light chain. Each antibody chain
+    becomes its own restraint block targeting the antigen, and the antigen
+    targets all of them.
+
+    Getting this wrong is not loud. Naming one antibody chain would simply
+    drop the other chain's paratope, and HADDOCK3 would dock a half-restrained
+    antibody without complaint.
+    """
+    blocks, antibody_ids = [], []
+    for index, (chain, residues) in enumerate(sorted(paratope_by_chain.items()), start=1):
+        residues = sorted({int(r) for r in residues})
+        if not residues:
+            continue
+        antibody_ids.append(index)
+        blocks.append({"id": index, "chain": chain, "active": residues,
+                       "passive": [], "target": []})
+    if not blocks:
+        raise RestraintsUnavailable(
+            "no paratope residues on any antibody chain, so there is nothing "
+            "to drive the docking"
+        )
+
+    antigen_id = len(blocks) + 1
+    active = sorted({int(r) for r in antigen_active})
+    passive = sorted({int(r) for r in antigen_passive})
+    if not active and not passive:
+        raise RestraintsUnavailable(
+            "the antigen has neither an epitope nor an accessible surface to "
+            "restrain against; HADDOCK3 would have nothing to aim at"
+        )
+    for block in blocks:
+        block["target"] = [antigen_id]
+    blocks.append({"id": antigen_id, "chain": antigen_chain, "active": active,
+                   "passive": passive, "target": antibody_ids})
+    return blocks
+
+
 def write_ambig_tbl(spec, tbl_path, venv=None) -> Path:
     """Render a restraint spec to an `ambig.tbl` with HADDOCK3's own tool.
 
@@ -160,8 +205,6 @@ class Haddock3Predictor(Predictor):
     # but write_runner below still raises, and it is called once per farm
     # during Stage B, so one such row would kill an entire run. ln3dp-check
     # reads this and refuses the input before any work is done.
-    runner_implemented = False
-
     # HADDOCK3 docks coordinates; it does not fold. This is what holds its
     # farm behind the folding farms in Stage B.
     produces_structures_for_docking = False
@@ -171,19 +214,122 @@ class Haddock3Predictor(Predictor):
         return Path(cluster_settings.HADDOCK3_VENV).expanduser()
 
     def write_runner(self, farm_dir, out_dir, **options) -> None:
-        """Not written yet -- this is the remainder of Phase 15.
+        """Write HADDOCK3's `single_case.sh` into `farm_dir`.
 
-        Raising beats inheriting Boltz-2's script, which is what happened
-        before backends wrote their own: a HADDOCK3 farm was handed a
-        `boltz predict` runner and would have docked nothing while reporting
-        success for the batch.
+        Per case rather than per directory, like AlphaFold2's and unlike
+        Boltz-2's: there is no batch mode to amortise, and a docking run is
+        long enough that one failure should not take its neighbours with it.
+
+        **Simpler than AlphaFold2's runner in the way that matters.**
+        HADDOCK3 is a command-line program, so the whole case runs in this
+        project's interpreter and shells out -- no second interpreter, and
+        so no `env -u` dance to keep two numpys apart.
+
+        The structures this docks were produced by a *different farm*, on
+        GPUs, which Stage B holds this farm behind with `afterok`. A case
+        whose coordinates are missing fails with NO_STRUCTURE rather than
+        docking nothing and reporting success.
         """
-        raise NotImplementedError(
-            "HADDOCK3's farm runner is not implemented yet. Antibody cases "
-            "cannot be submitted until it is; see Phase 15 step 2. It also "
-            "needs prepared PDB structures and an ambiguous-restraints file, "
-            "neither of which the YAML path produces."
-        )
+        farm_dir = Path(farm_dir)
+        runner = Path(__file__).resolve().parent / "haddock3_runner.py"
+        out_dir = Path(out_dir)
+        run_dir = out_dir.parent.parent if out_dir.name else out_dir
+        cache = options.get("structure_cache") or (run_dir / "structures")
+        input_csv = options.get("input_csv") or (run_dir / "input.csv")
+        resources = self.resources()
+
+        quota_threshold = options.get("quota_guard_threshold_pct")
+        if quota_threshold is not None:
+            quota_open = f'''
+# Quota guard: live inode usage, not a cached site quota report. A docking
+# run writes thousands of models; dying mid-write is worse than deferring.
+INODE_PCT=`df --output=ipcent {out_dir} 2>/dev/null | tail -1 | tr -dc '0-9'`
+if [ -n "$INODE_PCT" ] && [ "$INODE_PCT" -ge {quota_threshold} ]; then
+  echo "Case $ID: deferred - inode usage at ${{INODE_PCT}}% (>= {quota_threshold}%)" >> LOGS/log.$METAJOB_ID
+  echo $ID 1 DEFERRED_QUOTA >> STATUSES/status.$METAJOB_ID
+else
+'''
+            quota_close = "\nfi\n"
+        else:
+            quota_open = ""
+            quota_close = ""
+
+        script = f'''#!/bin/bash
+# A single case = one directory of antibody-antigen YAMLs, docked with
+# HADDOCK3. Generated by ln3d_pipeline.connectors.antibody.
+
+TABLE1=$1
+i1=$2
+
+if test -z $N_cases
+  then
+  N_cases=`cat "$TABLE1" | wc -l`
+  fi
+
+if test $i1 -lt 1 -o $i1 -gt $N_cases
+  then
+  exit
+  fi
+
+LINE=`sed -n ${{i1}}p $TABLE1`
+ID=`echo "$LINE" | cut -d" " -f1`
+SUBDIR=`echo "$LINE" | cut -d" " -f2-`
+SUBDIR_NAME=`basename "$SUBDIR"`
+
+METAJOB_ID=${{SLURM_ARRAY_JOB_ID}}_${{SLURM_ARRAY_TASK_ID}}
+
+mkdir -p LOGS RESULTS STATUSES
+
+echo "Case $ID: docking directory $SUBDIR with HADDOCK3"
+{quota_open}
+WORK_DIR={out_dir}/$SUBDIR_NAME
+N_DOCKED=0
+STATUS=0
+REASON="OK"
+LAST_REASON=""
+
+for YAML_FILE in "$SUBDIR"/*.yaml; do
+  [ -e "$YAML_FILE" ] || continue
+  STEM=`basename "$YAML_FILE" .yaml`
+
+  DOCK_OUT=$( python3 {runner} \\
+      --yaml "$YAML_FILE" \\
+      --input-csv {input_csv} \\
+      --cache {cache} \\
+      --work-dir "$WORK_DIR" \\
+      --results-csv RESULTS/results.$METAJOB_ID.csv \\
+      --sampling {int(options.get("sampling", 1000))} \\
+      --select {int(options.get("select", 200))} \\
+      --ncores {resources.cpus_per_task} 2>&1 )
+  DOCK_STATUS=$?
+  echo "$DOCK_OUT" >> LOGS/log.$METAJOB_ID
+
+  if [ $DOCK_STATUS -eq 0 ]; then
+    N_DOCKED=$((N_DOCKED + 1))
+  else
+    CASE_REASON=`echo "$DOCK_OUT" | grep -o 'REASON=[A-Z_]*' | head -1 | cut -d= -f2`
+    [ -z "$CASE_REASON" ] && CASE_REASON="EXCEPTION"
+    echo -e "$STEM\\t$CASE_REASON" >> RESULTS/skipped.$METAJOB_ID.log
+    LAST_REASON="$CASE_REASON"
+  fi
+done
+
+# A batch that docked nothing is a failure even though the loop exited
+# cleanly: without this it would be recorded OK and never retried.
+if [ $STATUS -eq 0 ] && [ $N_DOCKED -eq 0 ]; then
+  STATUS=1
+  if [ -n "$LAST_REASON" ]; then REASON="$LAST_REASON"; else REASON="NO_OUTPUT"; fi
+fi
+
+echo $ID $STATUS $REASON >> STATUSES/status.$METAJOB_ID
+{quota_close}
+# Deliberately no trailing "exit": task.run invokes this script with
+# `source`, so an exit here would end task.run's own loop after one batch.
+'''
+        farm_dir.mkdir(parents=True, exist_ok=True)
+        path = farm_dir / "single_case.sh"
+        path.write_text(script)
+        path.chmod(0o755)
 
     def resources(self) -> FarmResources:
         # gpu_spec stays None. HADDOCK3's docking modules are CPU-parallel --

@@ -479,12 +479,19 @@ class UnimplementedBackendTest(unittest.TestCase):
     a row to HADDOCK3.
     """
 
-    def test_haddock3_declares_that_it_cannot_run_yet(self):
+    def test_every_registered_backend_can_now_run(self):
+        """HADDOCK3 was the exception until its runner landed.
+
+        The mechanism stays: a future backend that is routable before it is
+        runnable sets runner_implemented = False and ln3dp-check refuses
+        inputs that reach it, rather than letting a run die at Stage B after
+        Stage A has written every YAML.
+        """
         from ln3d_pipeline.connectors import PREDICTORS
 
-        self.assertFalse(PREDICTORS["haddock3"].runner_implemented)
-        self.assertTrue(PREDICTORS["boltz"].runner_implemented)
-        self.assertTrue(PREDICTORS["alphafold2"].runner_implemented)
+        for name, predictor in PREDICTORS.items():
+            with self.subTest(backend=name):
+                self.assertTrue(predictor.runner_implemented)
 
     def test_an_epitope_row_makes_the_input_unusable_rather_than_ready(self):
         import csv as _csv
@@ -503,9 +510,12 @@ class UnimplementedBackendTest(unittest.TestCase):
             report = check(source, use_ledger=False)
 
         self.assertEqual(report.backends.get("haddock3"), 1,
-                         "the epitope must still route it to HADDOCK3")
-        self.assertFalse(report.usable, "but the input must not be called ready")
+                         "the epitope must route it to HADDOCK3")
         self.assertTrue(
+            report.usable,
+            f"the docking route is implemented now; got {report.problems}",
+        )
+        self.assertFalse(
             any("cannot run yet" in p for p in report.problems),
-            f"the reason must be stated; got {report.problems}",
+            "the unimplemented-backend guard must no longer fire for HADDOCK3",
         )
