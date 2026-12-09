@@ -9,7 +9,10 @@ those are opposite failures and both are expensive hours into a run.
     python -m unittest tests.test_msa_provider -v
 """
 
+import sys
+import types
 import unittest
+from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import mock
@@ -17,6 +20,28 @@ from unittest import mock
 from ln3d_pipeline import msa
 from ln3d_pipeline.config import cluster_settings as cs
 from ln3d_pipeline.framework.msa_handler import msa_key, precomputed_msa_path
+
+
+@contextmanager
+def fake_boltz(compute_msa):
+    """Stand in for `boltz.main`, which is not installed everywhere.
+
+    Boltz is not a declared dependency of this project -- it is installed
+    separately, from the Alliance wheelhouse on a cluster (see
+    docs/environment.md) -- so CI runs these tests on a machine without it.
+    Patching the real module would therefore fail to import before it could
+    fail a test.
+
+    Planting the module instead works because `ColabFoldProvider` imports
+    `compute_msa` lazily *inside* the call, for exactly this reason, and a
+    lazy import resolves through `sys.modules`. The provider's own code
+    runs unchanged either way.
+    """
+    main = types.ModuleType("boltz.main")
+    main.compute_msa = compute_msa
+    package = sys.modules.get("boltz") or types.ModuleType("boltz")
+    with mock.patch.dict(sys.modules, {"boltz": package, "boltz.main": main}):
+        yield
 
 
 class SettingsFixture(unittest.TestCase):
@@ -172,9 +197,7 @@ class ColabFoldScratchTest(SettingsFixture):
         return provider, fake_compute_msa
 
     def _run(self, provider, fake, cache):
-        import boltz.main
-
-        with mock.patch.object(boltz.main, "compute_msa", fake):
+        with fake_boltz(fake):
             return provider.compute({"k1": "MKV"}, cache, workers=1)
 
     def test_the_scratch_directory_is_gone_after_success(self):
@@ -215,8 +238,6 @@ class PackingCallbackTest(SettingsFixture):
     def test_on_complete_fires_per_alignment_on_the_calling_thread(self):
         import threading
 
-        import boltz.main
-
         cache = self.work / "cache"
         provider = msa.ColabFoldProvider(retries=1)
         seen, threads = [], set()
@@ -229,7 +250,7 @@ class PackingCallbackTest(SettingsFixture):
             threads.add(threading.current_thread().name)
             path.unlink()          # as the real packer does
 
-        with mock.patch.object(boltz.main, "compute_msa", fake_compute_msa):
+        with fake_boltz(fake_compute_msa):
             result = provider.compute(
                 {"k1": "A", "k2": "B", "k3": "C"}, cache, workers=3, on_complete=pack
             )
@@ -246,8 +267,6 @@ class PackingCallbackTest(SettingsFixture):
     def test_a_failed_pack_becomes_that_sequences_failure(self):
         """Not the pass's. An alignment that cannot be stored is one bad
         sequence, and the other few thousand are still good."""
-        import boltz.main
-
         provider = msa.ColabFoldProvider(retries=1)
 
         def fake_compute_msa(data, target_id, msa_dir, **kwargs):
@@ -257,7 +276,7 @@ class PackingCallbackTest(SettingsFixture):
             if key == "k2":
                 raise OSError("database is locked")
 
-        with mock.patch.object(boltz.main, "compute_msa", fake_compute_msa):
+        with fake_boltz(fake_compute_msa):
             result = provider.compute(
                 {"k1": "A", "k2": "B"}, self.work / "cache", workers=2, on_complete=pack
             )
