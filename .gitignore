@@ -10,3 +10,8 @@ state/
 # Per-run working directories belong on scratch (config.cluster_settings.RUNS_ROOT),
 # never inside the repo -- this just guards against an accidental local override.
 runs/
+
+# SLURM job output. Stages now write into <run_dir>/logs/ (see
+# slurm_utils._log_destination and bin/submit_pipeline.sh), but a job
+# submitted by hand from the repo root still lands here.
+slurm-*.out

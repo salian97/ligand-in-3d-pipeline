@@ -10,6 +10,33 @@ from typing import List, Optional
 _JOBID_RE = re.compile(r"Submitted batch job (\d+)")
 
 
+def _log_destination(script_path, args, overrides) -> List[str]:
+    """`["-o", "<run_dir>/logs/<stage>-%j.out"]`, or nothing.
+
+    Without this, SLURM writes `slurm-<jobid>.out` into whatever directory
+    the submission happened in -- which for the chained Stage C and D jobs
+    is the repository root, so a clone accumulates a stray file per job and
+    the logs end up nowhere near the run that produced them.
+
+    Derived from `--run-dir` rather than configured, because every stage
+    this submits already takes one and the run directory is exactly where
+    the log belongs. Silent no-op when there is no `--run-dir` (nothing to
+    derive from) or when a caller passed its own `-o` (theirs wins).
+    """
+    args = list(args or [])
+    if any(flag in ("-o", "--output") for flag in overrides):
+        return []
+    if "--run-dir" not in args:
+        return []
+    run_dir = Path(args[args.index("--run-dir") + 1])
+    logs = run_dir / "logs"
+    try:
+        logs.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        return []  # unwritable run dir is the stage's problem to report, not ours
+    return ["-o", str(logs / f"{Path(script_path).stem}-%j.out")]
+
+
 def submit_sbatch(
     script_path: Path,
     args: Optional[List[str]] = None,
@@ -36,7 +63,9 @@ def submit_sbatch(
     cmd = ["sbatch"]
     if dependency_job_ids:
         cmd.append(f"--dependency={dependency_type}:{':'.join(dependency_job_ids)}")
-    cmd.extend(sbatch_overrides or [])
+    overrides = list(sbatch_overrides or [])
+    overrides.extend(_log_destination(script_path, args, overrides))
+    cmd.extend(overrides)
     cmd.append(str(script_path))
     cmd.extend(args or [])
 

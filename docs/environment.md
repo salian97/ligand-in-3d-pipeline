@@ -76,6 +76,96 @@ python -m ln3d_pipeline.framework.farm_status boltz2_farm/
 
 See `docs/framework.md` for the framework's own documentation.
 
+## Configuring a deployment
+
+Every value in `ln3d_pipeline/config/cluster_settings.py` that differs
+between deployments is read from the environment, with the committed value
+as the default. That is deliberate: the file in git stays a correct, public
+template, and your own deployment never shows as a dirty working tree.
+
+**Three of the defaults are placeholders and a run will fail or misbehave
+until you set them**, which is the first thing to do on a new machine:
+
+```sh
+export LN3DP_SLURM_ACCOUNT=def-yourpi_gpu
+export LN3DP_MAIL_USER=you@your-institution.ca
+export LN3DP_VENV_PATH=$HOME/path/to/your/venv     # must actually exist
+```
+
+`ln3dp-doctor` reports what is set and what is missing, and
+`python -m ln3d_pipeline.print_settings` prints the values any run would
+actually use — worth checking before a long job rather than after.
+
+### Deployment
+
+| Variable | Default | Notes |
+|---|---|---|
+| `LN3DP_SLURM_ACCOUNT` | `your-slurm-account` | **Placeholder.** Charge a GPU job to a `_gpu` account |
+| `LN3DP_MAIL_USER` | `you@example.com` | **Placeholder.** Where failure notifications go |
+| `LN3DP_MAIL_TYPE` | `ALL` | Any `sbatch --mail-type` value; `NONE` to silence |
+| `LN3DP_VENV_PATH` | `~/envs/drugbank-in-3d` | **Placeholder.** Sourced by every job script |
+
+### Scheduler resources (Boltz-2 farm)
+
+Sized for production runs of full-length targets. A small test should lower
+them — asking for 250 GB to fold a handful of short sequences queues behind
+work that genuinely needs it, for no benefit.
+
+| Variable | Default |
+|---|---|
+| `LN3DP_GPU_SPEC` | `h100:1` |
+| `LN3DP_CPUS_PER_TASK` | `14` |
+| `LN3DP_MEM_PER_TASK` | `250G` |
+| `LN3DP_RUNTIME_FARM_JOB` | `2:00:00` |
+
+Note that Slurm reads `G` as 1024 MB, not 1000 MB, so `64G` is 65536 MB. It
+says so in a `sbatch: NOTE:` line that is easy to skim past.
+
+### Scale: where files go
+
+Both default to off, and a run large enough to need one needs both. See
+"Large runs" in the README, and `ln3dp-estimate` for the arithmetic on a
+given dataset.
+
+| Variable | Default | Effect |
+|---|---|---|
+| `LN3DP_OUTPUT_FORMAT` | `files` | `sqlite` or `zip` puts structures in one container instead of one file each |
+| `LN3DP_MATERIALIZE_INPUTS` | unset | `1` makes each batch rebuild its YAMLs in `$SLURM_TMPDIR`, and packs the MSA cache too |
+
+### Optional backends
+
+Only needed if you route cases to them; `ln3dp-doctor` reports which are
+installed.
+
+| Variable | Default |
+|---|---|
+| `LN3DP_HADDOCK3_VENV` | `~/envs/haddock3` |
+| `LN3DP_HADDOCK3_CPUS` / `_MEM` / `_RUNTIME` | `16` / `32G` / `12:00:00` |
+| `LN3DP_PROABC2_VENV` | `~/envs/proabc2` |
+| `LN3DP_PROABC2_IMAGE` | `~/containers/proabc-2.sif` |
+| `LN3DP_ALPHAFOLD2_VENV` | `~/envs/alphafold2` |
+| `LN3DP_ALPHAFOLD2_PARAMS` | `~/alphafold2_params` |
+| `LN3DP_ALPHAFOLD2_DATABASES` | `/cvmfs/bio.data.computecanada.ca/content/databases/Core/alphafold2_dbs/2024_01` |
+| `LN3DP_ALPHAFOLD2_CPUS` / `_MEM` / `_RUNTIME` / `_GPU` | `8` / `64G` / `4:00:00` / `h100:1` |
+
+### Database credentials
+
+Never put a password in a connection string: on a shared machine it is
+visible in `ps` and lands in shell history.
+
+| Variable | Notes |
+|---|---|
+| `LN3DP_DB_PASSWORD` | Read directly |
+| `LN3DP_DB_PASSWORD_FILE` | Path to a `0600` file holding it |
+
+> **Not yet environment-driven**, and worth knowing before you go looking:
+> `RUNS_ROOT`, `MAX_PROTEIN_LENGTH`, `QUOTA_GUARD_THRESHOLD_PCT`,
+> `MEM_PER_TASK_OOM_RETRY`, the non-farm stage runtimes, and the conformer
+> settings. These still require editing the file. A config-file layer that
+> subsumes all of it in one pass is planned rather than adding variables one
+> at a time, which is how a settings module ends up half environment-driven
+> with no way to tell which half.
+
 ## Notes on testing against a real farm
 
 - `submit.run N` (META mode) submits as a single Slurm array job, and
