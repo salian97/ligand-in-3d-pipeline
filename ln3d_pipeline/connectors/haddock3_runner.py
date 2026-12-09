@@ -104,6 +104,31 @@ def read_structure_list(path) -> List[dict]:
     return sorted(rows, key=lambda r: r["score"])
 
 
+def _locate_model(run_dir, step, model_name: str) -> Optional[Path]:
+    """Find a model file named in a ranked list.
+
+    The list and the models are not necessarily in the same directory: a
+    clustering module ranks models that a refinement module wrote, and
+    HADDOCK3 may compress them (`clean = true` gzips module output) or leave
+    them where they were made. Searching only beside the list would make a
+    perfectly good run report NO_OUTPUT.
+
+    Looked for in order of specificity -- the step itself, then any step --
+    so a name that happens to exist in two places resolves to the one the
+    list belongs to.
+    """
+    stem = Path(model_name).stem
+    for directory in (step, Path(run_dir)):
+        exact = directory / model_name
+        if exact.is_file():
+            return exact
+        for candidate in sorted(directory.glob(f"**/{stem}*")):
+            # Skip companions like .con contact files; keep .pdb and .pdb.gz.
+            if candidate.is_file() and ".pdb" in candidate.name:
+                return candidate
+    return None
+
+
 def find_best_model(run_dir) -> dict:
     """The best-scoring model of a finished HADDOCK3 run.
 
@@ -123,11 +148,8 @@ def find_best_model(run_dir) -> dict:
             if not rows:
                 continue
             best = rows[0]
-            model = step / best["model_name"]
-            if not model.is_file():
-                candidates = sorted(step.glob(f"{Path(best['model_name']).stem}*"))
-                model = next((c for c in candidates if c.is_file()), None)
-            if model is not None and model.is_file():
+            model = _locate_model(run_dir, step, best["model_name"])
+            if model is not None:
                 return {
                     "structure_path": str(model),
                     "haddock_score": best["score"],
