@@ -78,14 +78,36 @@ def consolidated_stems(state: dict) -> set:
     return stems
 
 
-def pending_yamls(subdir: str, done_stems: set) -> List[Path]:
-    """The YAML files in a chunk subdirectory that have not been consolidated
-    yet. Pure lookup, no side effects, so a round that turns out to be the
-    last one can ask what is outstanding without leaving directories behind."""
-    return [y for y in sorted(Path(subdir).glob("*.yaml")) if y.stem not in done_stems]
+def pending_yamls(subdir: str, done_stems: set, run_dir=None) -> List[Path]:
+    """The cases in a chunk subdirectory that have not been consolidated yet.
+
+    Pure lookup, no side effects, so a round that turns out to be the last
+    one can ask what is outstanding without leaving directories behind.
+
+    Falls back to case_manifest.csv when the directory holds no YAMLs,
+    because a run that materialises its inputs per batch has none to list --
+    and listing would then answer "nothing is outstanding" for every failed
+    batch, quietly turning the whole retry loop into a no-op. The returned
+    paths are where those cases *would* live; callers use their names.
+    """
+    on_disk = [y for y in sorted(Path(subdir).glob("*.yaml")) if y.stem not in done_stems]
+    if on_disk or run_dir is None:
+        return on_disk
+
+    from ln3d_pipeline.materialize import MaterializeError, case_stems
+
+    if any(Path(subdir).glob("*.yaml")):
+        return []  # the directory is populated and everything in it is done
+    try:
+        stems = case_stems(run_dir, Path(subdir).name)
+    except MaterializeError:
+        return []  # no manifest: an older run, whose YAMLs really are absent
+    return [Path(subdir) / f"{stem}.yaml" for stem in sorted(stems)
+            if stem not in done_stems]
 
 
-def materialize_retry_subdir(subdir: str, retry_root: Path, remaining: List[Path]) -> str:
+def materialize_retry_subdir(subdir: str, retry_root: Path, remaining: List[Path],
+                             run_dir=None) -> str:
     """
     Copy the outstanding cases of a YAML-chunk subdirectory into a fresh
     directory for the next round to run, and return its path.
@@ -114,18 +136,41 @@ def materialize_retry_subdir(subdir: str, retry_root: Path, remaining: List[Path
     """
     dest = Path(retry_root) / Path(subdir).name
     dest.mkdir(parents=True, exist_ok=True)
+
+    absent = [y for y in remaining if not y.is_file()]
+    if absent and run_dir is not None:
+        # A run that materialises its inputs per batch has nothing to copy,
+        # so the outstanding cases are rebuilt here instead -- restricted to
+        # exactly those, which is the whole point of this function. They are
+        # written to shared storage rather than node-local: a retry round is
+        # a small fraction of a run by definition, and keeping these as real
+        # files means the retry farm needs no special handling and the
+        # filtering above stays the single, verified mechanism.
+        from ln3d_pipeline.materialize import materialize_subdir
+
+        materialize_subdir(
+            run_dir, Path(subdir).name, Path(retry_root),
+            only_stems=[y.stem for y in remaining],
+        )
+        return str(dest)
+
     for yaml_file in remaining:
         shutil.copy2(yaml_file, dest / yaml_file.name)
     return str(dest)
 
 
-def outstanding_cases(cases: List[dict], done_stems: set) -> List[dict]:
+def outstanding_cases(cases: List[dict], done_stems: set, run_dir=None) -> List[dict]:
     """Drop retry cases with nothing left to run (their batch failed, but only
     after every case in it had finished and been recorded), and attach the
-    outstanding YAML list to the rest."""
+    outstanding YAML list to the rest.
+
+    `run_dir` lets the lookup fall back to the case manifest for a run whose
+    YAMLs are materialised per batch; without it such a run reports every
+    failed batch as having nothing outstanding and never retries anything.
+    """
     outstanding = []
     for case in cases:
-        remaining = pending_yamls(case["subdir"], done_stems)
+        remaining = pending_yamls(case["subdir"], done_stems, run_dir=run_dir)
         if remaining:
             outstanding.append({**case, "pending": remaining})
     return outstanding
@@ -190,9 +235,11 @@ def run(run_dir: Path, round_num: int, max_rounds: int) -> None:
     # materialize_retry_subdir for why re-running a subdirectory whose
     # finished cases were already consolidated kills the batch outright.
     done_stems = consolidated_stems(state)
-    retry_cases = outstanding_cases(buckets.get(Decision.RETRY.value, []), done_stems)
+    retry_cases = outstanding_cases(
+        buckets.get(Decision.RETRY.value, []), done_stems, run_dir=run_dir
+    )
     retry_bumped_cases = outstanding_cases(
-        buckets.get(Decision.RETRY_BUMPED_MEMORY.value, []), done_stems
+        buckets.get(Decision.RETRY_BUMPED_MEMORY.value, []), done_stems, run_dir=run_dir
     )
     permanent_fail_cases = buckets.get(Decision.PERMANENT_FAIL.value, [])
 
@@ -241,22 +288,30 @@ def run(run_dir: Path, round_num: int, max_rounds: int) -> None:
     out_dir = run_dir / "boltz_output"
 
     retry_subdirs = [
-        materialize_retry_subdir(c["subdir"], retry_root, c["pending"]) for c in retry_cases
+        materialize_retry_subdir(c["subdir"], retry_root, c["pending"], run_dir=run_dir)
+        for c in retry_cases
     ]
     retry_bumped_subdirs = [
-        materialize_retry_subdir(c["subdir"], retry_root, c["pending"]) for c in retry_bumped_cases
+        materialize_retry_subdir(c["subdir"], retry_root, c["pending"], run_dir=run_dir)
+        for c in retry_bumped_cases
     ]
 
+    # materialize_inputs=False on both retry farms, always. The directories
+    # above already hold exactly the outstanding cases; a runner that rebuilt
+    # its batch from the manifest would put the finished ones back and walk
+    # straight into the affinity crash that filtering exists to prevent.
     if retry_subdirs:
         farm_dir = run_dir / f"round_{next_round}" / "boltz2_farm_standard"
-        n_cases = build_farm(farm_dir, yaml_root, out_dir, subdir_names=retry_subdirs, mem=MEM_PER_TASK)
+        n_cases = build_farm(farm_dir, yaml_root, out_dir, subdir_names=retry_subdirs,
+                             mem=MEM_PER_TASK, materialize_inputs=False)
         next_job_ids.extend(submit_farm(farm_dir, n_cases))
         next_farm_dirs.append(str(farm_dir))
 
     if retry_bumped_subdirs:
         farm_dir = run_dir / f"round_{next_round}" / "boltz2_farm_oom_retry"
         n_cases = build_farm(
-            farm_dir, yaml_root, out_dir, subdir_names=retry_bumped_subdirs, mem=MEM_PER_TASK_OOM_RETRY
+            farm_dir, yaml_root, out_dir, subdir_names=retry_bumped_subdirs,
+            mem=MEM_PER_TASK_OOM_RETRY, materialize_inputs=False,
         )
         next_job_ids.extend(submit_farm(farm_dir, n_cases))
         next_farm_dirs.append(str(farm_dir))

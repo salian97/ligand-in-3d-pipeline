@@ -84,6 +84,13 @@ class BoltzConfig:
     # MSA configuration
     msa_template: Optional[str] = None
     precomputed_msa_dir: Optional[str] = None
+    #: Whether to write the YAML files themselves, or only record in
+    #: case_manifest.csv what each one would have been. False is for a run
+    #: whose batches rebuild their own inputs at run time
+    #: (ln3d_pipeline.materialize); everything else Stage A produces --
+    #: the manifest, subdirectory_key.csv, protein_chains.csv -- is written
+    #: either way, because the rest of the pipeline is built on those.
+    write_yaml_files: bool = True
     
     # YAML structure
     protein_chain_id: str = "A"
@@ -135,3 +142,19 @@ class BoltzConfig:
         here instead of being rediscovered by reading back every YAML.
         """
         return os.path.join(self.output_dir, 'protein_chains.csv')
+
+    def get_case_manifest_path(self) -> str:
+        """Path to the record of which case goes in which batch.
+
+        Every case's filename carries a running count of the files written
+        before it (`global_file_count` in generate_all_yamls), so a case's
+        name is a function of the whole run's ordering, not of its own row.
+        Nothing can therefore regenerate one batch's YAMLs in isolation by
+        re-deriving their names -- which is exactly what a run that
+        materialises its inputs per batch, rather than all at once, needs to
+        do.
+
+        So the ordering is written down once, here, at the moment it is
+        decided. The file is small: one line per case, no sequences.
+        """
+        return os.path.join(self.output_dir, 'case_manifest.csv')
