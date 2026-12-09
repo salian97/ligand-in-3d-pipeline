@@ -19,6 +19,13 @@ from .msa_handler import MSAHandler, msa_key, precomputed_msa_path
 #: database, whose extras are normalised to spaces rather than underscores.
 BACKEND_COLUMN = "_backend"
 
+#: Each row's position in the canonical input.csv, carried through grouping
+#: so the case manifest can name it. get_grouped_data resets the index, so
+#: without an explicit column the original position is gone by the time a
+#: case is written -- and `(Ligand ID, Target ID)` is not a safe substitute,
+#: because an input may legitimately repeat a pair.
+ROW_INDEX_COLUMN = "_row_index"
+
 
 class BoltzYAMLGenerator:
     """
@@ -39,6 +46,11 @@ class BoltzYAMLGenerator:
         self.data_processor = None
         self.generated_files: List[str] = []
         self.subdirectory_key: List[Dict[str, Any]] = []
+        #: One entry per case: which batch it belongs to, what it is called,
+        #: and which input row it came from. See
+        #: BoltzConfig.get_case_manifest_path for why a name cannot be
+        #: re-derived later.
+        self.case_manifest: List[Dict[str, Any]] = []
         #: {protein sequence: how many chains were written with it}. Every
         #: protein chain needs an MSA, wherever in the case it sits, so this
         #: is what the MSA precompute pass works from.
@@ -72,7 +84,15 @@ class BoltzYAMLGenerator:
             self.config.input_csv,
             required_columns
         )
-        
+
+        # Stamped here, immediately after the read and *before* filter_data,
+        # which drops rows and calls reset_index(drop=True). This is the only
+        # moment the frame corresponds one-to-one with input.csv, which is
+        # what the case manifest's row_index has to mean: input.csv is the
+        # run's immutable record of what was read, so a farm job can open it
+        # and take row N without re-running filtering.
+        self.data_processor.df[ROW_INDEX_COLUMN] = range(len(self.data_processor.df))
+
         if self.config.verbose:
             print(f"Loaded {len(self.data_processor)} protein-ligand pairs from CSV")
         
@@ -405,7 +425,19 @@ class BoltzYAMLGenerator:
                     file_id = str(global_file_count).zfill(padding_width)
                     suffix = self.config.pilot_suffix if is_first_in_chunk else self.config.regular_suffix
                     filename = f"{file_id}_{ligand_id}_{target_id}{suffix}"
-                    
+
+                    # Recorded here, where the name is decided, rather than
+                    # recovered later by listing the directory: a run that
+                    # materialises its YAMLs per batch has no directory to
+                    # list, and the name depends on global_file_count, which
+                    # only this loop knows.
+                    self.case_manifest.append({
+                        'subdir_code': folder_name,
+                        'case_stem': os.path.splitext(filename)[0],
+                        'row_index': int(row[ROW_INDEX_COLUMN]),
+                        'is_pilot': int(bool(is_first_in_chunk)),
+                    })
+
                     if is_first_in_chunk:
                         pilot_head = os.path.splitext(filename)[0]
                     
@@ -460,7 +492,13 @@ class BoltzYAMLGenerator:
         key_df = pd.DataFrame(self.subdirectory_key)
         key_path = self.config.get_key_file_path()
         key_df.to_csv(key_path, index=False)
-        
+
+        manifest_path = self.config.get_case_manifest_path()
+        pd.DataFrame(
+            self.case_manifest,
+            columns=['subdir_code', 'case_stem', 'row_index', 'is_pilot'],
+        ).to_csv(manifest_path, index=False)
+
         stats = {
             'total_files': global_file_count,
             'total_folders': folder_counter,
