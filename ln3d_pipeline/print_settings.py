@@ -37,6 +37,10 @@ _EXPORTED = [
     "DEFAULT_MAX_ROUNDS",
     "MSA_SERVER_URL",
     "MSA_PRECOMPUTE_WORKERS",
+    # Read back rather than taken from the flag, so the run announces the
+    # value the pipeline will actually use -- including when it came from
+    # LN3DP_OUTPUT_FORMAT in the environment rather than the command line.
+    "OUTPUT_FORMAT",
 ]
 
 

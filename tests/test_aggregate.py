@@ -216,6 +216,58 @@ class MergeTest(unittest.TestCase):
         self.assertEqual(A.merge(A.SQLITE, [], merged), 0)
 
 
+class AsFileTest(unittest.TestCase):
+    """Most things that read a structure are third-party tools that take a
+    path, so a container has to be able to produce one on demand."""
+
+    def setUp(self):
+        self._tmp = TemporaryDirectory()
+        self.work = Path(self._tmp.name)
+        self.source = self.work / "model.cif"
+        self.source.write_bytes(CIF)
+        self.db = self.work / "s.sqlite"
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_a_stored_structure_comes_back_as_a_real_file(self):
+        with A.open_aggregator(A.SQLITE, self.db) as store:
+            store.write(("DB1", "P1"), self.source)
+        text = A.locator(A.SQLITE, self.db, ("DB1", "P1"))
+
+        with A.as_file(text) as path:
+            self.assertTrue(path.is_file())
+            self.assertEqual(path.read_bytes(), CIF)
+            extracted = path
+        self.assertFalse(extracted.exists(), "the extracted copy outlived its block")
+
+    def test_a_loose_path_is_yielded_unchanged_and_survives(self):
+        """Deleting it would destroy the caller's own file -- and a caller
+        holding the path afterwards must not find it gone in one case and
+        present in the other."""
+        with A.as_file(self.source) as path:
+            self.assertEqual(path, self.source)
+        self.assertTrue(self.source.is_file())
+
+    def test_the_extension_follows_the_content(self):
+        """Boltz emits mmCIF and HADDOCK3 emits PDB, and a tool that picks
+        its parser by suffix would read one as the other."""
+        pdb = self.work / "model.pdb"
+        pdb.write_bytes(b"ATOM      1  N   ALA A   1      11.1  13.2  10.0\n")
+        with A.open_aggregator(A.SQLITE, self.db) as store:
+            store.write(("DB1", "P1"), pdb)
+        with A.as_file(A.locator(A.SQLITE, self.db, ("DB1", "P1"))) as path:
+            self.assertEqual(path.suffix, ".pdb")
+
+    def test_a_structure_that_is_not_there_raises(self):
+        """Yielding a non-existent path would let a caller treat "structure
+        gone" as "nothing to do", which is how a real result disappears
+        from a report with no indication why."""
+        with self.assertRaises(A.AggregateError):
+            with A.as_file("/nowhere/missing.cif"):
+                pass
+
+
 class LocatorTest(unittest.TestCase):
     """final_results.csv must keep pointing at something openable."""
 
