@@ -90,6 +90,11 @@ class CheckReport:
     #: decides whether a run fits.
     longest_target: int = 0
     median_target: int = 0
+    #: Every target's length, sorted. A median and a maximum describe a
+    #: distribution only if it is well behaved, and these are not: cost
+    #: scales with length and real databases have long tails, so anything
+    #: projecting cost needs the whole shape. `ln3dp-estimate` bands on it.
+    target_lengths: list = field(default_factory=list)
     over_length: int = 0
 
     duplicate_pairs: int = 0
@@ -402,6 +407,7 @@ def _summarise_survivors(frame, report: CheckReport) -> None:
 
     lengths = sorted(len(str(s)) for s in frame[TARGET_SEQUENCE_COLUMN].fillna(""))
     if lengths:
+        report.target_lengths = lengths
         report.longest_target = lengths[-1]
         report.median_target = lengths[len(lengths) // 2]
         report.over_length = sum(

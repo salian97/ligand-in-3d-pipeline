@@ -41,10 +41,24 @@ REASON_UNSUPPORTED = "UNSUPPORTED_ANTIBODY"
 REASON_CNS = "CNS_FAILURE"
 REASON_EXCEPTION = "EXCEPTION"
 
-#: Chain id given to the antigen. Not "B": a paired antibody already
-#: occupies A and B, and silently colliding with its light chain would
-#: restrain the wrong molecule without any error.
-ANTIGEN_CHAIN = "C"
+#: Chain ids after preparation. **HADDOCK3 assigns one segment id per input
+#: file**, so a paired antibody cannot keep its heavy and light chains
+#: separate -- both get relabelled to the molecule's single segment, their
+#: residue numbers then collide, and CNS aborts while reading coordinates
+#: with "attempt to enter duplicate residue". So the antibody is merged into
+#: one chain and its light chain renumbered out of the way.
+ANTIBODY_CHAIN = "B"
+ANTIGEN_CHAIN = "A"
+
+#: What the light chain's residue numbers are shifted by when the two chains
+#: are merged. 1000 matches BonvinLab's own antibody protocol, whose prepared
+#: antibody runs 1-128 for the heavy chain and 1001-1128 for the light.
+#:
+#: The shift is the one place in this connector where an arithmetic slip is
+#: silent: a paratope residue written into the restraints at the wrong number
+#: restrains a real residue that simply is not the one meant, and the docking
+#: completes and scores normally.
+LIGHT_CHAIN_OFFSET = 1000
 
 #: Columns written per docked case.
 RESULT_FIELDS = (
@@ -90,6 +104,31 @@ def read_structure_list(path) -> List[dict]:
     return sorted(rows, key=lambda r: r["score"])
 
 
+def _locate_model(run_dir, step, model_name: str) -> Optional[Path]:
+    """Find a model file named in a ranked list.
+
+    The list and the models are not necessarily in the same directory: a
+    clustering module ranks models that a refinement module wrote, and
+    HADDOCK3 may compress them (`clean = true` gzips module output) or leave
+    them where they were made. Searching only beside the list would make a
+    perfectly good run report NO_OUTPUT.
+
+    Looked for in order of specificity -- the step itself, then any step --
+    so a name that happens to exist in two places resolves to the one the
+    list belongs to.
+    """
+    stem = Path(model_name).stem
+    for directory in (step, Path(run_dir)):
+        exact = directory / model_name
+        if exact.is_file():
+            return exact
+        for candidate in sorted(directory.glob(f"**/{stem}*")):
+            # Skip companions like .con contact files; keep .pdb and .pdb.gz.
+            if candidate.is_file() and ".pdb" in candidate.name:
+                return candidate
+    return None
+
+
 def find_best_model(run_dir) -> dict:
     """The best-scoring model of a finished HADDOCK3 run.
 
@@ -109,11 +148,8 @@ def find_best_model(run_dir) -> dict:
             if not rows:
                 continue
             best = rows[0]
-            model = step / best["model_name"]
-            if not model.is_file():
-                candidates = sorted(step.glob(f"{Path(best['model_name']).stem}*"))
-                model = next((c for c in candidates if c.is_file()), None)
-            if model is not None and model.is_file():
+            model = _locate_model(run_dir, step, best["model_name"])
+            if model is not None:
                 return {
                     "structure_path": str(model),
                     "haddock_score": best["score"],
@@ -143,23 +179,206 @@ def chains_in_pdb(path) -> List[str]:
     return seen
 
 
-def set_chain(source, destination, chain: str, venv=None) -> Path:
-    """Rewrite every chain id in a PDB, with pdb-tools' `pdb_chain`.
+def has_segids(path) -> bool:
+    """Whether a PDB carries segment identifiers (columns 73-76)."""
+    with open(path) as handle:
+        for line in handle:
+            if line.startswith(("ATOM", "HETATM")):
+                return bool(line[72:76].strip())
+    return False
 
-    The antigen arrives as chain A -- Boltz-2 folds it alone, so it starts
-    at A -- and a paired antibody already occupies A and B. Renaming is not
-    optional: two molecules sharing a chain id makes the restraints
-    ambiguous, and HADDOCK3 resolves that ambiguity silently.
+
+def prepare_molecule(source, destination, chain: Optional[str] = None,
+                     venv=None) -> Path:
+    """Give a PDB the chain and segment ids HADDOCK3's restraints address.
+
+    Two steps, and the second one is the whole reason this function exists.
+
+    Several steps, each for a failure a real docking run produced. The
+    per-step reasoning is in the code below; what they have in common is
+    that none of them is detectable from the file in isolation -- the PDB
+    and the restraints are each individually valid, and HADDOCK3 reports
+    the result as a percentage of missing output rather than as anything
+    naming the cause.
+
+    The two found by running real jobs:
+
+    * **No segment ids.** HADDOCK's AIR restraints address `segid`, not
+      chain, and a PDB from the RCSB or a folding model has columns 73-76
+      blank. Every restraint then matches nothing, CNS generates zero
+      models, and rigid-body fails with "100.00% of output was not
+      generated".
+    * **Restarting atom serial numbers.** A heavy+light antibody assembled
+      from two sources has serials that restart mid-file; preprocessing
+      rejects it and topology generation produces one molecule out of two.
     """
     from ln3d_pipeline.config import cluster_settings
     from ln3d_pipeline.connectors.base import run_in_venv
 
     root = Path(venv or cluster_settings.HADDOCK3_VENV).expanduser()
-    finished = run_in_venv(root, ["pdb_chain", f"-{chain}", str(Path(source))])
+    destination = Path(destination)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    destination.write_bytes(Path(source).read_bytes())
+
+    # Order matters. Discard anything CNS will not build topology for, then
+    # renumber, then set identities last so nothing afterwards disturbs them.
+    steps = [
+        # Waters, ions and ligands: topology generation fails on them, and
+        # an unbound partner should not carry the other one's cofactors
+        # anyway.
+        ["pdb_delhetatm"],
+        # One conformer per atom. Alternate locations make duplicate atoms.
+        ["pdb_selaltloc"],
+        # Insertion codes are legal and common in antibody numbering, but
+        # CNS cannot address them.
+        ["pdb_fixinsert"],
+        # Normalise record order and formatting.
+        ["pdb_tidy", "-strict"],
+        # Renumber atoms from 1. A multi-chain file assembled from several
+        # sources -- which is exactly what a heavy+light antibody often is --
+        # has serial numbers that restart mid-file, and preprocessing
+        # rejects it.
+        ["pdb_reatom"],
+    ]
+    if chain is not None:
+        steps.append(["pdb_chain", f"-{chain}"])
+    # Last, and the one that is not cosmetic: HADDOCK's restraints address
+    # segid, not chain, and a PDB from the RCSB or a folding model has
+    # columns 73-76 blank. Without this every restraint matches nothing.
+    steps.append(["pdb_chainxseg"])
+
+    for step in steps:
+        finished = run_in_venv(root, step + [str(destination)])
+        if finished.returncode != 0 or not finished.stdout.strip():
+            raise CaseFailure(
+                REASON_EXCEPTION,
+                f"{step[0]} failed on {destination.name}: "
+                f"{(finished.stderr or finished.stdout).strip()[-300:]}",
+            )
+        destination.write_text(finished.stdout)
+
+    if not has_segids(destination):
+        raise CaseFailure(
+            REASON_EXCEPTION,
+            f"{destination.name} still has no segment ids, so every restraint "
+            f"would match nothing and the run would fail at rigid-body",
+        )
+    return destination
+
+
+# Kept for callers that only want the rename.
+def set_chain(source, destination, chain: str, venv=None) -> Path:
+    return prepare_molecule(source, destination, chain=chain, venv=venv)
+
+
+def merge_antibody_chains(source, destination, chains: List[str],
+                          offset: int = LIGHT_CHAIN_OFFSET,
+                          chain: str = ANTIBODY_CHAIN, venv=None) -> Path:
+    """Merge a paired antibody into one chain, renumbering as it goes.
+
+    HADDOCK3 gives one segment id per input file, so heavy and light cannot
+    stay on separate chains. Merging them naively is worse than useless --
+    heavy 1-218 and light 1-214 would collide on every shared number -- so
+    each chain after the first is shifted by `offset`, which is what
+    BonvinLab's own protocol does.
+
+    Returns the merged path. The caller must shift paratope residues the
+    same way; see `shift_residues`.
+    """
+    from ln3d_pipeline.config import cluster_settings
+    from ln3d_pipeline.connectors.base import run_in_venv
+
+    root = Path(venv or cluster_settings.HADDOCK3_VENV).expanduser()
+    destination = Path(destination)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    pieces = []
+
+    for index, source_chain in enumerate(chains):
+        piece = destination.parent / f"_chain_{index}.pdb"
+        finished = run_in_venv(root, ["pdb_selchain", f"-{source_chain}",
+                                      str(Path(source))])
+        if finished.returncode != 0 or not finished.stdout.strip():
+            raise CaseFailure(
+                REASON_EXCEPTION,
+                f"could not select chain {source_chain}: "
+                f"{(finished.stderr or finished.stdout).strip()[-300:]}",
+            )
+        piece.write_text(finished.stdout)
+
+        if index:
+            finished = run_in_venv(root, ["pdb_shiftres", f"-{offset * index}",
+                                          str(piece)])
+            if finished.returncode != 0 or not finished.stdout.strip():
+                raise CaseFailure(
+                    REASON_EXCEPTION,
+                    f"could not renumber chain {source_chain}: "
+                    f"{(finished.stderr or finished.stdout).strip()[-300:]}",
+                )
+            piece.write_text(finished.stdout)
+
+        finished = run_in_venv(root, ["pdb_chain", f"-{chain}", str(piece)])
+        if finished.returncode != 0 or not finished.stdout.strip():
+            raise CaseFailure(REASON_EXCEPTION,
+                              f"could not set chain on {piece.name}")
+        piece.write_text(finished.stdout)
+        pieces.append(str(piece))
+
+    finished = run_in_venv(root, ["pdb_merge", *pieces])
     if finished.returncode != 0 or not finished.stdout.strip():
         raise CaseFailure(
             REASON_EXCEPTION,
-            f"could not set chain {chain} on {Path(source).name}: "
+            f"could not merge antibody chains: "
+            f"{(finished.stderr or finished.stdout).strip()[-300:]}",
+        )
+    destination.write_text(finished.stdout)
+    for piece in pieces:
+        Path(piece).unlink(missing_ok=True)
+
+    # Renumber atoms and set segment ids on the merged result.
+    for step in (["pdb_reatom"], ["pdb_chainxseg"]):
+        finished = run_in_venv(root, step + [str(destination)])
+        if finished.returncode != 0 or not finished.stdout.strip():
+            raise CaseFailure(REASON_EXCEPTION,
+                              f"{step[0]} failed on the merged antibody")
+        destination.write_text(finished.stdout)
+    return destination
+
+
+def shift_residues(per_chain: Dict[str, List[int]], chains: List[str],
+                   offset: int = LIGHT_CHAIN_OFFSET) -> List[int]:
+    """Paratope residues in the merged antibody's numbering.
+
+    The chain at index *i* of `chains` was shifted by `offset * i` during
+    the merge, so its residues shift the same way. Residues on a chain that
+    is not part of the antibody are dropped rather than guessed at.
+    """
+    moved: List[int] = []
+    for index, chain in enumerate(chains):
+        for residue in per_chain.get(chain, []):
+            moved.append(int(residue) + offset * index)
+    return sorted(set(moved))
+
+
+def body_restraints(structure, destination, venv=None) -> Path:
+    """Distance restraints holding a merged antibody's two halves together.
+
+    Merging heavy and light into one chain with a numbering gap leaves
+    HADDOCK3 seeing two disconnected bodies, free to drift apart during
+    docking -- and a run where they do still produces models and scores, so
+    nothing looks wrong. `haddock3-restraints restrain_bodies` writes the
+    CA-CA distances that prevent it. BonvinLab's protocol passes these on
+    every docking module, which is what `unambig_fname` is for.
+    """
+    from ln3d_pipeline.config import cluster_settings
+    from ln3d_pipeline.connectors.base import run_in_venv
+
+    root = Path(venv or cluster_settings.HADDOCK3_VENV).expanduser()
+    finished = run_in_venv(root, ["haddock3-restraints", "restrain_bodies",
+                                  str(Path(structure))])
+    if finished.returncode != 0:
+        raise CaseFailure(
+            REASON_NO_RESTRAINTS,
+            f"could not build body restraints for {Path(structure).name}: "
             f"{(finished.stderr or finished.stdout).strip()[-300:]}",
         )
     destination = Path(destination)
@@ -196,7 +415,7 @@ def prepare_case(stem: str, row: dict, cache_dir, work_dir, **options) -> dict:
     from ln3d_pipeline import structure_provision as sp
     from ln3d_pipeline.connectors import paratope as pt
     from ln3d_pipeline.connectors.antibody import (
-        RestraintsUnavailable, antibody_restraint_spec, write_ambig_tbl,
+        RestraintsUnavailable, restraint_spec, write_ambig_tbl,
     )
     from ln3d_pipeline.connectors.haddock3_config import (
         ConfigInvalid, write_config,
@@ -212,68 +431,78 @@ def prepare_case(stem: str, row: dict, cache_dir, work_dir, **options) -> dict:
     except sp.StructureUnavailable as exc:
         raise CaseFailure(REASON_NO_STRUCTURE, str(exc)) from exc
 
-    antibody_pdb = work_dir / "antibody.pdb"
-    antibody_pdb.write_bytes(Path(antibody.path).read_bytes())
-    antibody_chains = chains_in_pdb(antibody_pdb)
-    if not antibody_chains:
+    venv = options.get("haddock3_venv")
+
+    cleaned = prepare_molecule(antibody.path, work_dir / "_antibody_raw.pdb",
+                               venv=venv)
+    source_chains = chains_in_pdb(cleaned)
+    if not source_chains:
         raise CaseFailure(
             REASON_NO_STRUCTURE,
             f"the antibody structure for {stem} contains no atoms",
         )
-    if ANTIGEN_CHAIN in antibody_chains:
-        raise CaseFailure(
-            REASON_UNSUPPORTED,
-            f"the antibody occupies chain {ANTIGEN_CHAIN}, which is reserved "
-            f"for the antigen; supply it with chains A/B",
-        )
-    antigen_pdb = set_chain(antigen.path, work_dir / "antigen.pdb", ANTIGEN_CHAIN,
-                            venv=options.get("haddock3_venv"))
+
+    # One segment per input file, so a paired antibody is merged onto one
+    # chain with each chain after the first renumbered clear of the one
+    # before it. A single-domain antibody passes through unchanged.
+    antibody_pdb = merge_antibody_chains(
+        cleaned, work_dir / "antibody.pdb", source_chains, venv=venv,
+    )
+    antigen_pdb = prepare_molecule(
+        antigen.path, work_dir / "antigen.pdb", chain=ANTIGEN_CHAIN, venv=venv,
+    )
 
     # Paratope. Chains are named for what they are, which is what ProABC-2
     # and the CDR ranges both key on.
+    # Resolve the paratope against the *pre-merge* structure, so predictions
+    # and input columns are both in the numbering the user supplied.
     chain_map = {chain: ("H" if i == 0 else "L")
-                 for i, chain in enumerate(antibody_chains)}
+                 for i, chain in enumerate(source_chains)}
     try:
         found = pt.resolve_paratope(
-            row, structure=antibody_pdb, work_dir=work_dir / "paratope",
-            chains=chain_map, haddock3_venv=options.get("haddock3_venv"),
+            row, structure=cleaned, work_dir=work_dir / "paratope",
+            chains=chain_map, haddock3_venv=venv,
             proabc2_venv=options.get("proabc2_venv"),
         )
     except pt.ParatopeUnavailable as exc:
         raise CaseFailure(REASON_NO_RESTRAINTS, str(exc)) from exc
 
-    # Spread an input-declared paratope across whichever antibody chains
-    # actually carry those residue numbers; a per-chain prediction already
-    # knows.
     by_chain = found.per_chain or _spread_across_chains(
-        found.residues, antibody_pdb, antibody_chains
+        found.residues, cleaned, source_chains
     )
+    # ...then move them into the merged numbering, the same way the merge
+    # moved the coordinates.
+    paratope = shift_residues(by_chain, source_chains)
 
     epitope = epitope_residues(row)
     antigen_surface: List[int] = []
     if not epitope:
         try:
-            exposed = pt.accessible_residues(
-                antigen_pdb, venv=options.get("haddock3_venv")
-            )
+            exposed = pt.accessible_residues(antigen_pdb, venv=venv)
             antigen_surface = exposed.get(ANTIGEN_CHAIN, [])
         except pt.ParatopeUnavailable:
             antigen_surface = []
 
     try:
-        spec = antibody_restraint_spec(
-            by_chain, antigen_active=epitope, antigen_passive=antigen_surface,
-            antigen_chain=ANTIGEN_CHAIN,
+        spec = restraint_spec(
+            paratope, antigen_active=epitope, antigen_passive=antigen_surface,
+            antibody_chain=ANTIBODY_CHAIN, antigen_chain=ANTIGEN_CHAIN,
         )
-        tbl = write_ambig_tbl(spec, work_dir / "ambig.tbl",
-                              venv=options.get("haddock3_venv"))
+        tbl = write_ambig_tbl(spec, work_dir / "ambig.tbl", venv=venv)
     except RestraintsUnavailable as exc:
         raise CaseFailure(REASON_NO_RESTRAINTS, str(exc)) from exc
+
+    # Body restraints, only when there was something to merge.
+    unambig = None
+    if len(source_chains) > 1:
+        unambig = body_restraints(antibody_pdb, work_dir / "unambig.tbl",
+                                  venv=venv)
 
     try:
         config = write_config(
             work_dir / "dock.cfg",
             antibody_pdb=antibody_pdb, antigen_pdb=antigen_pdb, ambig_tbl=tbl,
+            unambig_tbl=unambig,
             run_dir=work_dir / "run",
             sampling=int(options.get("sampling", 1000)),
             select=int(options.get("select", 200)),
@@ -287,6 +516,9 @@ def prepare_case(stem: str, row: dict, cache_dir, work_dir, **options) -> dict:
         "config": str(config),
         "run_dir": str(work_dir / "run"),
         "paratope_source": found.source,
+        # Reported in the numbering the user gave, not the merged numbering
+        # HADDOCK3 saw -- otherwise a light-chain residue comes back 1000
+        # higher than anything in the input.
         "paratope_residues": ";".join(str(r) for r in found.residues),
         "antibody_source": antibody.source,
         "antigen_source": antigen.source,
