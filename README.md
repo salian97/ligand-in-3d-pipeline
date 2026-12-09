@@ -114,6 +114,35 @@ nothing is installed and nothing is licensed. **It must run where there is
 internet**, which is the same constraint that puts MSA precompute on a login
 node.
 
+### Structures for docking
+
+Retrieval above answers "does a structure exist for this target?". A docking
+case asks something stricter: **both** partners need coordinates, and
+whatever is missing has to be produced before docking can start. That runs as
+its own step, on a login node, between Stage A and MSA precompute:
+
+```sh
+python -m ln3d_pipeline.structure_provision --run-dir <run_dir>   # LOGIN node
+```
+
+`bin/submit_pipeline.sh` already does this, and it is a no-op unless some row
+routes to a docking backend.
+
+**Both halves of that slot are forced rather than chosen.** Retrieval needs
+the internet and Stage A runs under `sbatch` on a compute node, which has
+none. And the folding cases this step writes need MSAs, which precompute
+builds next — writing them any later would leave them with no alignment and
+no way to build one.
+
+It resolves what the input supplies and what the hierarchy can retrieve, then
+writes one ligand-free Boltz-2 case per remaining **unique sequence**. That
+last word is what makes the whole arrangement work: an unbound structure
+depends on one sequence, not on a pair, so a panel of fifty antibodies
+against one antigen folds that antigen once. Those cases go into the ordinary
+Boltz-2 farm, and the HADDOCK3 farm is submitted with a Slurm dependency on
+it — folding is GPU work, docking is CPU work, and neither farm can do the
+other's job.
+
 Work is per distinct target, keyed on UniProt accession. It writes
 `<run_dir>/structures/<Target ID>.cif` and a manifest at
 `<run_dir>/structures.csv` carrying, for each target: which service, which
@@ -416,7 +445,9 @@ Plus **one representation of the ligand**, which depends on its type:
 | `protein`, `antibody`, `dna`, `rna` | `Ligand Sequence` |
 
 Everything else is optional: `Ligand Name`, `Ligand InChIKey`,
-`Ligand Molecular Weight`, `Ligand Molecular Formula`, and — for antibody
+`Ligand Molecular Weight`, `Ligand Molecular Formula`, `Ligand Structure` and
+`Target Structure` (paths to coordinates you already have, which take
+precedence over retrieving or folding that partner), and — for antibody
 rows — `Epitope Residues` and `Paratope Residues`, which take selections like
 `31-35,50,52-56`. Those two are not merely metadata: `Epitope Residues`
 **changes which backend runs the row**, because HADDOCK3 is only worth using
