@@ -52,6 +52,7 @@ import sys
 from pathlib import Path
 
 try:
+    from ..aggregate import FILES
     from .consolidate_case_result import consolidate_one
 except ImportError:
     # single_case.sh (see MetaFarmIntegration.create_batch_case_script)
@@ -62,7 +63,9 @@ except ImportError:
     # "attempted relative import with no known parent package". Fall back
     # to a plain same-directory import in that case.
     sys.path.insert(0, str(Path(__file__).resolve().parent))
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
     from consolidate_case_result import consolidate_one
+    from ln3d_pipeline.aggregate import FILES
 
 
 def already_consolidated_stems(results_dir: Path) -> set:
@@ -92,7 +95,7 @@ def _dir_stats(d: Path) -> tuple:
     return n_files, n_bytes
 
 
-def sweep_batch(out_dir, subdir_name: str, results_dir, write_results_csv, dry_run: bool = False, already_consolidated: set = None) -> dict:
+def sweep_batch(out_dir, subdir_name: str, results_dir, write_results_csv, dry_run: bool = False, already_consolidated: set = None, structures=None, output_format: str = FILES) -> dict:
     """Sweep one boltz_results_<subdir_name> directory. Returns stats for reporting.
 
     already_consolidated: precomputed already_consolidated_stems(results_dir) result,
@@ -101,14 +104,25 @@ def sweep_batch(out_dir, subdir_name: str, results_dir, write_results_csv, dry_r
     rescued earlier in the same sweep can also appear in a later batch). Defaults to
     None, computing it fresh here, for single-batch callers (e.g. the defensive sweep
     single_case.sh runs before each batch attempt).
+
+    structures/output_format: where a rescued case's structure goes, matching
+    whatever the farm itself was configured with. They also decide what an
+    *already*-consolidated stem directory means: without aggregation it holds
+    the .cif the run is keeping on purpose, and with aggregation it is a
+    leftover from a consolidation that was interrupted between deleting the
+    structure and deleting its record. Those leftovers are small and rare but
+    they never go away on their own, and at 400,000 cases a rare leak is
+    still thousands of inodes.
     """
     stats = {
         "rescued": 0,
+        "leftovers_removed": 0,
         "lightning_logs_removed": False,
         "msa_removed": False,
         "inodes_freed": 0,
         "bytes_freed": 0,
     }
+    aggregating = bool(structures) and output_format != FILES
     batch_root = Path(out_dir) / f"boltz_results_{subdir_name}"
     if not batch_root.is_dir():
         return stats
@@ -121,6 +135,13 @@ def sweep_batch(out_dir, subdir_name: str, results_dir, write_results_csv, dry_r
                 continue
             stem = stem_dir.name
             if stem in already:
+                if aggregating:
+                    n_files, n_bytes = _dir_stats(stem_dir)
+                    stats["leftovers_removed"] += 1
+                    stats["inodes_freed"] += n_files + 1  # the directory too
+                    stats["bytes_freed"] += n_bytes
+                    if not dry_run:
+                        shutil.rmtree(stem_dir, ignore_errors=True)
                 continue
             if dry_run:
                 cif_candidates = sorted(stem_dir.glob(f"{stem}_model_*.cif"))
@@ -128,7 +149,10 @@ def sweep_batch(out_dir, subdir_name: str, results_dir, write_results_csv, dry_r
                 if cif_candidates and affinity_path.is_file():
                     stats["rescued"] += 1
                 continue
-            if consolidate_one(out_dir, subdir_name, stem, write_results_csv) == 0:
+            if consolidate_one(
+                out_dir, subdir_name, stem, write_results_csv,
+                structures=structures, output_format=output_format,
+            ) == 0:
                 stats["rescued"] += 1
 
     for name in ("lightning_logs", "msa"):
@@ -152,12 +176,18 @@ def main() -> int:
     parser.add_argument("--results-dir", required=True, help="Farm's RESULTS/ directory (read every results.*.csv here to know what's already consolidated)")
     parser.add_argument("--write-results-csv", required=True, help="CSV to append any newly-rescued rows to")
     parser.add_argument("--dry-run", action="store_true", help="Report what would happen without deleting or writing anything")
+    parser.add_argument("--structures", default=None, help="Container a rescued structure goes into; must match the farm's own setting")
+    parser.add_argument("--output-format", default=FILES, help="sqlite, zip or files (default: files, i.e. no aggregation)")
     args = parser.parse_args()
 
-    stats = sweep_batch(args.out_dir, args.subdir_name, args.results_dir, args.write_results_csv, dry_run=args.dry_run)
+    stats = sweep_batch(
+        args.out_dir, args.subdir_name, args.results_dir, args.write_results_csv,
+        dry_run=args.dry_run, structures=args.structures, output_format=args.output_format,
+    )
     verb = "would rescue" if args.dry_run else "rescued"
     print(
         f"{args.subdir_name}: {verb} {stats['rescued']} case(s); "
+        f"leftovers={stats['leftovers_removed']} "
         f"lightning_logs={'yes' if stats['lightning_logs_removed'] else 'no'} "
         f"msa={'yes' if stats['msa_removed'] else 'no'} "
         f"({stats['inodes_freed']} files, {stats['bytes_freed']} bytes {'would be' if args.dry_run else ''} freed)"

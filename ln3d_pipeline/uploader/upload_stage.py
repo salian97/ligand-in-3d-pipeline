@@ -20,6 +20,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
+from ln3d_pipeline import aggregate
 from ln3d_pipeline.config import cluster_settings
 from ln3d_pipeline.run_ledger import UploadRegistry
 from ln3d_pipeline.schema import LIGAND_ID_COLUMN, TARGET_ID_COLUMN
@@ -80,7 +81,11 @@ def run(run_dir: Path, uploader_kind: str) -> None:
                 n_skipped_already_uploaded += 1
                 continue
 
-            result = uploader.upload(Path(cif_path), row)
+            # An uploader opens the structure to send it, so an aggregated
+            # run's locator is turned back into a file for the length of the
+            # call -- one at a time, which is all an upload needs.
+            with aggregate.as_file(cif_path, row.get("structure_format", "")) as path:
+                result = uploader.upload(path, row)
             status = "SUCCESS" if result.success else "FAILED"
             log_writer.writerow([ligand_id, target_id, result.remote_id or "", status, result.message])
 

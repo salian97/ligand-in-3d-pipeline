@@ -298,6 +298,7 @@ echo $ID $STATUS $REASON >> STATUSES/status.$METAJOB_ID
         boltz_extra_args: str = "",
         framework_dir: Optional[str] = None,
         quota_guard_threshold_pct: Optional[int] = 97,
+        output_format: str = "files",
     ) -> None:
         """
         Create a single_case.sh where each case is a whole directory of YAML
@@ -360,11 +361,29 @@ echo $ID $STATUS $REASON >> STATUSES/status.$METAJOB_ID
                 below reclaims space, so a batch only defers if that sweep
                 wasn't enough on its own. Set to None to disable this check
                 entirely.
+            output_format: "sqlite", "zip" or "files". Anything but "files"
+                moves each structure into RESULTS/structures.$METAJOB_ID.<ext>
+                as it is consolidated and deletes the loose copy. One
+                container per metajob, exactly like results.$METAJOB_ID.csv
+                beside it and for the same reason: consolidation runs inside
+                the farm with many metajobs at once, and a shared container
+                would mean lock contention or a corrupt archive. Stage D
+                merges them.
         """
         if framework_dir is None:
             framework_dir = os.path.dirname(os.path.abspath(__file__))
         consolidate_script = os.path.join(framework_dir, "consolidate_case_result.py")
         cleanup_script = os.path.join(framework_dir, "cleanup_batch_cache.py")
+
+        # Kept out of the script when aggregation is off so the generated
+        # file is byte-identical to the one the golden farm tests pin.
+        container_args = ""
+        if output_format and output_format != "files":
+            suffix = {"sqlite": "sqlite", "zip": "zip"}.get(output_format, output_format)
+            container_args = (
+                f' \\\n    --structures RESULTS/structures.$METAJOB_ID.{suffix}'
+                f' \\\n    --output-format {output_format}'
+            )
 
         quota_guard_enabled = quota_guard_threshold_pct is not None
         if quota_guard_enabled:
@@ -432,7 +451,7 @@ python3 {cleanup_script} \\
     --out-dir {out_dir} \\
     --subdir-name "$SUBDIR_NAME" \\
     --results-dir RESULTS \\
-    --write-results-csv RESULTS/results.$METAJOB_ID.csv \\
+    --write-results-csv RESULTS/results.$METAJOB_ID.csv{container_args} \\
     >> LOGS/log.$METAJOB_ID 2>&1
 {quota_guard_open}
 # Run the whole directory in one boltz invocation: checkpoint/model loading
@@ -471,7 +490,7 @@ for YAML_FILE in "$SUBDIR"/*.yaml; do
       --out-dir {out_dir} \\
       --subdir-name "$SUBDIR_NAME" \\
       --stem "$STEM" \\
-      --results-csv RESULTS/results.$METAJOB_ID.csv
+      --results-csv RESULTS/results.$METAJOB_ID.csv{container_args}
     then
     N_CONSOLIDATED=$((N_CONSOLIDATED + 1))
     else
@@ -503,7 +522,7 @@ python3 {cleanup_script} \\
     --out-dir {out_dir} \\
     --subdir-name "$SUBDIR_NAME" \\
     --results-dir RESULTS \\
-    --write-results-csv RESULTS/results.$METAJOB_ID.csv \\
+    --write-results-csv RESULTS/results.$METAJOB_ID.csv{container_args} \\
     >> LOGS/log.$METAJOB_ID 2>&1
 {quota_guard_close}
 # Deliberately no trailing "exit $STATUS" here: task.run invokes this script

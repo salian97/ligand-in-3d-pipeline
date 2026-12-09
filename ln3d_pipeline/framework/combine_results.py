@@ -49,21 +49,30 @@ def combine_results(farm_dir: Path, output_path: Path) -> int:
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
-    fieldnames = None
+    # The union of every file's columns, in first-seen order, rather than
+    # whichever set the first file happened to have. A run resumed after an
+    # upgrade has metajobs of both vintages, and taking the first file's
+    # header would drop any column the newer ones added -- including
+    # `subdir`, without which cleanup_source_yamls cannot find a single
+    # source YAML to delete once structures live in a container.
+    fieldnames: list = []
+    seen_fields = set()
     best_by_case: dict = {}
     n_rows_seen = 0
     n_duplicates = 0
     for csv_path in csv_files:
         with open(csv_path, newline="") as in_f:
             reader = csv.DictReader(in_f)
-            if fieldnames is None:
-                fieldnames = reader.fieldnames
+            for name in reader.fieldnames or []:
+                if name not in seen_fields:
+                    seen_fields.add(name)
+                    fieldnames.append(name)
             for row in reader:
                 n_rows_seen += 1
                 case = row["case"]
                 # Guard against any column drift between per-metajob files
                 # (e.g. an older/newer version of consolidate_case_result.py)
-                normalized = {k: row.get(k, "") for k in fieldnames}
+                normalized = {k: (v if v is not None else "") for k, v in row.items()}
                 if case in best_by_case:
                     n_duplicates += 1
                     if _is_better(normalized, best_by_case[case]):
@@ -75,7 +84,10 @@ def combine_results(farm_dir: Path, output_path: Path) -> int:
         writer = csv.DictWriter(out_f, fieldnames=fieldnames)
         writer.writeheader()
         for row in best_by_case.values():
-            writer.writerow(row)
+            # Normalised here, not when the row was read: a column a later
+            # file introduces is not yet in `fieldnames` while the earlier
+            # files are being read.
+            writer.writerow({k: row.get(k, "") for k in fieldnames})
 
     n_rows = len(best_by_case)
     print(

@@ -10,9 +10,13 @@ should all result in "leave it alone", never "delete it anyway".
 
 For every case, independently of whatever originally gated writing its
 RESULTS/results.*.csv row:
-  - the row's cif_path must still exist, be non-empty, and start with "data_"
-    (the standard first line of an mmCIF file) - a cheap but real sanity
-    check that this is a genuine structure file, not an empty or truncated one
+  - the row's structure must still be retrievable, be non-empty, and start
+    with "data_" (the standard first line of an mmCIF file) - a cheap but
+    real sanity check that this is a genuine structure, not an empty or
+    truncated one. With --output-format sqlite or zip there is no file to
+    open, so this reads through the aggregator instead; the check is the
+    same, and still re-derived from the stored bytes rather than taken on
+    the CSV row's word
   - affinity_pred_value AND affinity_probability_binary must both be present
     and non-blank in the row (affinity is a second, separate boltz pass -
     see consolidate_case_result.py - so this confirms it actually ran), but
@@ -23,8 +27,9 @@ RESULTS/results.*.csv row:
     completes with no affinity at all, and demanding one used to mean their
     source YAMLs were never cleaned up.
 Only if every check passes is <yaml_root>/<subdir>/<case>.yaml removed, where
-<subdir> is parsed from the row's own cif_path
-(.../boltz_results_<subdir>/predictions/<case>/...), not guessed.
+<subdir> is the row's own `subdir` column, falling back for older rows to
+parsing the structure path (.../boltz_results_<subdir>/predictions/<case>/...),
+not guessed.
 
 Reads every RESULTS/results*.csv itself (not combine_results.py's output) and
 dedupes in memory, preferring a row with real affinity data over one
@@ -45,6 +50,12 @@ from pathlib import Path
 from typing import Optional
 
 import yaml
+
+try:  # as a module, the normal case
+    from ..aggregate import AggregateError, open_aggregator, parse_locator
+except ImportError:  # as a script -- see consolidate_case_result.py's docstring
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+    from ln3d_pipeline.aggregate import AggregateError, open_aggregator, parse_locator
 
 _BATCH_SUBDIR_RE = re.compile(r"boltz_results_([^/]+)/predictions/")
 
@@ -89,29 +100,56 @@ def _yaml_requests_affinity(yaml_path: Path) -> Optional[bool]:
     return bool(data.get("properties"))
 
 
+def _structure_head(location: str) -> tuple:
+    """`(head_bytes, reason)` for a structure named by a path or a locator.
+
+    This is the one place the aggregator's `read` earns its existence: the
+    check below has to open the structure, and with aggregation on there is
+    no file to open. Reading through the container keeps the check exactly
+    as paranoid as it was -- it still re-derives the answer from the stored
+    bytes rather than trusting the CSV row that claimed success.
+    """
+    container, pair = parse_locator(location)
+    if pair is None:
+        path = Path(container)
+        if not path.is_file():
+            return None, "cif_path no longer exists"
+        try:
+            if path.stat().st_size == 0:
+                return None, "cif file is empty"
+            with path.open("rb") as f:
+                return f.read(16), ""
+        except OSError as e:
+            return None, f"cannot read cif: {e}"
+
+    kind = Path(container).suffix.lstrip(".") or "sqlite"
+    try:
+        with open_aggregator(kind, container) as store:
+            data = store.read(pair)
+    except (AggregateError, OSError) as e:
+        return None, f"cannot read structure from container: {e}"
+    if not data:
+        return None, "stored structure is empty"
+    return data[:16], ""
+
+
 def verify_case_complete_for_deletion(
-    cif_path: Path, row: dict, yaml_path: Optional[Path] = None
+    cif_path, row: dict, yaml_path: Optional[Path] = None
 ) -> tuple:
     """Independently re-confirms a case is genuinely done. Returns (ok, reason).
 
-    Deliberately re-checks the filesystem rather than trusting the CSV alone:
-    this runs immediately before destroying the one input that could
+    Deliberately re-checks the stored structure rather than trusting the CSV
+    alone: this runs immediately before destroying the one input that could
     regenerate this case, so it is intentionally more paranoid than the
     check that originally gated writing the row (see consolidate_one).
+
+    `cif_path` is whatever the row's column holds -- a path when the run kept
+    loose files, a container locator when it aggregated. Both are read the
+    same way, which is why this takes the column's value rather than a Path.
     """
-    if not cif_path.is_file():
-        return False, "cif_path no longer exists"
-    try:
-        size = cif_path.stat().st_size
-    except OSError as e:
-        return False, f"cannot stat cif: {e}"
-    if size == 0:
-        return False, "cif file is empty"
-    try:
-        with cif_path.open("rb") as f:
-            head = f.read(16)
-    except OSError as e:
-        return False, f"cannot read cif: {e}"
+    head, reason = _structure_head(str(cif_path))
+    if head is None:
+        return False, reason
     if not head.lstrip().startswith(b"data_"):
         return False, "cif does not start with 'data_' - does not look like a real mmCIF file"
     # Affinity is required only of a case that requested it. Without the
@@ -140,17 +178,25 @@ def sweep_source_yamls(results_dir, yaml_root, dry_run: bool = True) -> dict:
     best = _best_row_per_case(Path(results_dir))
 
     for case, row in best.items():
-        cif_path = Path(row.get("cif_path", ""))
+        cif_path = row.get("cif_path", "")
 
         # The YAML is resolved before verification, not after, because
         # verification now consults it to decide whether affinity was ever
         # expected for this case.
-        m = _BATCH_SUBDIR_RE.search(str(cif_path))
-        if not m:
-            stats["unparseable_path"] += 1
-            sys.stderr.write(f"cleanup_source_yamls: skipping {case}: could not parse batch subdir from {cif_path}\n")
-            continue
-        subdir = m.group(1)
+        #
+        # consolidate_one writes the batch subdirectory into the row, which
+        # is where it comes from now. The regex over the structure path is
+        # the fallback for rows written before that column existed -- and a
+        # container locator has no batch path in it at all, so without the
+        # column an aggregated run could never clean up a single YAML.
+        subdir = (row.get("subdir") or "").strip()
+        if not subdir:
+            m = _BATCH_SUBDIR_RE.search(str(cif_path))
+            if not m:
+                stats["unparseable_path"] += 1
+                sys.stderr.write(f"cleanup_source_yamls: skipping {case}: no subdir column and could not parse batch subdir from {cif_path}\n")
+                continue
+            subdir = m.group(1)
 
         yaml_path = yaml_root / subdir / f"{case}.yaml"
         if not yaml_path.is_file():

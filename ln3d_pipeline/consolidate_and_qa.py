@@ -22,6 +22,7 @@ from typing import Dict
 
 from ln3d_pipeline.framework.combine_results import combine_results
 
+from ln3d_pipeline import aggregate
 from ln3d_pipeline.config import cluster_settings
 from ln3d_pipeline.connectors import farm_directories
 from ln3d_pipeline import orchestration_state as state_mod
@@ -134,6 +135,67 @@ def copy_structures(by_pair: Dict[tuple, dict], consolidated_dir: Path) -> Dict[
 copy_cifs = copy_structures
 
 
+#: Per-metajob containers, named like the results CSVs beside them.
+_CONTAINER_GLOBS = (
+    (aggregate.SQLITE, "structures.*.sqlite"),
+    (aggregate.ZIP, "structures.*.zip"),
+)
+
+
+def find_farm_containers(run_dir: Path):
+    """`(format, [paths])` for the per-metajob containers a run produced.
+
+    Format is discovered from what is on disk rather than read from the
+    config, because Stage D may well be run by someone who was not there
+    when the run was submitted -- and because a config that has since been
+    edited would otherwise make a finished run unreadable.
+    """
+    for kind, pattern in _CONTAINER_GLOBS:
+        found = sorted(
+            path
+            for farm_dir in farm_directories(run_dir)
+            for path in (farm_dir / "RESULTS").glob(pattern)
+        )
+        if found:
+            return kind, found
+    return aggregate.FILES, []
+
+
+def merge_structures(run_dir: Path, by_pair: Dict[tuple, dict], consolidated_dir: Path) -> Dict[tuple, str]:
+    """Combine the farm's per-metajob containers into one, and return each
+    pair's locator into it.
+
+    The same step `combine_results` performs for the per-metajob CSVs, in
+    the same place and for the same reason: many writers during the run, one
+    artefact after it.
+
+    Returns {} when the run did not aggregate, which is how `run` decides
+    between this and copying loose files. That test is on the artefacts
+    rather than on a flag so that a run submitted with aggregation and
+    consolidated without it -- or the reverse -- still produces the right
+    answer instead of an empty report.
+    """
+    kind, parts = find_farm_containers(run_dir)
+    if not parts:
+        return {}
+
+    destination = consolidated_dir / f"structures.{kind}"
+    consolidated_dir.mkdir(parents=True, exist_ok=True)
+    aggregate.merge(kind, parts, destination)
+
+    located = {}
+    with aggregate.open_aggregator(kind, destination) as store:
+        for pair in by_pair:
+            # `contains` rather than trusting the row: a case whose metajob
+            # died between committing the structure and writing the CSV row
+            # is in the container but not in by_pair, and one whose row
+            # survived a container that did not is the reverse. Only the
+            # intersection is a structure anything can actually open.
+            if store.contains(pair):
+                located[pair] = aggregate.locator(kind, destination, pair)
+    return located
+
+
 def write_final_results(
     run_dir: Path,
     by_pair: Dict[tuple, dict],
@@ -154,6 +216,9 @@ def write_final_results(
         result_fieldnames.update(row.keys())
     result_fieldnames.discard("case")
     result_fieldnames.discard("cif_path")
+    # Written explicitly below from the structure actually collected, so
+    # leaving it here too would emit the column twice.
+    result_fieldnames.discard("structure_format")
     result_fieldnames = sorted(result_fieldnames)
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -173,7 +238,13 @@ def write_final_results(
             out_row = dict(row)
             structure = cif_paths.get(pair, "")
             out_row["cif_path"] = structure
-            out_row["structure_format"] = Path(structure).suffix.lstrip(".") if structure else ""
+            # The per-case row knows the format first-hand; the suffix is a
+            # fallback for rows written before that column existed, and the
+            # only thing available for a locator, which has no suffix at all.
+            out_row["structure_format"] = (
+                result_row.get("structure_format")
+                or (Path(structure).suffix.lstrip(".") if structure else "")
+            )
             for field in result_fieldnames:
                 out_row[field] = result_row.get(field, "")
             writer.writerow(out_row)
@@ -327,7 +398,13 @@ def run(run_dir: Path) -> None:
     by_pair = results_by_pair(best_by_case)
 
     consolidated_dir = run_dir / "consolidated"
-    cif_paths = copy_cifs(by_pair, consolidated_dir)
+    # A run that aggregated has nothing to copy -- its structures are already
+    # in the farm's containers and merging them is the whole collection step.
+    # A run that did not falls through to the loose-file path unchanged.
+    cif_paths = merge_structures(run_dir, by_pair, consolidated_dir)
+    container = "structures container" if cif_paths else "structures directory"
+    if not cif_paths:
+        cif_paths = copy_cifs(by_pair, consolidated_dir)
 
     write_final_results(run_dir, by_pair, cif_paths, consolidated_dir / "final_results.csv")
 
@@ -337,7 +414,7 @@ def run(run_dir: Path) -> None:
     ledger = RunLedger(cluster_settings.RUN_LEDGER_PATH)
     update_run_ledger(run_dir, qa_report_path, ledger, cif_paths)
 
-    print(f"Consolidated {len(cif_paths)} structures into {consolidated_dir}")
+    print(f"Consolidated {len(cif_paths)} structures into {consolidated_dir} ({container})")
     print(f"Final results: {consolidated_dir / 'final_results.csv'}")
     print(f"QA report:     {qa_report_path}")
 

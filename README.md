@@ -427,6 +427,43 @@ DrugBank-era headings (`DrugBank ID`, `Drug SMILES`, `UniProt ID`,
 `Protein Sequence`) are still accepted. Columns the schema does not
 recognise are carried through to the results as source metadata.
 
+### Large runs: where the structures go
+
+By default each predicted structure is written as its own file, which is the
+clearest thing to do and is fine up to a few tens of thousands of cases.
+
+Past that, the limit you hit is not disk space — it is the **number of
+files** your filesystem allows. `/scratch` on an Alliance cluster permits a
+million; a 400,000-case run needs roughly 1.6 million. The run does not fail
+at submission. It fails partway through, on file creation, with most of its
+compute already spent. `ln3dp-estimate` tells you the case number at which
+that would happen.
+
+```sh
+bin/submit_pipeline.sh big_database.csv --label big-run --output-format sqlite
+```
+
+Structures then go into `consolidated/structures.sqlite` rather than
+`consolidated/structures/`. On a 500-case measurement that is 1,004 files
+becoming 4, and 1.38 MB becoming 0.17 MB, at about half a millisecond per
+structure.
+
+`sqlite` rather than `zip` because a farm job can be killed by walltime at
+any moment: SQLite commits each structure atomically, while a zip
+interrupted mid-append can lose the central directory that describes its
+contents — and with it the whole archive rather than the one entry. `zip`
+and `files` are both available if you want them.
+
+Getting structures back out:
+
+```sh
+ln3dp-extract --run-dir <RUN_DIR> --pair DB00001 P00734 --out ./
+ln3dp-extract --run-dir <RUN_DIR> --all --out ./structures/
+```
+
+Everything downstream — validation, upload, the QA report — reads through
+the container, so nothing else about a run changes.
+
 ### Input schema
 
 Three columns are always required:
