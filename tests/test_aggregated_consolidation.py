@@ -325,6 +325,74 @@ class StageDMergeTest(unittest.TestCase):
                                           self.consolidated), {})
 
 
+class PendingBatchIsNotSweptTest(CaseOnDisk):
+    """The pre-batch sweep must not touch cases the batch is about to run.
+
+    Found on a real farm 2026-12-09, run buga-test-20261209-132817: a retry
+    round's sweep "rescued" 36 cases and boltz then died on
+    `pre_affinity_05_TEST005_P69905.npz`. The sweep had deleted it seconds
+    earlier, while the case sat in the very batch about to run.
+
+    Reachable because `out_dir` is shared across rounds while `--results-dir`
+    is only the current farm's, so a fresh retry round starts with an empty
+    already-consolidated set and judges the previous round's leftovers --
+    including its own retry set -- as needing rescue.
+    """
+
+    def _ready_case(self, stem):
+        """A case boltz finished and nothing has consolidated yet."""
+        pred = self.make_case(stem)
+        self.assertTrue((pred / f"pre_affinity_{stem}.npz").is_file())
+        return pred
+
+    def test_a_case_in_the_pending_batch_keeps_its_pre_affinity_npz(self):
+        """The npz is the whole point. Boltz skips the structure because
+        predictions/<stem>/ exists, then runs affinity and opens this file
+        outside any handler -- so deleting it kills the batch, not the case."""
+        stem = "0_DB00001_P00734_P"
+        pred = self._ready_case(stem)
+
+        stats = sweep_batch(
+            self.out_dir, "000", self.results.parent, self.results,
+            skip_stems={stem},
+        )
+
+        self.assertEqual(stats["skipped_pending"], 1)
+        self.assertEqual(stats["rescued"], 0)
+        self.assertTrue((pred / f"pre_affinity_{stem}.npz").is_file(),
+                        "the sweep deleted the npz boltz is about to read")
+        self.assertFalse(self.results.exists(),
+                         "the sweep consolidated a case the batch will run")
+
+    def test_without_the_skip_it_would_consolidate_it(self):
+        """Pins that the guard is what prevents this, not some accident of
+        the fixture -- the same case with no skip set is swept, exactly as
+        it was on the real farm."""
+        stem = "0_DB00001_P00734_P"
+        pred = self._ready_case(stem)
+
+        stats = sweep_batch(self.out_dir, "000", self.results.parent, self.results)
+
+        self.assertEqual(stats["rescued"], 1)
+        self.assertFalse((pred / f"pre_affinity_{stem}.npz").is_file())
+
+    def test_cases_outside_the_pending_batch_are_still_rescued(self):
+        """The sweep still has a job to do: an orphan from an earlier
+        crashed attempt that nothing is about to re-run."""
+        pending, orphan = "0_DB00001_P00734_P", "1_DB00002_P00734"
+        self._ready_case(pending)
+        self._ready_case(orphan)
+
+        stats = sweep_batch(
+            self.out_dir, "000", self.results.parent, self.results,
+            skip_stems={pending},
+        )
+
+        self.assertEqual(stats["skipped_pending"], 1)
+        self.assertEqual(stats["rescued"], 1)
+        self.assertEqual([r["case"] for r in self.rows()], [orphan])
+
+
 class GeneratedRunnerTest(unittest.TestCase):
     def setUp(self):
         self._tmp = TemporaryDirectory()
@@ -356,6 +424,17 @@ class GeneratedRunnerTest(unittest.TestCase):
         script = self._script("files")
         self.assertNotIn("--structures", script)
         self.assertNotIn("--output-format", script)
+
+    def test_only_the_pre_batch_sweep_protects_the_pending_batch(self):
+        """The guard belongs before boltz, not after. The final sweep runs
+        once the batch is done, when deleting a pre_affinity npz is exactly
+        the cleanup it exists to do -- carrying the skip there would leak a
+        file per case for the whole run."""
+        script = self._script("files")
+        self.assertEqual(script.count("--skip-stems-in"), 1)
+        before, after = script.split("boltz predict", 1)
+        self.assertIn("--skip-stems-in", before)
+        self.assertNotIn("--skip-stems-in", after)
 
 
 if __name__ == "__main__":
