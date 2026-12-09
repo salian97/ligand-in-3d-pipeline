@@ -65,6 +65,55 @@ class PipelineSmokeTest(unittest.TestCase):
         self.assertTrue(any("longer than" in r for r in reasons))
         self.assertTrue(any("RDKit" in r for r in reasons))
 
+    def test_the_case_manifest_names_exactly_what_was_written(self):
+        """A case's filename carries a running count of every file written
+        before it, so nothing can re-derive one batch's names in isolation.
+        The manifest is that ordering written down, and it is only worth
+        anything if it agrees with the directory exactly."""
+        from ln3d_pipeline.generate_yamls import run as stage_a_run
+
+        stage_a_run(self.run_dir, self.input_csv)
+
+        with open(self.run_dir / "case_manifest.csv", newline="") as f:
+            manifest = list(csv.DictReader(f))
+        on_disk = sorted(p.stem for p in (self.run_dir / "yamls").rglob("*.yaml"))
+
+        self.assertEqual(sorted(m["case_stem"] for m in manifest), on_disk)
+        for entry in manifest:
+            self.assertTrue(
+                (self.run_dir / "yamls" / entry["subdir_code"] /
+                 f"{entry['case_stem']}.yaml").is_file(),
+                f"{entry['case_stem']} is not in subdir {entry['subdir_code']}",
+            )
+
+    def test_manifest_row_indices_point_into_input_csv_after_filtering(self):
+        """The regression that matters. The index was first stamped on the
+        *filtered* frame, which numbers surviving rows 0..n -- so every case
+        after the first dropped row pointed at the wrong input, and a farm
+        job rebuilding its YAMLs from it would have folded the wrong
+        sequences while looking entirely healthy.
+
+        This fixture has five rows of which three are filtered out, and the
+        two survivors are the first and the last, so a frame-relative index
+        would say 0 and 1 where input.csv says 0 and 4."""
+        from ln3d_pipeline.generate_yamls import run as stage_a_run
+
+        stage_a_run(self.run_dir, self.input_csv)
+
+        with open(self.run_dir / "input.csv", newline="") as f:
+            input_rows = list(csv.DictReader(f))
+        with open(self.run_dir / "case_manifest.csv", newline="") as f:
+            manifest = list(csv.DictReader(f))
+
+        self.assertEqual(len(manifest), 2)
+        self.assertEqual(sorted(int(m["row_index"]) for m in manifest), [0, 4])
+        for entry in manifest:
+            row = input_rows[int(entry["row_index"])]
+            self.assertIn(
+                f'_{row["Ligand ID"]}_{row["Target ID"]}', entry["case_stem"],
+                f'{entry["case_stem"]} does not come from input.csv row {entry["row_index"]}',
+            )
+
     def test_legacy_drugbank_headings_are_accepted(self):
         """The fixture CSV deliberately uses the old DrugBank-era headings, so
         this asserts a file written for the previous pipeline still runs and

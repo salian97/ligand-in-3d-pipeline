@@ -319,7 +319,13 @@ def main() -> None:
     yaml_root = run_dir / "yamls"
 
     excluded = set(gate_msa_failures(run_dir))
-    all_subdirs = sorted(p.name for p in yaml_root.iterdir() if p.is_dir())
+    # From subdirectory_key.csv, not from listing yamls/. Stage A is the
+    # authority on which batches exist, and a run that materialises its
+    # YAMLs per batch has nothing on disk to list -- while the key file says
+    # the same thing either way. Everything else here already read it
+    # (gate_msa_failures, read_subdirectory_backends); this was the one
+    # place still asking the filesystem.
+    all_subdirs = sorted(read_subdirectory_backends(run_dir))
     included = [s for s in all_subdirs if s not in excluded]
 
     # One farm per backend. Stage A has already guaranteed a subdirectory
