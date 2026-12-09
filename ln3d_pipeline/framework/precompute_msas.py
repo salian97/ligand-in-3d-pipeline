@@ -26,10 +26,8 @@ Usage:
 
 import argparse
 import csv
-import shutil
 import sys
 import time
-from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Dict, Optional, Tuple
 
@@ -68,55 +66,6 @@ def scan_protein_chains(yaml_dir: Path) -> Dict[str, str]:
     return chains
 
 
-def process_one(
-    uid: str,
-    seq: str,
-    msa_dir: Path,
-    msa_server_url: str,
-    retries: int,
-    already: Optional[set] = None,
-) -> Tuple[str, str]:
-    from boltz.main import compute_msa  # imported lazily so --help works without the venv
-
-    out_csv = msa_dir / f"{uid}.csv"
-    # `already` is the set of keys a container holds, read once by the
-    # caller. Passed as a plain set rather than the container itself:
-    # this runs in a worker thread, and a SQLite connection belongs to the
-    # thread that opened it.
-    if already and uid in already:
-        return uid, "skipped(exists)"
-    if out_csv.exists():
-        return uid, "skipped(exists)"
-
-    last_err = "unknown error"
-    for attempt in range(retries):
-        # run_mmseqs2 caches its per-job tmp/result dirs by target_id (e.g.
-        # "<uid>_paired_tmp", "<uid>_unpaired_tmp_env"). If a previous attempt
-        # died after the job expired server-side but before/while writing that
-        # cache, every retry silently reuses the same stale (sometimes just a
-        # cached 404) result instead of submitting a fresh job - so a retry
-        # would otherwise fail identically forever. Clear it before each try.
-        for stale_dir in msa_dir.glob(f"{uid}_*tmp*"):
-            shutil.rmtree(stale_dir, ignore_errors=True)
-
-        try:
-            compute_msa(
-                data={uid: seq},
-                target_id=uid,
-                msa_dir=msa_dir,
-                msa_server_url=msa_server_url,
-                msa_pairing_strategy="greedy",
-            )
-            if out_csv.exists():
-                return uid, "ok"
-            last_err = "compute_msa returned without producing the expected csv"
-        except Exception as e:  # noqa: BLE001 - want to retry on anything and keep going
-            last_err = f"{type(e).__name__}: {e}"
-        time.sleep(5 * (attempt + 1))
-
-    return uid, f"FAILED: {last_err}"
-
-
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("run_dir", help="Run directory containing yamls/ and protein_chains.csv")
@@ -124,6 +73,12 @@ def main() -> int:
     parser.add_argument("--workers", type=int, default=8, help="Concurrent MSA-server requests (default: 8)")
     parser.add_argument("--retries", type=int, default=3, help="Retries per protein on failure (default: 3)")
     parser.add_argument("--msa-server-url", default="https://api.colabfold.com")
+    parser.add_argument(
+        "--msa-provider", default="",
+        help="colabfold, mmseqs2 or auto. Default: the LN3DP_MSA_PROVIDER setting "
+             "(itself 'auto'), which uses the local search only when every one of "
+             "its requirements is met and the web service otherwise.",
+    )
     parser.add_argument(
         "--msa-format", default="files",
         help="sqlite, zip or files (default: files). Anything but files packs each "
@@ -165,55 +120,60 @@ def main() -> int:
     else:
         from ln3d_pipeline import msa_store  # noqa: F401 - keeps the name bound below
 
-    done = 0
+    # Where alignments come from is now a choice. `auto` degrades to the
+    # ColabFold server whenever the local search is incomplete; naming a
+    # provider explicitly and finding it unusable is an error, not a silent
+    # downgrade. See ln3d_pipeline.msa.
+    from ln3d_pipeline.msa import MsaError, resolve_provider
+
+    try:
+        provider = resolve_provider(args.msa_provider)
+    except MsaError as exc:
+        sys.stderr.write(f"precompute_msas: {exc}\n")
+        return 2
+    print(f"MSA provider: {provider.name} ({provider.output_format})", flush=True)
+    if provider.needs_databases:
+        # Worth saying out loud: this one must not be on a login node, and
+        # the stage cannot tell where it is running.
+        print(
+            "  local search -- this stage must run as a Slurm job, not on a "
+            "login node",
+            flush=True,
+        )
+
     n_ok = 0
-    n_skipped = 0
     n_failed = 0
     t0 = time.time()
 
-    with open(fail_log, "a") as logf, ThreadPoolExecutor(max_workers=args.workers) as pool:
-        futures = {
-            pool.submit(process_one, uid, seq, msa_dir, args.msa_server_url,
-                        args.retries, already): uid
-            for uid, seq in reps.items()
-        }
-        for fut in as_completed(futures):
-            uid = futures[fut]
-            try:
-                _, status = fut.result()
-            except Exception as e:  # noqa: BLE001
-                status = f"CRASHED: {e}"
+    def store(key, path):
+        """Pack each alignment as it lands, then drop the loose copy.
 
-            # Packed here, on the main thread, as each result arrives. The
-            # workers cannot do it: a SQLite connection belongs to the thread
-            # that opened it. Doing it per result rather than in a sweep at
-            # the end is what keeps the loose cache at `workers` files
-            # instead of one per distinct sequence.
-            if status == "ok" and container is not None:
-                try:
-                    msa_store.pack(container, container_kind, uid, msa_dir / f"{uid}.csv")
-                except Exception as e:  # noqa: BLE001 - a pack failure is this case's failure
-                    status = f"FAILED: could not store MSA: {e}"
+        Runs on the calling thread, which is why it may touch SQLite: a
+        connection belongs to the thread that opened it. Doing this per
+        result rather than sweeping at the end is what keeps the loose
+        cache proportional to concurrency instead of to the dataset.
+        """
+        if container is not None:
+            msa_store.pack(container, container_kind, key, path)
 
-            done += 1
-            if status == "ok":
-                n_ok += 1
-            elif status.startswith("skipped"):
-                n_skipped += 1
-            else:
-                n_failed += 1
-                logf.write(f"{uid}\t{status}\n")
-                logf.flush()
+    with open(fail_log, "a") as logf:
+        result = provider.compute(
+            reps, msa_dir, existing=already,
+            workers=args.workers, on_complete=store,
+        )
+        n_ok = len(result.produced)
+        n_failed = len(result.failed)
+        for uid, reason in sorted(result.failed.items()):
+            logf.write(f"{uid}\t{reason}\n")
+        logf.flush()
 
-            if done % 10 == 0 or done == len(reps):
-                elapsed = time.time() - t0
-                rate = done / elapsed if elapsed > 0 else 0
-                remaining = (len(reps) - done) / rate if rate > 0 else float("inf")
-                print(
-                    f"[{done}/{len(reps)}] ok={n_ok} skipped={n_skipped} failed={n_failed} "
-                    f"elapsed={elapsed/60:.1f}min ETA={remaining/60:.1f}min",
-                    flush=True,
-                )
+    n_skipped = len(reps) - n_ok - n_failed
+    elapsed = time.time() - t0
+    print(
+        f"[{n_ok + n_failed + n_skipped}/{len(reps)}] ok={n_ok} "
+        f"skipped={n_skipped} failed={n_failed} elapsed={elapsed/60:.1f}min",
+        flush=True,
+    )
 
     print(f"\nDone. ok={n_ok} skipped={n_skipped} failed={n_failed} (see {fail_log} for failures)")
     return 1 if n_failed else 0
