@@ -191,6 +191,95 @@ class RetryLoopTest(RunFixture):
                          "the basename is what consolidation looks results up by")
 
 
+class MsaContainerTest(RunFixture):
+    """One <msa_key>.csv per distinct sequence is cheap for 2,790 targets
+    and ruinous for 400,000 single-sequence folds, where the cache
+    approaches one file per case."""
+
+    def setUp(self):
+        super().setUp()
+        from ln3d_pipeline import aggregate, msa_store
+        from ln3d_pipeline.framework.msa_handler import msa_key
+
+        self.msa_store, self.msa_key = msa_store, msa_key
+        self.kind = aggregate.SQLITE
+        self.container = msa_store.container_path(self.run_dir, self.kind)
+        self.sequences = ["MKVLWAALLVTFLAGCAKA", "MKQLEDKVEELLSKNYHLE"]
+
+    def _pack_all(self):
+        work = self.run_dir / "work"
+        work.mkdir(exist_ok=True)
+        for seq in self.sequences:
+            key = self.msa_key(seq)
+            loose = work / f"{key}.csv"
+            loose.write_text(f"101,0\n-,{seq}\n")
+            self.msa_store.pack(self.container, self.kind, key, loose)
+        return work
+
+    def test_packing_removes_the_loose_copy(self):
+        """The saving is only real if the file goes. Write, read back, then
+        delete -- the loose copy is the only one until the container has
+        verifiably taken it."""
+        work = self._pack_all()
+        self.assertEqual(list(work.iterdir()), [])
+        self.assertEqual(len(self.msa_store.have(self.container, self.kind)),
+                         len(self.sequences))
+
+    def test_an_msa_round_trips(self):
+        self._pack_all()
+        key = self.msa_key(self.sequences[0])
+        out = self.msa_store.extract(self.container, self.kind, [key],
+                                     self.run_dir / "out")
+        self.assertEqual(out[key].read_text(), f"101,0\n-,{self.sequences[0]}\n")
+
+    def test_a_batch_extracts_only_what_it_needs(self):
+        """Peak proportional to the batch, not the run -- the whole point.
+        Both sequences are cached; subdirectory 00 uses one."""
+        import yaml as pyyaml
+
+        self._pack_all()
+        out = M.materialize_subdir(self.run_dir, "00", self.dest)
+        case = pyyaml.safe_load((out / "0_DB1_T1_P.yaml").read_text())
+        msa = [e["protein"]["msa"] for e in case["sequences"] if "protein" in e][0]
+
+        self.assertTrue(Path(msa).is_file(), msa)
+        self.assertEqual(len(list((self.dest / "msa").glob("*.csv"))), 1,
+                         "a batch pulled more of the cache than it needed")
+
+    def test_a_loose_cache_still_wins_when_present(self):
+        """A run that kept loose files must not be made to go through a
+        container that does not exist, and the two must not disagree."""
+        cache = self.run_dir / "msa_cache"
+        cache.mkdir()
+        key = self.msa_key(self.sequences[0])
+        (cache / f"{key}.csv").write_text("loose\n")
+
+        import yaml as pyyaml
+
+        out = M.materialize_subdir(self.run_dir, "00", self.dest)
+        case = pyyaml.safe_load((out / "0_DB1_T1_P.yaml").read_text())
+        msa = [e["protein"]["msa"] for e in case["sequences"] if "protein" in e][0]
+        self.assertEqual(Path(msa).read_text(), "loose\n")
+
+    def test_a_missing_entry_is_no_msa_rather_than_a_crash(self):
+        """A sequence whose MSA failed to compute still has to produce a
+        case; Stage B excludes it separately, by target."""
+        import yaml as pyyaml
+
+        self._pack_all()
+        # Remove the one this batch needs.
+        import sqlite3
+        db = sqlite3.connect(str(self.container))
+        db.execute("DELETE FROM structures WHERE target_id = ?",
+                   (self.msa_key(self.sequences[0]),))
+        db.commit(); db.close()
+
+        out = M.materialize_subdir(self.run_dir, "00", self.dest)
+        case = pyyaml.safe_load((out / "0_DB1_T1_P.yaml").read_text())
+        protein = [e["protein"] for e in case["sequences"] if "protein" in e][0]
+        self.assertIsNone(protein.get("msa"))
+
+
 class RunnerScriptTest(unittest.TestCase):
     def setUp(self):
         self._tmp = TemporaryDirectory()

@@ -466,6 +466,14 @@ which is why `patch_msa_references` has to go back over every file
 afterwards; building at run time means the cache is already there and the
 right path is written the first time.
 
+The MSA cache is packed the same way — into `msa_cache.sqlite` rather than
+one `<msa_key>.csv` per distinct sequence — and each batch extracts only the
+handful it needs. That happens automatically with `--materialize-inputs`,
+and *only* with it: without materialisation the YAMLs on disk are patched to
+point at loose files, so packing them away would leave every case pointing
+at a path that is not there, and boltz would run it with no alignment rather
+than fail.
+
 `sqlite` rather than `zip` because a farm job can be killed by walltime at
 any moment: SQLite commits each structure atomically, while a zip
 interrupted mid-append can lose the central directory that describes its

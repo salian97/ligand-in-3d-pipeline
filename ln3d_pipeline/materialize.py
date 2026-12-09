@@ -194,6 +194,19 @@ def materialize_subdir(run_dir, subdir_code: str, destination,
     generator = BoltzYAMLGenerator(config)
     cache = Path(config.precomputed_msa_dir)
 
+    out_dir = Path(destination) / str(subdir_code)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    # The cache may be a container. Boltz reads an MSA from a path, so this
+    # batch's are written out beside its YAMLs -- on the same node-local
+    # storage, extracted on demand as each case asks for one, and gone with
+    # the job. A batch needs its own handful, never the whole cache.
+    from ln3d_pipeline import msa_store
+
+    container = msa_store.find_container(run_dir)
+    container_kind = msa_store.kind_of(container) if container else None
+    local_msa_dir = out_dir.parent / "msa"
+
     def msa_lookup(sequence: str) -> Optional[str]:
         """Only the precomputed branch of the generator's own lookup.
 
@@ -201,11 +214,19 @@ def materialize_subdir(run_dir, subdir_code: str, destination,
         exists for runs with no cache, where one case per chunk computes an
         MSA the rest reference, and those runs do not reach this module.
         """
-        candidate = precomputed_msa_path(str(cache), sequence)
-        return candidate if os.path.isfile(candidate) else None
+        from ln3d_pipeline.framework.msa_handler import msa_key
 
-    out_dir = Path(destination) / str(subdir_code)
-    out_dir.mkdir(parents=True, exist_ok=True)
+        candidate = precomputed_msa_path(str(cache), sequence)
+        if os.path.isfile(candidate):
+            return candidate
+        if container is None:
+            return None
+        key = msa_key(sequence)
+        local = local_msa_dir / f"{key}.csv"
+        if local.is_file():
+            return str(local)  # another case in this batch already pulled it
+        found = msa_store.extract(container, container_kind, [key], local_msa_dir)
+        return str(found[key]) if key in found else None
 
     for entry in entries:
         row = rows[int(entry["row_index"])]
