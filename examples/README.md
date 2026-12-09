@@ -46,6 +46,45 @@ make that filename impossible to read back.
 | `Ligand Name` | Human-readable label, carried into the results |
 | `Ligand InChI`, `Ligand InChIKey` | Validation and cross-referencing |
 | `Ligand Molecular Weight`, `Ligand Molecular Formula` | Validation |
+| `Prediction Backend` | Name a tool explicitly instead of letting the ligand type choose |
+| `Ligand Structure`, `Target Structure` | Paths to structures you already have. Used as given — nothing is retrieved or predicted for that partner |
+| `Paratope Residues` | Antibody residues that contact the antigen, e.g. `31-35,50,52-56` |
+| `Epitope Residues` | Antigen residues that contact the antibody, same format |
+
+#### Supplying your own structures
+
+Most of the pipeline works from sequence, but docking needs coordinates.
+`Ligand Structure` and `Target Structure` let you supply them, and they take
+precedence over everything else: a partner with a path here is never
+retrieved from a database and never folded.
+
+Leave them empty and the pipeline resolves each partner itself — an
+experimental structure from the PDB if there is one, then AlphaFold DB, then
+a SWISS-MODEL homology model, and only if none of those has it, a Boltz-2
+fold. Which route was taken is recorded per structure, because a cached
+structure is reused by every row with the same sequence and the coordinates
+alone cannot answer that later.
+
+#### Interface columns, and why `Epitope Residues` changes the route
+
+These two are not merely metadata. **Filling in `Epitope Residues` changes
+which tool models the row.**
+
+HADDOCK3 is *information-driven* docking: almost all of its advantage comes
+from being told where on the antigen to aim. On the same 82 complexes, a
+true paratope and epitope give 0.66 top-1, a vague epitope 0.28, and no
+epitope at all 0.075 — against roughly 0.38 for modern co-folding. So an
+antibody row that cannot say where the interface is goes to Boltz-2, and one
+that can goes to HADDOCK3.
+
+`Paratope Residues` does not change the route. It only says which antibody
+residues to drive into the interface, replacing whatever the pipeline would
+otherwise predict.
+
+Both take a selection like `31-35, 50, 52-56` — commas, semicolons or spaces,
+with `a-b` ranges. A value that cannot be read is reported against the row
+rather than quietly ignored, because a dropped residue is a differently
+docked complex, not a smaller one.
 
 ### How `Ligand Type` is inferred
 
