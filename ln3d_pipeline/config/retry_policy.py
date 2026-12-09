@@ -33,6 +33,14 @@ REASON_DECISIONS = {
     "NO_OUTPUT": Decision.RETRY,
     "NOT_RUN": Decision.RETRY,                  # never got a real attempt
     "TIMEOUT_OR_KILLED": Decision.RETRY,        # killed by walltime, not evidence of bad input
+    # A batch could not rebuild its own YAML inputs from case_manifest.csv
+    # (see ln3d_pipeline.materialize). RETRY because the plausible causes are
+    # transient and node-local -- a full or unwritable $SLURM_TMPDIR, a
+    # momentarily unreadable manifest on a shared filesystem -- and a second
+    # attempt usually lands on a different node. A genuinely corrupt manifest
+    # will exhaust the rounds and be reported, which is the right outcome for
+    # something no retry can fix.
+    "MATERIALIZE_FAILED": Decision.RETRY,
 
     # -- HADDOCK3 only (ln3d_pipeline.connectors.antibody) ---------------
     # Added before the runner that emits them, because decide() raises on an

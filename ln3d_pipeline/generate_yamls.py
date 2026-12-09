@@ -92,6 +92,11 @@ def run(
         ligand_sequence_column=LIGAND_SEQUENCE_COLUMN,
         ligand_ccd_column=LIGAND_CCD_COLUMN,
         enable_msa=False,  # MSAs are patched in later by patch_msa_references.py
+        # A run whose batches rebuild their own inputs records the plan here
+        # and writes no YAML. Every case is still built and validated, so a
+        # row that cannot produce one is still reported now rather than
+        # inside a farm job hours later.
+        write_yaml_files=not cluster_settings.MATERIALIZE_INPUTS,
         verbose=True,
     )
 

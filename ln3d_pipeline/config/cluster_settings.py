@@ -44,15 +44,20 @@ SLURM_ACCOUNT = os.environ.get("LN3DP_SLURM_ACCOUNT", "your-slurm-account")
 MAIL_USER = os.environ.get("LN3DP_MAIL_USER", "you@example.com")
 MAIL_TYPE = os.environ.get("LN3DP_MAIL_TYPE", "ALL")
 
-GPU_SPEC = "h100:1"
-CPUS_PER_TASK = 14
-MEM_PER_TASK = "250G"
+# Overridable from the environment like SLURM_ACCOUNT is, because the
+# committed values are sized for a production run of full-length targets.
+# A small test asking for 14 cores and 250 GB queues behind work that needs
+# them, for no benefit -- and the Alliance asks that a job request only what
+# it actually uses.
+GPU_SPEC = os.environ.get("LN3DP_GPU_SPEC", "h100:1")
+CPUS_PER_TASK = int(os.environ.get("LN3DP_CPUS_PER_TASK", "14"))
+MEM_PER_TASK = os.environ.get("LN3DP_MEM_PER_TASK", "250G")
 # Bumped memory profile used for a single OOM-triggered retry round (Stage C).
 # Starting point pending real OOM data from this pipeline's own runs.
 MEM_PER_TASK_OOM_RETRY = "375G"
 
 RUNTIME_STAGE_A = "0:30:00"   # filtering + YAML generation (CPU-only)
-RUNTIME_FARM_JOB = "2:00:00"  # per META-Farm metajob
+RUNTIME_FARM_JOB = os.environ.get("LN3DP_RUNTIME_FARM_JOB", "2:00:00")  # per META-Farm metajob
 RUNTIME_STAGE_C = "0:10:00"   # orchestrator: status check + next-round submission, no GPU work itself
 RUNTIME_STAGE_D = "1:00:00"   # consolidation + QA report
 RUNTIME_STAGE_E = "0:30:00"   # upload stage
@@ -107,6 +112,21 @@ QUOTA_GUARD_THRESHOLD_PCT = 97
 # and SQLite's commit is atomic where an interrupted zip can lose its whole
 # central directory.
 OUTPUT_FORMAT = os.environ.get("LN3DP_OUTPUT_FORMAT", "files")
+
+# Whether each batch rebuilds its own YAML inputs at run time, into
+# $SLURM_TMPDIR, instead of Stage A writing every case's YAML up front.
+# The other half of the same file-count problem: at 400,000 cases that is
+# 400,000 files sitting on /scratch for the life of the run, almost all of
+# them waiting their turn. Node-local storage is not on the shared
+# filesystem, so a rebuilt batch never counts against its quota at all.
+#
+# Kept separate from OUTPUT_FORMAT because they are genuinely separate --
+# one is about where results go, the other about where inputs come from --
+# but a run large enough to need one needs both. `ln3dp-estimate` reports
+# the arithmetic for a given dataset.
+MATERIALIZE_INPUTS = os.environ.get("LN3DP_MATERIALIZE_INPUTS", "").strip().lower() in (
+    "1", "true", "yes", "on",
+)
 
 # --- Orchestration (ln3d_pipeline.orchestrate) ---
 DEFAULT_MAX_ROUNDS = 4

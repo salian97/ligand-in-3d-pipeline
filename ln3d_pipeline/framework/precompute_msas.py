@@ -31,7 +31,7 @@ import sys
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
-from typing import Dict, Tuple
+from typing import Dict, Optional, Tuple
 
 import yaml as pyyaml
 
@@ -74,10 +74,17 @@ def process_one(
     msa_dir: Path,
     msa_server_url: str,
     retries: int,
+    already: Optional[set] = None,
 ) -> Tuple[str, str]:
     from boltz.main import compute_msa  # imported lazily so --help works without the venv
 
     out_csv = msa_dir / f"{uid}.csv"
+    # `already` is the set of keys a container holds, read once by the
+    # caller. Passed as a plain set rather than the container itself:
+    # this runs in a worker thread, and a SQLite connection belongs to the
+    # thread that opened it.
+    if already and uid in already:
+        return uid, "skipped(exists)"
     if out_csv.exists():
         return uid, "skipped(exists)"
 
@@ -117,6 +124,13 @@ def main() -> int:
     parser.add_argument("--workers", type=int, default=8, help="Concurrent MSA-server requests (default: 8)")
     parser.add_argument("--retries", type=int, default=3, help="Retries per protein on failure (default: 3)")
     parser.add_argument("--msa-server-url", default="https://api.colabfold.com")
+    parser.add_argument(
+        "--msa-format", default="files",
+        help="sqlite, zip or files (default: files). Anything but files packs each "
+             "MSA into <run_dir>/msa_cache.<format> as it is computed, leaving only "
+             "the in-flight ones loose -- which at one sequence per case is the "
+             "difference between a few files and several hundred thousand.",
+    )
     args = parser.parse_args()
 
     run_dir = Path(args.run_dir)
@@ -134,6 +148,23 @@ def main() -> int:
         source = f"a scan of {yaml_dir} (no {chains_csv.name})"
     print(f"Total unique protein sequences: {len(reps)}, from {source}", flush=True)
 
+    # The cache may be a container rather than a directory of files. Both are
+    # supported, and which one is in use is taken from the arguments rather
+    # than guessed, because this is the stage that creates it.
+    container = None
+    container_kind = args.msa_format
+    already = set()
+    if container_kind and container_kind != "files":
+        from ln3d_pipeline import msa_store
+
+        container = msa_store.container_path(run_dir, container_kind)
+        already = msa_store.have(container, container_kind)
+        print(
+            f"MSA cache: {container} ({len(already)} already stored)", flush=True
+        )
+    else:
+        from ln3d_pipeline import msa_store  # noqa: F401 - keeps the name bound below
+
     done = 0
     n_ok = 0
     n_skipped = 0
@@ -142,7 +173,8 @@ def main() -> int:
 
     with open(fail_log, "a") as logf, ThreadPoolExecutor(max_workers=args.workers) as pool:
         futures = {
-            pool.submit(process_one, uid, seq, msa_dir, args.msa_server_url, args.retries): uid
+            pool.submit(process_one, uid, seq, msa_dir, args.msa_server_url,
+                        args.retries, already): uid
             for uid, seq in reps.items()
         }
         for fut in as_completed(futures):
@@ -151,6 +183,17 @@ def main() -> int:
                 _, status = fut.result()
             except Exception as e:  # noqa: BLE001
                 status = f"CRASHED: {e}"
+
+            # Packed here, on the main thread, as each result arrives. The
+            # workers cannot do it: a SQLite connection belongs to the thread
+            # that opened it. Doing it per result rather than in a sweep at
+            # the end is what keeps the loose cache at `workers` files
+            # instead of one per distinct sequence.
+            if status == "ok" and container is not None:
+                try:
+                    msa_store.pack(container, container_kind, uid, msa_dir / f"{uid}.csv")
+                except Exception as e:  # noqa: BLE001 - a pack failure is this case's failure
+                    status = f"FAILED: could not store MSA: {e}"
 
             done += 1
             if status == "ok":
