@@ -46,6 +46,11 @@ REASON_DECISIONS = {
     "CNS_FAILURE": Decision.PERMANENT_FAIL,
     "UNSUPPORTED_ANTIBODY": Decision.PERMANENT_FAIL,
     "NO_RESTRAINTS": Decision.PERMANENT_FAIL,
+    # The folding farm this case depended on produced nothing for it. The
+    # dependency is afterok, so a *farm-wide* failure never reaches here;
+    # this is the per-case version, and a second docking attempt cannot
+    # conjure coordinates that were never written.
+    "NO_STRUCTURE": Decision.PERMANENT_FAIL,
 
     # -- AlphaFold2 only (ln3d_pipeline.connectors.alphafold) -------------
     # Same discipline as above: the table leads the runner, because decide()

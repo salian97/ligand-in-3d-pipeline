@@ -1,0 +1,390 @@
+"""
+Run one antibody--antigen docking case with HADDOCK3 (paper section 2.9).
+
+**Structurally simpler than `af2_runner`, and for one reason:** HADDOCK3 is
+used purely as a command-line program, so nothing has to be imported inside
+its virtualenv. Everything here runs in *this* project's interpreter and
+shells out, where AlphaFold2 needed a second entry point executed by its own
+Python.
+
+What one case involves:
+
+1. find the row this YAML came from, by parsing its stem back into a
+   (ligand, target) pair;
+2. resolve both partners' coordinates from the structure cache -- supplied,
+   retrieved or folded, all already decided by `structure_provision`;
+3. resolve the paratope -- input column, ProABC-2, or CDR ∩ accessibility;
+4. build the ambiguous restraints and the workflow config;
+5. run HADDOCK3;
+6. report the best model and its score.
+
+Every failure is a reason code from `config.retry_policy.REASON_DECISIONS`.
+Each one there is PERMANENT_FAIL, which is deliberate: none of them is a
+transient resource problem, and a retry would spend another twelve-hour CPU
+allocation reaching the identical conclusion.
+"""
+
+import argparse
+import csv
+import json
+import re
+import sys
+from pathlib import Path
+from typing import Dict, List, Optional
+
+#: Reason codes this runner emits. Every one is already mapped in
+#: `config.retry_policy`, which raises on an unmapped code -- so the table
+#: leads the runner rather than following it.
+REASON_NO_STRUCTURE = "NO_STRUCTURE"
+REASON_NO_RESTRAINTS = "NO_RESTRAINTS"
+REASON_UNSUPPORTED = "UNSUPPORTED_ANTIBODY"
+REASON_CNS = "CNS_FAILURE"
+REASON_EXCEPTION = "EXCEPTION"
+
+#: Chain id given to the antigen. Not "B": a paired antibody already
+#: occupies A and B, and silently colliding with its light chain would
+#: restrain the wrong molecule without any error.
+ANTIGEN_CHAIN = "C"
+
+#: Columns written per docked case.
+RESULT_FIELDS = (
+    "case", "structure_path", "haddock_score", "cluster_id", "rank",
+    "n_models", "paratope_source", "paratope_residues",
+    "antibody_source", "antigen_source",
+)
+
+
+class CaseFailure(RuntimeError):
+    """A case that cannot be docked, carrying its reason code."""
+
+    def __init__(self, reason: str, message: str):
+        super().__init__(message)
+        self.reason = reason
+
+
+# --- reading HADDOCK3's output ---------------------------------------------
+
+def read_structure_list(path) -> List[dict]:
+    """Parse a HADDOCK3 structure list (`rank/model_name/score/cluster_id`).
+
+    Written by `write_structure_list`, sorted by HADDOCK score ascending --
+    **lower is better**, which is the opposite of every confidence score
+    elsewhere in this pipeline. Sorting these the familiar way would report
+    the worst model as the best one, and nothing downstream would notice.
+    """
+    rows = []
+    with open(path, newline="") as handle:
+        for row in csv.DictReader(handle, delimiter="\t"):
+            if not row.get("model_name"):
+                continue
+            try:
+                score = float(row["score"])
+            except (TypeError, ValueError, KeyError):
+                continue
+            rows.append({
+                "rank": int(row.get("rank") or 0),
+                "model_name": row["model_name"],
+                "score": score,
+                "cluster_id": (row.get("cluster_id") or "").strip(),
+            })
+    return sorted(rows, key=lambda r: r["score"])
+
+
+def find_best_model(run_dir) -> dict:
+    """The best-scoring model of a finished HADDOCK3 run.
+
+    Searches the numbered module directories in reverse, so the *last*
+    stage that produced a ranked list wins -- the models there have been
+    through refinement, where an earlier stage's have not.
+    """
+    run_dir = Path(run_dir)
+    steps = sorted(
+        (d for d in run_dir.iterdir() if d.is_dir() and re.match(r"^\d+_", d.name)),
+        key=lambda d: int(d.name.split("_", 1)[0]),
+        reverse=True,
+    )
+    for step in steps:
+        for listing in sorted(step.glob("*.tsv")):
+            rows = read_structure_list(listing)
+            if not rows:
+                continue
+            best = rows[0]
+            model = step / best["model_name"]
+            if not model.is_file():
+                candidates = sorted(step.glob(f"{Path(best['model_name']).stem}*"))
+                model = next((c for c in candidates if c.is_file()), None)
+            if model is not None and model.is_file():
+                return {
+                    "structure_path": str(model),
+                    "haddock_score": best["score"],
+                    "cluster_id": best["cluster_id"],
+                    "rank": best["rank"],
+                    "n_models": len(rows),
+                    "step": step.name,
+                }
+    raise CaseFailure(
+        "NO_OUTPUT",
+        f"HADDOCK3 finished but no module in {run_dir} produced a ranked "
+        f"model list",
+    )
+
+
+# --- preparing one case -----------------------------------------------------
+
+def chains_in_pdb(path) -> List[str]:
+    """Chain ids present in a PDB, in the order they first appear."""
+    seen: List[str] = []
+    with open(path) as handle:
+        for line in handle:
+            if line.startswith(("ATOM", "HETATM")) and len(line) > 21:
+                chain = line[21]
+                if chain not in seen:
+                    seen.append(chain)
+    return seen
+
+
+def set_chain(source, destination, chain: str, venv=None) -> Path:
+    """Rewrite every chain id in a PDB, with pdb-tools' `pdb_chain`.
+
+    The antigen arrives as chain A -- Boltz-2 folds it alone, so it starts
+    at A -- and a paired antibody already occupies A and B. Renaming is not
+    optional: two molecules sharing a chain id makes the restraints
+    ambiguous, and HADDOCK3 resolves that ambiguity silently.
+    """
+    from ln3d_pipeline.config import cluster_settings
+    from ln3d_pipeline.connectors.base import run_in_venv
+
+    root = Path(venv or cluster_settings.HADDOCK3_VENV).expanduser()
+    finished = run_in_venv(root, ["pdb_chain", f"-{chain}", str(Path(source))])
+    if finished.returncode != 0 or not finished.stdout.strip():
+        raise CaseFailure(
+            REASON_EXCEPTION,
+            f"could not set chain {chain} on {Path(source).name}: "
+            f"{(finished.stderr or finished.stdout).strip()[-300:]}",
+        )
+    destination = Path(destination)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    destination.write_text(finished.stdout)
+    return destination
+
+
+def row_for_case(stem: str, input_csv) -> dict:
+    """The input row a case stem came from."""
+    from ln3d_pipeline.schema import (
+        LIGAND_ID_COLUMN, TARGET_ID_COLUMN, parse_case_stem,
+    )
+
+    case = parse_case_stem(stem)
+    if case is None:
+        raise CaseFailure(
+            "BAD_INPUT", f"{stem!r} is not a case filename this pipeline writes"
+        )
+    with open(input_csv, newline="") as handle:
+        for row in csv.DictReader(handle):
+            if (str(row.get(LIGAND_ID_COLUMN, "")).strip() == (case.ligand_id or "")
+                    and str(row.get(TARGET_ID_COLUMN, "")).strip() == case.target_id):
+                return row
+    raise CaseFailure(
+        "BAD_INPUT",
+        f"no row in {Path(input_csv).name} matches case {stem!r} "
+        f"({case.ligand_id}/{case.target_id})",
+    )
+
+
+def prepare_case(stem: str, row: dict, cache_dir, work_dir, **options) -> dict:
+    """Everything HADDOCK3 needs for one case, written to `work_dir`."""
+    from ln3d_pipeline import structure_provision as sp
+    from ln3d_pipeline.connectors import paratope as pt
+    from ln3d_pipeline.connectors.antibody import (
+        RestraintsUnavailable, antibody_restraint_spec, write_ambig_tbl,
+    )
+    from ln3d_pipeline.connectors.haddock3_config import (
+        ConfigInvalid, write_config,
+    )
+    from ln3d_pipeline.schema import epitope_residues
+
+    work_dir = Path(work_dir)
+    work_dir.mkdir(parents=True, exist_ok=True)
+
+    try:
+        antibody = sp.resolve_for_row(row, cache_dir, sp.ROLE_LIGAND)
+        antigen = sp.resolve_for_row(row, cache_dir, sp.ROLE_TARGET)
+    except sp.StructureUnavailable as exc:
+        raise CaseFailure(REASON_NO_STRUCTURE, str(exc)) from exc
+
+    antibody_pdb = work_dir / "antibody.pdb"
+    antibody_pdb.write_bytes(Path(antibody.path).read_bytes())
+    antibody_chains = chains_in_pdb(antibody_pdb)
+    if not antibody_chains:
+        raise CaseFailure(
+            REASON_NO_STRUCTURE,
+            f"the antibody structure for {stem} contains no atoms",
+        )
+    if ANTIGEN_CHAIN in antibody_chains:
+        raise CaseFailure(
+            REASON_UNSUPPORTED,
+            f"the antibody occupies chain {ANTIGEN_CHAIN}, which is reserved "
+            f"for the antigen; supply it with chains A/B",
+        )
+    antigen_pdb = set_chain(antigen.path, work_dir / "antigen.pdb", ANTIGEN_CHAIN,
+                            venv=options.get("haddock3_venv"))
+
+    # Paratope. Chains are named for what they are, which is what ProABC-2
+    # and the CDR ranges both key on.
+    chain_map = {chain: ("H" if i == 0 else "L")
+                 for i, chain in enumerate(antibody_chains)}
+    try:
+        found = pt.resolve_paratope(
+            row, structure=antibody_pdb, work_dir=work_dir / "paratope",
+            chains=chain_map, haddock3_venv=options.get("haddock3_venv"),
+            proabc2_venv=options.get("proabc2_venv"),
+        )
+    except pt.ParatopeUnavailable as exc:
+        raise CaseFailure(REASON_NO_RESTRAINTS, str(exc)) from exc
+
+    # Spread an input-declared paratope across whichever antibody chains
+    # actually carry those residue numbers; a per-chain prediction already
+    # knows.
+    by_chain = found.per_chain or _spread_across_chains(
+        found.residues, antibody_pdb, antibody_chains
+    )
+
+    epitope = epitope_residues(row)
+    antigen_surface: List[int] = []
+    if not epitope:
+        try:
+            exposed = pt.accessible_residues(
+                antigen_pdb, venv=options.get("haddock3_venv")
+            )
+            antigen_surface = exposed.get(ANTIGEN_CHAIN, [])
+        except pt.ParatopeUnavailable:
+            antigen_surface = []
+
+    try:
+        spec = antibody_restraint_spec(
+            by_chain, antigen_active=epitope, antigen_passive=antigen_surface,
+            antigen_chain=ANTIGEN_CHAIN,
+        )
+        tbl = write_ambig_tbl(spec, work_dir / "ambig.tbl",
+                              venv=options.get("haddock3_venv"))
+    except RestraintsUnavailable as exc:
+        raise CaseFailure(REASON_NO_RESTRAINTS, str(exc)) from exc
+
+    try:
+        config = write_config(
+            work_dir / "dock.cfg",
+            antibody_pdb=antibody_pdb, antigen_pdb=antigen_pdb, ambig_tbl=tbl,
+            run_dir=work_dir / "run",
+            sampling=int(options.get("sampling", 1000)),
+            select=int(options.get("select", 200)),
+            ncores=int(options.get("ncores", 1)),
+        )
+    except ConfigInvalid as exc:
+        raise CaseFailure(REASON_NO_RESTRAINTS, str(exc)) from exc
+
+    return {
+        "case": stem,
+        "config": str(config),
+        "run_dir": str(work_dir / "run"),
+        "paratope_source": found.source,
+        "paratope_residues": ";".join(str(r) for r in found.residues),
+        "antibody_source": antibody.source,
+        "antigen_source": antigen.source,
+    }
+
+
+def _spread_across_chains(residues, pdb_path, chains) -> Dict[str, List[int]]:
+    """Assign declared residue numbers to whichever chains contain them.
+
+    An input column gives bare numbers with no chain, and a paired antibody
+    has two. Putting them all on the first chain would drop the light
+    chain's paratope, and HADDOCK3 would dock a half-restrained antibody
+    without complaining.
+    """
+    wanted = {int(r) for r in residues}
+    found: Dict[str, List[int]] = {}
+    with open(pdb_path) as handle:
+        for line in handle:
+            if not line.startswith(("ATOM", "HETATM")) or len(line) < 27:
+                continue
+            chain = line[21]
+            try:
+                number = int(line[22:26])
+            except ValueError:
+                continue
+            if number in wanted:
+                bucket = found.setdefault(chain, [])
+                if number not in bucket:
+                    bucket.append(number)
+    if not found:
+        # Nothing matched, which usually means the numbering differs. Fall
+        # back to the first chain rather than losing the restraints, and let
+        # HADDOCK3's own validation complain if the residues do not exist.
+        return {chains[0]: sorted(wanted)}
+    return {chain: sorted(numbers) for chain, numbers in found.items()}
+
+
+def dock(case: dict, venv=None) -> dict:
+    """Run HADDOCK3 on a prepared case and report the best model."""
+    from ln3d_pipeline.config import cluster_settings
+    from ln3d_pipeline.connectors.base import run_in_venv
+
+    root = Path(venv or cluster_settings.HADDOCK3_VENV).expanduser()
+    config = Path(case["config"])
+    finished = run_in_venv(root, ["haddock3", config.name], cwd=str(config.parent))
+    output = (finished.stdout or "") + "\n" + (finished.stderr or "")
+    if finished.returncode != 0:
+        reason = REASON_CNS if "CNS" in output or "cns" in output else REASON_EXCEPTION
+        raise CaseFailure(
+            reason, f"haddock3 failed on {config.name}: {output.strip()[-600:]}"
+        )
+    return find_best_model(case["run_dir"])
+
+
+def append_results_row(results_csv, row: dict) -> None:
+    results_csv = Path(results_csv)
+    results_csv.parent.mkdir(parents=True, exist_ok=True)
+    exists = results_csv.is_file() and results_csv.stat().st_size > 0
+    with open(results_csv, "a", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=list(RESULT_FIELDS))
+        if not exists:
+            writer.writeheader()
+        writer.writerow({k: row.get(k, "") for k in RESULT_FIELDS})
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description="Dock one antibody-antigen case.")
+    parser.add_argument("--yaml", required=True)
+    parser.add_argument("--input-csv", required=True)
+    parser.add_argument("--cache", required=True)
+    parser.add_argument("--work-dir", required=True)
+    parser.add_argument("--results-csv", required=True)
+    parser.add_argument("--sampling", type=int, default=1000)
+    parser.add_argument("--select", type=int, default=200)
+    parser.add_argument("--ncores", type=int, default=1)
+    args = parser.parse_args(argv)
+
+    stem = Path(args.yaml).stem
+    try:
+        row = row_for_case(stem, args.input_csv)
+        case = prepare_case(
+            stem, row, args.cache, Path(args.work_dir) / stem,
+            sampling=args.sampling, select=args.select, ncores=args.ncores,
+        )
+        metrics = dock(case)
+    except CaseFailure as exc:
+        print(f"REASON={exc.reason} {exc}", file=sys.stderr)
+        return 1
+    except Exception as exc:  # noqa: BLE001 - becomes a reason code
+        print(f"REASON={REASON_EXCEPTION} {type(exc).__name__}: {exc}",
+              file=sys.stderr)
+        return 1
+
+    row = {**case, **metrics}
+    append_results_row(args.results_csv, row)
+    print("RESULT=" + json.dumps({k: row.get(k, "") for k in RESULT_FIELDS}))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
