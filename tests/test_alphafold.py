@@ -242,12 +242,29 @@ class ResourcesTest(unittest.TestCase):
     def test_it_does_not_simply_inherit_boltz_resources(self):
         """Different model, different footprint. Copying Boltz-2's 250 G
         request would hold memory AlphaFold2 does not use and queue the job
-        behind nodes that cannot grant it."""
+        behind nodes that cannot grant it.
+
+        Stated as "Boltz's value does not propagate" rather than "the two
+        happen to differ". Both are overridable from the environment, so
+        comparing whatever they are right now makes the test depend on the
+        caller's shell -- it failed exactly that way once LN3DP_MEM_PER_TASK
+        was set for a small run and collided with AlphaFold2's own 64G
+        default. Setting one and watching the other stay put tests the
+        design decision instead of a coincidence of defaults.
+        """
+        from ln3d_pipeline.config import cluster_settings
         from ln3d_pipeline.connectors import PREDICTORS
 
-        af2 = AlphaFold2Predictor().resources()
-        boltz = PREDICTORS["boltz"].resources()
-        self.assertNotEqual(af2.mem, boltz.mem)
+        saved = cluster_settings.MEM_PER_TASK
+        try:
+            cluster_settings.MEM_PER_TASK = "999G"
+            self.assertEqual(
+                PREDICTORS["boltz"].resources().mem, "999G",
+                "the override did not reach Boltz, so this proves nothing",
+            )
+            self.assertNotEqual(AlphaFold2Predictor().resources().mem, "999G")
+        finally:
+            cluster_settings.MEM_PER_TASK = saved
 
 
 if __name__ == "__main__":
