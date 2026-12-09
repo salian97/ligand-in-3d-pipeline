@@ -65,6 +65,31 @@ class PipelineSmokeTest(unittest.TestCase):
         self.assertTrue(any("longer than" in r for r in reasons))
         self.assertTrue(any("RDKit" in r for r in reasons))
 
+    def test_an_input_filtered_down_to_nothing_says_so(self):
+        """`DataProcessor` defines __len__, so an empty frame is falsy and
+        the old truthiness guard reported "Must call load_data() first" --
+        untrue, and pointing at the wrong half of the pipeline.
+
+        Cost real time on 2026-12-09: a 40-row GPU test failed Stage A with
+        that message because every pair was already settled in the ledger,
+        and filtered_out.csv sat beside it holding the actual answer.
+        """
+        from ln3d_pipeline.generate_yamls import run as stage_a_run
+
+        everything_too_long = self.work / "long.csv"
+        with open(everything_too_long, "w", newline="") as f:
+            writer = csv.writer(f)
+            writer.writerow(["UniProt ID", "Protein Sequence", "DrugBank ID", "Drug SMILES"])
+            for i in range(3):
+                writer.writerow([f"P9000{i}", "M" * 60, f"DB9000{i}", "CCO"])
+
+        with self.assertRaises(RuntimeError) as caught:
+            stage_a_run(self.run_dir, everything_too_long)
+
+        message = str(caught.exception)
+        self.assertIn("filtered_out.csv", message)
+        self.assertNotIn("load_data", message)
+
     def test_the_case_manifest_names_exactly_what_was_written(self):
         """A case's filename carries a running count of every file written
         before it, so nothing can re-derive one batch's names in isolation.
