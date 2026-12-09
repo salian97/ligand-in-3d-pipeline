@@ -246,3 +246,52 @@ class MoleculePreparationTest(unittest.TestCase):
         empty.write_text("REMARK nothing here\nEND\n")
         with self.assertRaises(R.CaseFailure):
             R.prepare_molecule(empty, self.work / "out.pdb")
+
+
+class ModelLookupTest(unittest.TestCase):
+    """A ranked list and the models it names need not share a directory.
+
+    A clustering module ranks models a refinement module wrote, and
+    `clean = true` gzips module output. Searching only beside the list would
+    make a perfectly good run report NO_OUTPUT.
+    """
+
+    def setUp(self):
+        self._tmp = TemporaryDirectory()
+        self.run = Path(self._tmp.name)
+        self.emref = self.run / "4_emref"
+        self.clust = self.run / "5_clustfcc"
+        for d in (self.emref, self.clust):
+            d.mkdir()
+        self.clust.joinpath("clustfcc.tsv").write_text(
+            "rank\tmodel_name\tscore\tcluster_id\n1\temref_3.pdb\t-28.4\t1\n"
+        )
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_a_model_in_a_previous_module_is_found(self):
+        self.emref.joinpath("emref_3.pdb").write_text("ATOM\n")
+        found = R.find_best_model(self.run)
+        self.assertEqual(Path(found["structure_path"]).name, "emref_3.pdb")
+        self.assertEqual(found["haddock_score"], -28.4)
+
+    def test_a_compressed_model_is_found(self):
+        """`clean = true` gzips module output, so the named file may not
+        exist under exactly that name."""
+        self.emref.joinpath("emref_3.pdb.gz").write_bytes(b"\x1f\x8b")
+        found = R.find_best_model(self.run)
+        self.assertTrue(Path(found["structure_path"]).name.startswith("emref_3.pdb"))
+
+    def test_a_contact_companion_is_not_mistaken_for_the_model(self):
+        """clustfcc writes <model>.con beside the models; returning that
+        would hand downstream code a file with no coordinates."""
+        self.emref.joinpath("emref_3.con").write_text("contacts\n")
+        self.emref.joinpath("emref_3.pdb").write_text("ATOM\n")
+        found = R.find_best_model(self.run)
+        self.assertTrue(found["structure_path"].endswith(".pdb"))
+
+    def test_a_genuinely_missing_model_is_still_a_failure(self):
+        with self.assertRaises(R.CaseFailure) as caught:
+            R.find_best_model(self.run)
+        self.assertEqual(caught.exception.reason, "NO_OUTPUT")
