@@ -50,6 +50,7 @@ import json
 import sqlite3
 import zlib
 import zipfile
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, Iterator, List, Optional, Sequence, Tuple
@@ -436,6 +437,65 @@ def find_container(run_dir) -> Tuple[str, Path]:
         f"no structure container under {consolidated}; expected "
         f"structures.sqlite, structures.zip or a cif/ directory"
     )
+
+
+def sniff_format(data: bytes) -> str:
+    """`cif` or `pdb`, from the bytes themselves.
+
+    An mmCIF file begins with a `data_` block header and a PDB file does
+    not, which is enough and does not depend on a suffix the container has
+    no room for.
+    """
+    return "cif" if data.lstrip().startswith(b"data_") else "pdb"
+
+
+def container_format(container) -> str:
+    """Which backend a container path belongs to, from its suffix."""
+    suffix = Path(container).suffix.lstrip(".").lower()
+    return suffix if suffix in (SQLITE, ZIP) else (FILES if Path(container).is_dir() else SQLITE)
+
+
+@contextmanager
+def as_file(location, structure_format: str = ""):
+    """A real filesystem path for a structure, however it is stored.
+
+    Most of what reads a structure is a third-party tool that takes a path:
+    PoseBusters, DockQ, a REST upload's file handle. Those cannot be handed
+    a container key, and the alternative -- each of them learning to test
+    whether the column is a path or a locator -- is how a check gets written
+    four times and wrong once.
+
+    A loose path is yielded unchanged and is *not* deleted afterwards; only
+    a structure this had to extract is cleaned up. Yielding a copy in both
+    cases would be tidier to implement and would mean a caller holding the
+    path after the block had a file in one case and not the other.
+    """
+    container, pair = parse_locator(str(location))
+    if pair is None:
+        path = Path(container)
+        if not path.is_file():
+            # Asked for a file and there is none. Raising rather than
+            # yielding a path that does not exist means a caller cannot
+            # quietly treat "structure gone" as "nothing to do" -- which is
+            # how a case that genuinely succeeded disappears from a report.
+            raise AggregateError(f"no structure at {container}")
+        yield path
+        return
+
+    import shutil
+    import tempfile
+
+    with open_aggregator(container_format(container), container) as store:
+        data = store.read(pair)
+    ligand, target = pair
+    stem = f"{ligand}_{target}" if ligand else target
+    directory = tempfile.mkdtemp(prefix="ln3dp-structure-")
+    try:
+        path = Path(directory) / f"{stem}.{structure_format or sniff_format(data)}"
+        path.write_bytes(data)
+        yield path
+    finally:
+        shutil.rmtree(directory, ignore_errors=True)
 
 
 def extract(run_dir, out_dir, pair=None, limit: Optional[int] = None) -> List[Path]:

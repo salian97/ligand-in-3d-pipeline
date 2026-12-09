@@ -33,6 +33,7 @@ from ln3d_pipeline.config.cluster_settings import (
     MAIL_TYPE,
     MAIL_USER,
     MODULES,
+    OUTPUT_FORMAT,
     QUOTA_GUARD_THRESHOLD_PCT,
     SLURM_ACCOUNT,
     VENV_PATH,
@@ -138,6 +139,7 @@ def build_farm(
     subdir_names: Optional[List[str]] = None,
     mem: Optional[str] = None,
     dependency: Optional[str] = None,
+    output_format: Optional[str] = None,
 ) -> int:
     """
     Build a complete farm directory (table.dat, single_case.sh,
@@ -150,6 +152,13 @@ def build_farm(
 
     `mem` overrides the backend's memory request, which is how Stage C builds
     the bumped-memory retry round.
+
+    `output_format` is where this farm's structures go: "files" leaves them
+    on disk as before, "sqlite" or "zip" moves each one into a per-metajob
+    container as it is consolidated. Defaults to the cluster setting, so a
+    retry round built by Stage C inherits the same choice as the round it is
+    retrying -- a run that changed format halfway would scatter its
+    structures across two incompatible stores.
 
     Returns the number of cases in the farm.
     """
@@ -168,8 +177,12 @@ def build_farm(
     # kind, and this call was Boltz's batch script spelled out here; a second
     # backend that runs a different program entirely is what moved it behind
     # the Predictor interface.
+    if output_format is None:
+        output_format = OUTPUT_FORMAT
     predictor.write_runner(
-        farm_dir, out_dir, quota_guard_threshold_pct=QUOTA_GUARD_THRESHOLD_PCT
+        farm_dir, out_dir,
+        quota_guard_threshold_pct=QUOTA_GUARD_THRESHOLD_PCT,
+        output_format=output_format,
     )
     write_job_script(farm_dir / "job_script.sh", resources, dependency=dependency)
     MetaFarmIntegration.create_config_h(

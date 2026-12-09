@@ -143,9 +143,27 @@ class StageTest(unittest.TestCase):
 
         self.assertIn("not installed", self._rows()[0]["notes"])
 
-    def test_structures_that_are_not_on_disk_are_skipped(self):
+    def test_a_structure_that_cannot_be_opened_is_reported_not_dropped(self):
+        """A row with a structure column that resolves to nothing is an
+        anomaly worth seeing. Dropping it silently -- which is what this did
+        while every structure was a loose file -- makes a case that reached
+        final_results.csv vanish from validation.csv with no indication why,
+        and an aggregated run whose container went missing would lose its
+        whole validation stage that way rather than one row."""
         path = self._final_results([("L1", "T1", "protein")])
         text = path.read_text().replace(str(self.structure), "/nowhere/missing.cif")
+        path.write_text(text)
+
+        stats = validation_stage.run(self.run_dir, workers=1)
+        self.assertEqual(stats["n_structures"], 1)
+        self.assertIn("structure unavailable", self._rows()[0]["notes"])
+        self.assertEqual(self._rows()[0]["validators_run"], "")
+
+    def test_a_row_with_no_structure_at_all_is_skipped(self):
+        """The other half: an input row that never produced a structure has
+        an empty column and is simply not a validation subject."""
+        path = self._final_results([("L1", "T1", "protein")])
+        text = path.read_text().replace(str(self.structure), "")
         path.write_text(text)
 
         stats = validation_stage.run(self.run_dir, workers=1)
