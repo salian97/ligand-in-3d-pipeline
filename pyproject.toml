@@ -107,6 +107,9 @@ ln3dp-check = "ln3d_pipeline.check:main"
 # about case 244,750 of 400,000" is arithmetic, and it is the failure that
 # actually stops large runs here.
 ln3dp-estimate = "ln3d_pipeline.estimate:main"
+# Gets structures back out of a run's container. Not optional: an archive
+# nobody can retrieve a single structure from is worse than loose files.
+ln3dp-extract = "ln3d_pipeline.aggregate:main"
 
 [project.urls]
 Homepage = "https://github.com/salian97/ligand-in-3d-pipeline"
