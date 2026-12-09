@@ -143,29 +143,96 @@ def chains_in_pdb(path) -> List[str]:
     return seen
 
 
-def set_chain(source, destination, chain: str, venv=None) -> Path:
-    """Rewrite every chain id in a PDB, with pdb-tools' `pdb_chain`.
+def has_segids(path) -> bool:
+    """Whether a PDB carries segment identifiers (columns 73-76)."""
+    with open(path) as handle:
+        for line in handle:
+            if line.startswith(("ATOM", "HETATM")):
+                return bool(line[72:76].strip())
+    return False
 
-    The antigen arrives as chain A -- Boltz-2 folds it alone, so it starts
-    at A -- and a paired antibody already occupies A and B. Renaming is not
-    optional: two molecules sharing a chain id makes the restraints
-    ambiguous, and HADDOCK3 resolves that ambiguity silently.
+
+def prepare_molecule(source, destination, chain: Optional[str] = None,
+                     venv=None) -> Path:
+    """Give a PDB the chain and segment ids HADDOCK3's restraints address.
+
+    Two steps, and the second one is the whole reason this function exists.
+
+    Several steps, each for a failure a real docking run produced. The
+    per-step reasoning is in the code below; what they have in common is
+    that none of them is detectable from the file in isolation -- the PDB
+    and the restraints are each individually valid, and HADDOCK3 reports
+    the result as a percentage of missing output rather than as anything
+    naming the cause.
+
+    The two found by running real jobs:
+
+    * **No segment ids.** HADDOCK's AIR restraints address `segid`, not
+      chain, and a PDB from the RCSB or a folding model has columns 73-76
+      blank. Every restraint then matches nothing, CNS generates zero
+      models, and rigid-body fails with "100.00% of output was not
+      generated".
+    * **Restarting atom serial numbers.** A heavy+light antibody assembled
+      from two sources has serials that restart mid-file; preprocessing
+      rejects it and topology generation produces one molecule out of two.
     """
     from ln3d_pipeline.config import cluster_settings
     from ln3d_pipeline.connectors.base import run_in_venv
 
     root = Path(venv or cluster_settings.HADDOCK3_VENV).expanduser()
-    finished = run_in_venv(root, ["pdb_chain", f"-{chain}", str(Path(source))])
-    if finished.returncode != 0 or not finished.stdout.strip():
-        raise CaseFailure(
-            REASON_EXCEPTION,
-            f"could not set chain {chain} on {Path(source).name}: "
-            f"{(finished.stderr or finished.stdout).strip()[-300:]}",
-        )
     destination = Path(destination)
     destination.parent.mkdir(parents=True, exist_ok=True)
-    destination.write_text(finished.stdout)
+    destination.write_bytes(Path(source).read_bytes())
+
+    # Order matters. Discard anything CNS will not build topology for, then
+    # renumber, then set identities last so nothing afterwards disturbs them.
+    steps = [
+        # Waters, ions and ligands: topology generation fails on them, and
+        # an unbound partner should not carry the other one's cofactors
+        # anyway.
+        ["pdb_delhetatm"],
+        # One conformer per atom. Alternate locations make duplicate atoms.
+        ["pdb_selaltloc"],
+        # Insertion codes are legal and common in antibody numbering, but
+        # CNS cannot address them.
+        ["pdb_fixinsert"],
+        # Normalise record order and formatting.
+        ["pdb_tidy", "-strict"],
+        # Renumber atoms from 1. A multi-chain file assembled from several
+        # sources -- which is exactly what a heavy+light antibody often is --
+        # has serial numbers that restart mid-file, and preprocessing
+        # rejects it.
+        ["pdb_reatom"],
+    ]
+    if chain is not None:
+        steps.append(["pdb_chain", f"-{chain}"])
+    # Last, and the one that is not cosmetic: HADDOCK's restraints address
+    # segid, not chain, and a PDB from the RCSB or a folding model has
+    # columns 73-76 blank. Without this every restraint matches nothing.
+    steps.append(["pdb_chainxseg"])
+
+    for step in steps:
+        finished = run_in_venv(root, step + [str(destination)])
+        if finished.returncode != 0 or not finished.stdout.strip():
+            raise CaseFailure(
+                REASON_EXCEPTION,
+                f"{step[0]} failed on {destination.name}: "
+                f"{(finished.stderr or finished.stdout).strip()[-300:]}",
+            )
+        destination.write_text(finished.stdout)
+
+    if not has_segids(destination):
+        raise CaseFailure(
+            REASON_EXCEPTION,
+            f"{destination.name} still has no segment ids, so every restraint "
+            f"would match nothing and the run would fail at rigid-body",
+        )
     return destination
+
+
+# Kept for callers that only want the rename.
+def set_chain(source, destination, chain: str, venv=None) -> Path:
+    return prepare_molecule(source, destination, chain=chain, venv=venv)
 
 
 def row_for_case(stem: str, input_csv) -> dict:
@@ -212,8 +279,10 @@ def prepare_case(stem: str, row: dict, cache_dir, work_dir, **options) -> dict:
     except sp.StructureUnavailable as exc:
         raise CaseFailure(REASON_NO_STRUCTURE, str(exc)) from exc
 
-    antibody_pdb = work_dir / "antibody.pdb"
-    antibody_pdb.write_bytes(Path(antibody.path).read_bytes())
+    antibody_pdb = prepare_molecule(
+        antibody.path, work_dir / "antibody.pdb",
+        venv=options.get("haddock3_venv"),
+    )
     antibody_chains = chains_in_pdb(antibody_pdb)
     if not antibody_chains:
         raise CaseFailure(
@@ -226,8 +295,10 @@ def prepare_case(stem: str, row: dict, cache_dir, work_dir, **options) -> dict:
             f"the antibody occupies chain {ANTIGEN_CHAIN}, which is reserved "
             f"for the antigen; supply it with chains A/B",
         )
-    antigen_pdb = set_chain(antigen.path, work_dir / "antigen.pdb", ANTIGEN_CHAIN,
-                            venv=options.get("haddock3_venv"))
+    antigen_pdb = prepare_molecule(
+        antigen.path, work_dir / "antigen.pdb", chain=ANTIGEN_CHAIN,
+        venv=options.get("haddock3_venv"),
+    )
 
     # Paratope. Chains are named for what they are, which is what ProABC-2
     # and the CDR ranges both key on.
