@@ -135,6 +135,32 @@ DEFAULT_MAX_ROUNDS = 4
 MSA_SERVER_URL = "https://api.colabfold.com"
 MSA_PRECOMPUTE_WORKERS = 8
 
+# Where alignments come from: "colabfold", "mmseqs2", or "auto".
+#
+# "auto" uses the local MMseqs2 search when every one of its requirements is
+# met and the ColabFold server otherwise -- never a half-configured local
+# search, because that failure would arrive hours into a run as thousands of
+# sequences with no alignment. Naming a provider explicitly is a different
+# promise: if it is not usable, that is an error rather than a fallback.
+#
+# The default stays the web service because it needs nothing installed, so
+# Ln3DP works on a laptop and on clusters with no local databases. Switch at
+# roughly ten thousand distinct sequences, where one request per case starts
+# being abusive to a free shared service.
+MSA_PROVIDER = os.environ.get("LN3DP_MSA_PROVIDER", "auto")
+
+# ColabFold's MMseqs2 databases (~578 GB). On Alliance clusters these are
+# already on CVMFS and need no download; elsewhere, fetch them from
+# https://colabfold.mmseqs.com/ and point this at them.
+MSA_DATABASES = os.environ.get(
+    "LN3DP_MSA_DATABASES",
+    "/cvmfs/bio.data.computecanada.ca/content/databases/Core/colabfold_dbs/2026_03_25",
+)
+
+# Virtualenv holding colabfold_search. Its own, not the project's: colabfold
+# pins jax, which cannot share an interpreter with Boltz-2's torch.
+MSA_MMSEQS2_VENV = os.environ.get("LN3DP_MSA_MMSEQS2_VENV", "~/envs/colabfold")
+
 # --- Conformer generation (ln3d_pipeline.conformers) ---
 # Free-ligand 3D ensembles, written beside the predicted complexes in
 # <run_dir>/consolidated/sdf/. Ten conformers is what the paper reports, and
