@@ -146,9 +146,17 @@ def _drop_without_ligand_representation(data_processor: DataProcessor) -> None:
     def problem(row) -> str:
         ligand_type = resolve_ligand_type(row)
         if ligand_type is None:
+            # A row that names no ligand *at all* is a fold request, not a
+            # malformed row: fold this target on its own. The distinction is
+            # whether a ligand was named -- a row carrying a Ligand ID but no
+            # description of it is still an error, because somebody meant to
+            # supply one and it went missing.
+            if not str(row.get(LIGAND_ID_COLUMN, "") or "").strip():
+                return ""
             return (
-                "row gives no usable ligand: it has no Ligand Type and none of "
-                "Ligand SMILES/Ligand CCD/Ligand InChI/Ligand Sequence is filled in"
+                f"ligand {row.get(LIGAND_ID_COLUMN)!r} is named but not described: "
+                "no Ligand Type and none of Ligand SMILES/Ligand CCD/"
+                "Ligand InChI/Ligand Sequence is filled in"
             )
         needed = required_ligand_columns(ligand_type)
         if any(str(row.get(column, "") or "").strip() for column in needed):

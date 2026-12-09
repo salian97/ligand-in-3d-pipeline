@@ -95,7 +95,11 @@ class BoltzYAMLGenerator:
             self.data_processor.filter_rows(column_filters)
         
         # Always remove invalid rows
-        self.data_processor.remove_invalid_rows()
+        # Per-row requirements, not the table's. A row with no ligand is
+        # valid -- it folds one partner alone -- while a table with no
+        # Ligand ID column at all is still rejected when it is opened.
+        from ln3d_pipeline.schema import ROW_REQUIRED_COLUMNS
+        self.data_processor.remove_invalid_rows(ROW_REQUIRED_COLUMNS)
         
         if self.config.verbose:
             print(f"After filtering: {len(self.data_processor)} rows remain")
@@ -152,6 +156,28 @@ class BoltzYAMLGenerator:
         ]
 
         declared = self._cell(row, self.config.ligand_type_column)
+
+        # A row that names no ligand and describes none has no ligand: fold
+        # the target alone. Checked before the back-compat rule below,
+        # because that rule would otherwise read an apo row as a
+        # small-molecule row with its SMILES missing.
+        #
+        # The test is deliberately "nothing at all", matching filtering's:
+        # a row carrying a Ligand ID but no description is a mistake and was
+        # already dropped, so anything reaching here with a blank type and a
+        # blank id genuinely has no ligand.
+        from ln3d_pipeline.schema import (
+            LIGAND_CCD_COLUMN, LIGAND_ID_COLUMN, LIGAND_INCHI_COLUMN,
+            LIGAND_SEQUENCE_COLUMN, LIGAND_SMILES_COLUMN,
+        )
+        if not declared and not self._cell(row, LIGAND_ID_COLUMN) and not any(
+            self._cell(row, column) for column in (
+                LIGAND_SMILES_COLUMN, LIGAND_CCD_COLUMN,
+                LIGAND_INCHI_COLUMN, LIGAND_SEQUENCE_COLUMN,
+            )
+        ):
+            return YAMLBuilder.build_complex(targets, [], include_affinity=False)
+
         # A blank type means small molecule: that is what every row was before
         # the column existed, so an older input file keeps its old meaning.
         entity_key = entity_key_for_ligand_type(declared or "small_molecule")
