@@ -94,6 +94,20 @@ MAX_PROTEIN_LENGTH = 1000
 # --- META-Farm / quota guard (ln3d_pipeline.framework.meta_farm_integration) ---
 QUOTA_GUARD_THRESHOLD_PCT = 97
 
+# --- Output aggregation (ln3d_pipeline.aggregate) ---
+# Where predicted structures go: "sqlite", "zip" or "files". The default is
+# "files" -- today's behaviour, one structure per file -- because changing
+# where a run's results live is not something a version bump should do to
+# somebody silently.
+#
+# Set it to "sqlite" for anything large. The quota that stops a big run is
+# the file count, not the space: /scratch here allows a million files, and
+# `ln3dp-estimate` puts a 400,000-case run at roughly 1.6 million. "sqlite"
+# rather than "zip" because a farm job can be killed by walltime mid-write,
+# and SQLite's commit is atomic where an interrupted zip can lose its whole
+# central directory.
+OUTPUT_FORMAT = os.environ.get("LN3DP_OUTPUT_FORMAT", "files")
+
 # --- Orchestration (ln3d_pipeline.orchestrate) ---
 DEFAULT_MAX_ROUNDS = 4
 

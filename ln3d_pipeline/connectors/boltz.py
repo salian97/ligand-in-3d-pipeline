@@ -84,6 +84,7 @@ class BoltzPredictor(Predictor):
             # well, since it has no internet.
             boltz_extra_args=options.get("boltz_extra_args", ""),
             quota_guard_threshold_pct=options.get("quota_guard_threshold_pct"),
+            output_format=options.get("output_format", "files"),
         )
 
     def availability(self) -> Availability:

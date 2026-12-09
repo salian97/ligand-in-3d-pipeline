@@ -9,7 +9,15 @@
 # exists, would invoke over SSH -- see external_trigger/README.md).
 #
 # Usage: bin/submit_pipeline.sh <input-database> --label NAME [--max-rounds N]
-#                               [--sql-query FILE]
+#                               [--sql-query FILE] [--output-format FORMAT]
+#
+# --output-format is sqlite, zip or files (default: files). Anything but
+# files puts predicted structures in containers instead of one file each,
+# which is what makes a run of several hundred thousand cases fit inside a
+# million-file quota. Exported rather than passed as a flag because Stages
+# C and D need the same answer and sbatch carries the environment forward:
+# a run that aggregated in round 1 and did not in round 2 would scatter its
+# structures across two incompatible stores.
 #
 # <input-database> is a .csv/.tsv/.json/.xml/.xlsx file, or a connection
 # string such as mysql+pymysql://user@host/dbname, which also needs
@@ -27,19 +35,27 @@ INPUT_DB=""
 LABEL=""
 MAX_ROUNDS=""
 SQL_QUERY=""
+OUTPUT_FORMAT=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --label) LABEL="$2"; shift 2 ;;
     --max-rounds) MAX_ROUNDS="$2"; shift 2 ;;
     --sql-query) SQL_QUERY="$2"; shift 2 ;;
+    --output-format) OUTPUT_FORMAT="$2"; shift 2 ;;
     *) INPUT_DB="$1"; shift ;;
   esac
 done
 
 if [[ -z "$INPUT_DB" || -z "$LABEL" ]]; then
-  echo "Usage: $0 <input-database> --label NAME [--max-rounds N]" >&2
+  echo "Usage: $0 <input-database> --label NAME [--max-rounds N] [--output-format sqlite|zip|files]" >&2
   exit 1
+fi
+if [[ -n "$OUTPUT_FORMAT" ]]; then
+  case "$OUTPUT_FORMAT" in
+    sqlite|zip|files) export LN3DP_OUTPUT_FORMAT="$OUTPUT_FORMAT" ;;
+    *) echo "--output-format must be sqlite, zip or files (got: $OUTPUT_FORMAT)" >&2; exit 1 ;;
+  esac
 fi
 # A connection string is not a file, so only path-shaped inputs are checked
 # for existence here. An unreachable database fails in Stage A instead, where
@@ -63,7 +79,7 @@ RUN_ID="${LABEL}-$(date +%Y%m%d-%H%M%S)"
 RUN_DIR="$(python3 -c "from ln3d_pipeline.config.cluster_settings import RUNS_ROOT; print(RUNS_ROOT)")/$RUN_ID"
 mkdir -p "$RUN_DIR"
 
-echo "[submit_pipeline] run_id=$RUN_ID run_dir=$RUN_DIR max_rounds=$MAX_ROUNDS" >&2
+echo "[submit_pipeline] run_id=$RUN_ID run_dir=$RUN_DIR max_rounds=$MAX_ROUNDS output_format=$OUTPUT_FORMAT" >&2
 
 # --- Stage A: filter + generate YAMLs (blocks; short, CPU-only) ---
 sbatch --wait \

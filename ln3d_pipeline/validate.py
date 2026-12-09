@@ -30,6 +30,7 @@ from multiprocessing import Pool
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence
 
+from ln3d_pipeline import aggregate
 from ln3d_pipeline.connectors import VALIDATORS
 from ln3d_pipeline.connectors.base import ValidationSkipped
 from ln3d_pipeline.schema import (
@@ -81,22 +82,36 @@ def _assess_one(ligand_id, target_id, ligand_type, structure, reference, tool_na
     ran: List[str] = []
     notes: List[str] = []
 
-    for name in tool_names:
-        validator = VALIDATORS[name]
-        if not validator.applies_to(ligand_type):
-            continue
-        if not validator.availability().installed:
-            notes.append(f"{name}: not installed")
-            continue
-        try:
-            row.update(validator.validate(structure, {"reference_structure": reference}))
-            ran.append(name)
-        except ValidationSkipped as reason:
-            # Declined, not failed: the tool correctly judged that it has
-            # nothing to say about this structure.
-            notes.append(f"{name}: {reason}")
-        except Exception as exc:  # one bad structure must not end the stage
-            notes.append(f"{name}: {type(exc).__name__}: {exc}"[:200])
+    applicable = [
+        name for name in tool_names if VALIDATORS[name].applies_to(ligand_type)
+    ]
+    if not applicable:
+        row["validators_run"] = ""
+        row["notes"] = ""
+        return row
+
+    try:
+        # Every validator here is a third-party tool that takes a path, so an
+        # aggregated structure is extracted once per case -- inside the worker,
+        # so the extra files on disk at any moment are bounded by the pool
+        # size rather than by the number of structures.
+        with aggregate.as_file(structure) as path:
+            for name in applicable:
+                validator = VALIDATORS[name]
+                if not validator.availability().installed:
+                    notes.append(f"{name}: not installed")
+                    continue
+                try:
+                    row.update(validator.validate(str(path), {"reference_structure": reference}))
+                    ran.append(name)
+                except ValidationSkipped as reason:
+                    # Declined, not failed: the tool correctly judged that it
+                    # has nothing to say about this structure.
+                    notes.append(f"{name}: {reason}")
+                except Exception as exc:  # one bad structure must not end the stage
+                    notes.append(f"{name}: {type(exc).__name__}: {exc}"[:200])
+    except Exception as exc:  # unreachable structure: report it, do not crash
+        notes.append(f"structure unavailable: {type(exc).__name__}: {exc}"[:200])
 
     row["validators_run"] = ";".join(ran)
     row["notes"] = "; ".join(notes)
@@ -128,8 +143,13 @@ def pending_structures(run_dir: Path, reference_dir=None) -> List[tuple]:
     work = []
     with open(results_csv, newline="") as handle:
         for row in csv.DictReader(handle):
+            # Not tested for existence here: with aggregation on, the column
+            # is a container locator and there is no file to test. The check
+            # that matters happens in the worker, which has to open the
+            # structure anyway -- and a `is_file()` here would silently drop
+            # every structure of an aggregated run while reporting success.
             structure = (row.get("cif_path") or "").strip()
-            if not structure or not Path(structure).is_file():
+            if not structure:
                 continue
             ligand_id = row.get(LIGAND_ID_COLUMN, "")
             target_id = row.get(TARGET_ID_COLUMN, "")
