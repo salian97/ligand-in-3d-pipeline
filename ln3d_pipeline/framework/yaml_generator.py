@@ -108,7 +108,11 @@ class BoltzYAMLGenerator:
         Returns:
             Self for method chaining
         """
-        if not self.data_processor:
+        # `is None`, not truthiness. DataProcessor defines __len__, so an
+        # empty frame is falsy and would be reported as "load_data() was
+        # never called" -- untrue, and pointing at the wrong half of the
+        # pipeline. See generate() for the real-world case.
+        if self.data_processor is None:
             raise RuntimeError("Must call load_data() first")
         
         if column_filters:
@@ -356,8 +360,25 @@ class BoltzYAMLGenerator:
         Returns:
             Statistics dictionary with generation results
         """
-        if not self.data_processor:
+        # `is None`, not truthiness: DataProcessor defines __len__, so an
+        # empty frame is falsy. A run whose every row was filtered out then
+        # reported "Must call load_data() first", which is both untrue and
+        # points at the wrong half of the pipeline. Seen for real on
+        # 2026-12-09: a 40-row input whose pairs were all already settled in
+        # the ledger failed Stage A with that message and no mention of the
+        # ledger, while filtered_out.csv sat beside it holding the answer.
+        if self.data_processor is None:
             raise RuntimeError("Must call load_data() first")
+
+        if len(self.data_processor) == 0:
+            raise RuntimeError(
+                "No rows left to generate after filtering: every input row was "
+                "dropped. filtered_out.csv in the run directory gives the reason "
+                "against each one. A common cause is that the pairs were all "
+                "settled by a previous run, which the run ledger records; "
+                "`ln3dp-check --ignore-ledger` shows what would run if the "
+                "ledger were disregarded."
+            )
         
         # Ensure output directories exist
         yaml_output_dir = self.config.get_full_yaml_output_path()
