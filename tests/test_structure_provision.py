@@ -322,3 +322,150 @@ class RealConversionTest(unittest.TestCase):
         empty.write_text("data_NOTHING\n#\n_entry.id NOTHING\n")
         with self.assertRaises(S.StructureUnavailable):
             S.store(self.work / "structures", "k3", empty, S.FROM_RETRIEVAL)
+
+
+class ProvisionStageTest(unittest.TestCase):
+    """The login-node stage that runs between Stage A and MSA precompute.
+
+    That slot is forced, not chosen: retrieval needs internet and Stage A
+    runs on a compute node without any, while the YAMLs written here need
+    MSAs and precompute runs afterwards.
+    """
+
+    HEAVY = "QVQLVESGGGLVQPGGSLRLSCAAS"
+    LIGHT = "DIQMTQSPSSLSASVGDRVTITC"
+    ANTIGEN = "MKVLWAALLVTFLAGCAKAKAVLVPVLYLLVCAAGL"
+
+    def setUp(self):
+        import csv
+        self._tmp = TemporaryDirectory()
+        self.run_dir = Path(self._tmp.name)
+        (self.run_dir / "yamls").mkdir()
+        with open(self.run_dir / "input.csv", "w", newline="") as handle:
+            writer = csv.writer(handle)
+            writer.writerow(["Ligand ID", "Ligand Type", "Ligand Sequence",
+                             "Target ID", "Target Sequence", "Epitope Residues"])
+            # Routed to HADDOCK3: paired antibody WITH an epitope.
+            writer.writerow(["AB1", "antibody", f"{self.HEAVY}|{self.LIGHT}",
+                             "P1", self.ANTIGEN, "12-18"])
+            # Routed to Boltz-2: no epitope. Needs no provisioning.
+            writer.writerow(["AB2", "antibody", f"{self.HEAVY}|{self.LIGHT}",
+                             "P2", self.ANTIGEN, ""])
+            # Routed to Boltz-2: an ordinary small molecule.
+            writer.writerow(["SM1", "small_molecule", "", "P3", self.ANTIGEN, ""])
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_only_docking_rows_need_structures(self):
+        import csv
+        with open(self.run_dir / "input.csv", newline="") as handle:
+            rows = list(csv.DictReader(handle))
+        wanted = S.rows_needing_structures(rows)
+        self.assertEqual([r["Ligand ID"] for r in wanted], ["AB1"],
+                         "only the row that reaches HADDOCK3 needs coordinates")
+
+    def test_folding_cases_are_written_for_both_partners(self):
+        report = S.provision(self.run_dir, retrieve=False)
+        self.assertEqual(report["rows"], 1)
+        self.assertEqual(report["folding"], 2, "antibody and antigen")
+        written = sorted((self.run_dir / "yamls").rglob("*.yaml"))
+        self.assertEqual(len(written), 2)
+
+    def test_a_folding_case_is_a_valid_ligand_free_boltz_case(self):
+        import yaml
+        S.provision(self.run_dir, retrieve=False)
+        for path in (self.run_dir / "yamls").rglob("*.yaml"):
+            case = yaml.safe_load(path.read_text())
+            self.assertIn("sequences", case)
+            self.assertNotIn("properties", case,
+                             "no binder, so no affinity block")
+            for entity in case["sequences"]:
+                self.assertIn("protein", entity)
+
+    def test_a_case_is_named_by_its_structure_key(self):
+        """So folded output lands back under the name the docking step
+        looks it up by, with no second mapping to keep in step."""
+        from ln3d_pipeline.schema import parse_case_stem
+
+        S.provision(self.run_dir, retrieve=False)
+        stems = [p.stem for p in (self.run_dir / "yamls").rglob("*.yaml")]
+        for stem in stems:
+            case = parse_case_stem(stem)
+            self.assertIsNotNone(case, f"{stem} must parse as a case")
+            self.assertTrue(case.is_apo, "a folding case has nothing bound")
+        keys = {parse_case_stem(s).target_id for s in stems}
+        self.assertEqual(
+            keys,
+            {S.structure_key([self.HEAVY, self.LIGHT]),
+             S.structure_key([self.ANTIGEN])},
+        )
+
+    def test_the_antibody_keeps_its_chain_order(self):
+        """heavy|light folded as light|heavy would give swapped chain ids,
+        and the restraints would then name the wrong segid."""
+        import yaml
+        S.provision(self.run_dir, retrieve=False)
+        key = S.structure_key([self.HEAVY, self.LIGHT])
+        path = next(p for p in (self.run_dir / "yamls").rglob("*.yaml")
+                    if p.stem.endswith(key))
+        case = yaml.safe_load(path.read_text())
+        self.assertEqual(case["sequences"][0]["protein"]["sequence"], self.HEAVY)
+        self.assertEqual(case["sequences"][1]["protein"]["sequence"], self.LIGHT)
+
+    def test_folding_subdirs_are_registered_for_stage_b(self):
+        import csv
+        S.provision(self.run_dir, retrieve=False)
+        with open(self.run_dir / "subdirectory_key.csv", newline="") as handle:
+            rows = list(csv.DictReader(handle))
+        self.assertTrue(rows)
+        for row in rows:
+            self.assertTrue(row["subdir_code"].startswith(S.PREFOLD_SUBDIR_PREFIX))
+            self.assertEqual(row["backend"], "boltz",
+                             "folding is Boltz-2's job, and this is also what "
+                             "makes the farm ordering hold docking behind it")
+
+    def test_folding_chains_reach_the_msa_work_list(self):
+        """A chain missing from protein_chains.csv is a chain Boltz gets
+        with no alignment, on a node that cannot build one."""
+        import csv
+        from ln3d_pipeline.framework.msa_handler import msa_key
+
+        S.provision(self.run_dir, retrieve=False)
+        with open(self.run_dir / "protein_chains.csv", newline="") as handle:
+            keys = {r["msa_key"] for r in csv.DictReader(handle)}
+        for chain in (self.HEAVY, self.LIGHT, self.ANTIGEN):
+            self.assertIn(msa_key(chain), keys)
+
+    def test_running_twice_does_not_duplicate_registrations(self):
+        import csv
+        S.provision(self.run_dir, retrieve=False)
+        S.provision(self.run_dir, retrieve=False)
+        with open(self.run_dir / "subdirectory_key.csv", newline="") as handle:
+            codes = [r["subdir_code"] for r in csv.DictReader(handle)]
+        self.assertEqual(len(codes), len(set(codes)))
+
+    def test_an_input_with_no_docking_rows_does_nothing(self):
+        import csv
+        with open(self.run_dir / "input.csv", "w", newline="") as handle:
+            writer = csv.writer(handle)
+            writer.writerow(["Ligand ID", "Ligand Type", "Ligand Sequence",
+                             "Target ID", "Target Sequence"])
+            writer.writerow(["SM1", "small_molecule", "", "P3", self.ANTIGEN])
+        report = S.provision(self.run_dir, retrieve=False)
+        self.assertEqual(report["folding"], 0)
+        self.assertEqual(list((self.run_dir / "yamls").rglob("*.yaml")), [])
+
+    def test_a_supplied_structure_is_not_folded(self):
+        import csv
+        given = self.run_dir / "mine.pdb"
+        given.write_text("ATOM      1  N   ALA A   1      0.0  0.0  0.0\n")
+        with open(self.run_dir / "input.csv", "w", newline="") as handle:
+            writer = csv.writer(handle)
+            writer.writerow(["Ligand ID", "Ligand Type", "Ligand Sequence",
+                             "Target ID", "Target Sequence", "Epitope Residues",
+                             "Target Structure"])
+            writer.writerow(["AB1", "antibody", f"{self.HEAVY}|{self.LIGHT}",
+                             "P1", self.ANTIGEN, "12-18", str(given)])
+        report = S.provision(self.run_dir, retrieve=False)
+        self.assertEqual(report["folding"], 1, "only the antibody needs folding")
