@@ -22,9 +22,28 @@ def msa_key(sequence: str) -> str:
     return hashlib.sha256(normalised.encode()).hexdigest()[:16]
 
 
+#: Alignment formats Boltz accepts, in the order they are looked for.
+#: `.csv` first because it is what the ColabFold server returns and what
+#: every existing cache holds; `.a3m` is what a local MMseqs2 search writes.
+#: Boltz reads both (`boltz/main.py`), so neither needs converting -- but
+#: they are not equivalent: only the csv form carries the taxonomy ids that
+#: multimer pairing needs. See ln3d_pipeline.msa.base.
+MSA_SUFFIXES = (".csv", ".a3m")
+
+
 def precomputed_msa_path(msa_dir: str, sequence: str) -> str:
-    """Where this sequence's precomputed MSA lives, whether or not it exists."""
-    return os.path.join(str(msa_dir), f"{msa_key(sequence)}.csv")
+    """Where this sequence's precomputed MSA lives, whether or not it exists.
+
+    Returns an existing file when there is one, in MSA_SUFFIXES order, and
+    otherwise the `.csv` path -- so a caller testing `os.path.isfile` on the
+    result behaves exactly as it did before a second format existed.
+    """
+    key = msa_key(sequence)
+    for suffix in MSA_SUFFIXES:
+        candidate = os.path.join(str(msa_dir), f"{key}{suffix}")
+        if os.path.isfile(candidate):
+            return candidate
+    return os.path.join(str(msa_dir), f"{key}{MSA_SUFFIXES[0]}")
 
 
 class MSAHandler:

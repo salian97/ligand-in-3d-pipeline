@@ -132,6 +132,46 @@ given dataset.
 | `LN3DP_OUTPUT_FORMAT` | `files` | `sqlite` or `zip` puts structures in one container instead of one file each |
 | `LN3DP_MATERIALIZE_INPUTS` | unset | `1` makes each batch rebuild its YAMLs in `$SLURM_TMPDIR`, and packs the MSA cache too |
 
+### Where alignments come from
+
+Default is the ColabFold MSA server, which needs nothing installed — so
+Ln3DP works on a laptop and on clusters with no local databases.
+
+| Variable | Default | Effect |
+|---|---|---|
+| `LN3DP_MSA_PROVIDER` | `auto` | `colabfold`, `mmseqs2`, or `auto` |
+| `LN3DP_MSA_DATABASES` | the CVMFS ColabFold DBs | ~578 GB of MMseqs2 databases |
+| `LN3DP_MSA_MMSEQS2_VENV` | `~/envs/colabfold` | virtualenv holding `colabfold_search` |
+
+`auto` uses the local MMseqs2 search only when **every** one of its
+requirements is met, and the web service otherwise. Naming a provider
+explicitly is a different promise: if `mmseqs2` is named and is not usable,
+that is an error rather than a silent downgrade — someone asking for it is
+trying to avoid hitting a free public service hundreds of thousands of
+times, and quietly giving them the web service would do the thing they
+asked to avoid.
+
+Switch to `mmseqs2` at roughly ten thousand distinct sequences. Below that
+the server is appropriate and the sequence-hash cache already deduplicates
+heavily — the DrugBank run needed 2,790 alignments for 18,932 pairs.
+
+Two things to know before selecting it:
+
+- **It cannot run on a login node.** Searching a 578 GB index wants many
+  cores and a lot of memory. ColabFold precompute runs on a login node
+  because it needs internet and almost no CPU; the local search needs the
+  opposite, so selecting it means the MSA stage has to become its own
+  Slurm job.
+- **It cannot pair the chains of a complex.** A local search writes `.a3m`,
+  which carries no taxonomy ids, and those are what drive multimer pairing
+  (`parse_a3m` is called with `taxonomy=None`). Equivalent for a single
+  chain, degraded for a protein–protein complex. `ln3dp-doctor` reports
+  this as `pairs_chains`.
+
+On an Alliance cluster the databases are already on CVMFS and need no
+download. Elsewhere, fetch them from <https://colabfold.mmseqs.com/> and
+point `LN3DP_MSA_DATABASES` at them.
+
 ### Optional backends
 
 Only needed if you route cases to them; `ln3dp-doctor` reports which are
