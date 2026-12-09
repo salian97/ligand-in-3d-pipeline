@@ -115,7 +115,20 @@ python -m ln3d_pipeline.structure_provision --run-dir "$RUN_DIR" || \
   echo "[submit_pipeline] structure provisioning failed -- any docking cases will be reported as failures in Stage D." >&2
 
 # --- MSA precompute + patch (login node has internet; compute nodes don't) ---
-python -m ln3d_pipeline.framework.precompute_msas "$RUN_DIR" --workers "$MSA_PRECOMPUTE_WORKERS" --msa-server-url "$MSA_SERVER_URL" || \
+# The MSA cache is packed into a container only when inputs are
+# materialised, and never otherwise. Without materialisation the YAMLs on
+# disk are patched to point at loose <msa_key>.csv files, so packing them
+# away would leave every case pointing at a path that is not there -- and
+# boltz would run them with no alignment at all rather than fail.
+MSA_FORMAT=files
+if [[ "${LN3DP_MATERIALIZE_INPUTS:-0}" == "1" ]]; then
+  case "$OUTPUT_FORMAT" in
+    zip) MSA_FORMAT=zip ;;
+    *)   MSA_FORMAT=sqlite ;;
+  esac
+fi
+
+python -m ln3d_pipeline.framework.precompute_msas "$RUN_DIR" --workers "$MSA_PRECOMPUTE_WORKERS" --msa-server-url "$MSA_SERVER_URL" --msa-format "$MSA_FORMAT" || \
   echo "[submit_pipeline] some proteins' MSA precompute failed -- affected cases will be excluded from round 1 (see $RUN_DIR/msa_excluded_subdirs.csv after Stage B)." >&2
 
 # Patching rewrites each YAML to point at the MSA just computed for it.
