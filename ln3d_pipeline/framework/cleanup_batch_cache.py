@@ -41,7 +41,8 @@ Usage:
         --out-dir /path/to/shared/out_dir \\
         --subdir-name 000000 \\
         --results-dir /path/to/farm/RESULTS \\
-        --write-results-csv /path/to/farm/RESULTS/results.$METAJOB_ID.csv
+        --write-results-csv /path/to/farm/RESULTS/results.$METAJOB_ID.csv \\
+        --skip-stems-in /path/to/the/yamls/about/to/run
     python -m ln3d_pipeline.framework.cleanup_batch_cache ... --dry-run
 """
 
@@ -95,7 +96,7 @@ def _dir_stats(d: Path) -> tuple:
     return n_files, n_bytes
 
 
-def sweep_batch(out_dir, subdir_name: str, results_dir, write_results_csv, dry_run: bool = False, already_consolidated: set = None, structures=None, output_format: str = FILES) -> dict:
+def sweep_batch(out_dir, subdir_name: str, results_dir, write_results_csv, dry_run: bool = False, already_consolidated: set = None, structures=None, output_format: str = FILES, skip_stems: set = None) -> dict:
     """Sweep one boltz_results_<subdir_name> directory. Returns stats for reporting.
 
     already_consolidated: precomputed already_consolidated_stems(results_dir) result,
@@ -113,9 +114,35 @@ def sweep_batch(out_dir, subdir_name: str, results_dir, write_results_csv, dry_r
     structure and deleting its record. Those leftovers are small and rare but
     they never go away on their own, and at 400,000 cases a rare leak is
     still thousands of inodes.
+
+    skip_stems: cases about to be run by the batch this sweep precedes. They
+    must be left completely alone, and getting this wrong crashes the batch.
+
+    A case here is not an orphan -- boltz is about to process it, and the
+    per-case consolidation loop that follows will record it properly. But
+    consolidating it *now* deletes its pre_affinity_<stem>.npz, and boltz
+    will then skip its structure (predictions/<stem>/ still exists), run the
+    affinity pass anyway (the affinity JSON is gone), and open the npz that
+    is no longer there -- FileNotFoundError, outside any handler, taking the
+    whole batch down with it.
+
+    That is Bug A's crash reached by a different route, and it is reachable
+    because out_dir is shared across every round while results_dir is only
+    this farm's. A fresh retry round therefore starts with an empty
+    already_consolidated set and judges the previous round's leftovers --
+    including the cases it is itself about to retry -- as needing rescue.
+    Observed on a real farm 2026-12-09 (run buga-test-20261209-132817): the
+    pre-batch sweep "rescued" 36 cases, then boltz died on
+    pre_affinity_05_TEST005_P69905.npz.
+
+    Widening results_dir to span every round would not fix it: the case that
+    crashed the batch had never been consolidated anywhere, so it would still
+    have been judged rescuable. The conflict is with the *pending* batch, not
+    with history.
     """
     stats = {
         "rescued": 0,
+        "skipped_pending": 0,
         "leftovers_removed": 0,
         "lightning_logs_removed": False,
         "msa_removed": False,
@@ -134,6 +161,12 @@ def sweep_batch(out_dir, subdir_name: str, results_dir, write_results_csv, dry_r
             if not stem_dir.is_dir():
                 continue
             stem = stem_dir.name
+            if skip_stems and stem in skip_stems:
+                # About to be run by this batch; see the docstring. Not even
+                # counted as a leftover, because its directory is exactly
+                # what lets boltz skip re-folding a structure it already has.
+                stats["skipped_pending"] += 1
+                continue
             if stem in already:
                 if aggregating:
                     n_files, n_bytes = _dir_stats(stem_dir)
@@ -178,15 +211,28 @@ def main() -> int:
     parser.add_argument("--dry-run", action="store_true", help="Report what would happen without deleting or writing anything")
     parser.add_argument("--structures", default=None, help="Container a rescued structure goes into; must match the farm's own setting")
     parser.add_argument("--output-format", default=FILES, help="sqlite, zip or files (default: files, i.e. no aggregation)")
+    parser.add_argument(
+        "--skip-stems-in", default=None, metavar="DIR",
+        help="Directory of YAMLs about to be run. Every case in it is left "
+             "untouched: consolidating one now would delete the "
+             "pre_affinity npz that boltz's own affinity pass is about to "
+             "read, crashing the batch.",
+    )
     args = parser.parse_args()
+
+    skip = None
+    if args.skip_stems_in:
+        skip = {p.stem for p in Path(args.skip_stems_in).glob("*.yaml")}
 
     stats = sweep_batch(
         args.out_dir, args.subdir_name, args.results_dir, args.write_results_csv,
         dry_run=args.dry_run, structures=args.structures, output_format=args.output_format,
+        skip_stems=skip,
     )
     verb = "would rescue" if args.dry_run else "rescued"
     print(
         f"{args.subdir_name}: {verb} {stats['rescued']} case(s); "
+        f"skipped_pending={stats['skipped_pending']} "
         f"leftovers={stats['leftovers_removed']} "
         f"lightning_logs={'yes' if stats['lightning_logs_removed'] else 'no'} "
         f"msa={'yes' if stats['msa_removed'] else 'no'} "

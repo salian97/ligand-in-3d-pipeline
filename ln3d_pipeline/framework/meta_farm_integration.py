@@ -512,6 +512,7 @@ python3 {cleanup_script} \\
     --subdir-name "$SUBDIR_NAME" \\
     --results-dir RESULTS \\
     --write-results-csv RESULTS/results.$METAJOB_ID.csv{container_args} \\
+    --skip-stems-in "$SUBDIR" \\
     >> LOGS/log.$METAJOB_ID 2>&1
 {quota_guard_open}
 # Run the whole directory in one boltz invocation: checkpoint/model loading
