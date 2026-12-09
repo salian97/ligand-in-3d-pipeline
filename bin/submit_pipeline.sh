@@ -89,8 +89,14 @@ mkdir -p "$RUN_DIR"
 echo "[submit_pipeline] run_id=$RUN_ID run_dir=$RUN_DIR max_rounds=$MAX_ROUNDS output_format=$OUTPUT_FORMAT materialize_inputs=${LN3DP_MATERIALIZE_INPUTS:-0}" >&2
 
 # --- Stage A: filter + generate YAMLs (blocks; short, CPU-only) ---
+# -o keeps SLURM's job output with the run it belongs to. Without it every
+# stage writes slurm-<jobid>.out into whatever directory the submission
+# happened in -- here the repository root, which then accumulates a stray
+# file per job, far from the run that produced it.
+mkdir -p "$RUN_DIR/logs"
 sbatch --wait \
   -A "$SLURM_ACCOUNT" -t "$RUNTIME_STAGE_A" --mail-user="$MAIL_USER" --mail-type=FAIL \
+  -o "$RUN_DIR/logs/stage_a-%j.out" \
   slurm/stage_a_generate_yamls.sh "$RUN_DIR" "$INPUT_DB" "$SQL_QUERY"
 
 if [[ ! -f "$RUN_DIR/stage_a.SUCCESS" ]]; then
@@ -157,6 +163,7 @@ DEP_LIST="$(echo "$ROUND_1_JOB_IDS" | tr ' ' ':')"
 sbatch \
   --dependency="afterany:${DEP_LIST}" \
   -A "$SLURM_ACCOUNT" -t "$RUNTIME_STAGE_C" --mail-user="$MAIL_USER" --mail-type=FAIL \
+  -o "$RUN_DIR/logs/stage_c-%j.out" \
   slurm/stage_c_orchestrate.sh --run-dir "$RUN_DIR" --round 1 --max-rounds "$MAX_ROUNDS" \
   > /dev/null
 
