@@ -32,6 +32,7 @@ from ln3d_pipeline.framework.meta_farm_integration import MetaFarmIntegration
 from ln3d_pipeline.config.cluster_settings import (
     MAIL_TYPE,
     MAIL_USER,
+    MATERIALIZE_INPUTS,
     MODULES,
     OUTPUT_FORMAT,
     QUOTA_GUARD_THRESHOLD_PCT,
@@ -140,6 +141,7 @@ def build_farm(
     mem: Optional[str] = None,
     dependency: Optional[str] = None,
     output_format: Optional[str] = None,
+    materialize_inputs: Optional[bool] = None,
 ) -> int:
     """
     Build a complete farm directory (table.dat, single_case.sh,
@@ -179,10 +181,16 @@ def build_farm(
     # the Predictor interface.
     if output_format is None:
         output_format = OUTPUT_FORMAT
+    if materialize_inputs is None:
+        materialize_inputs = MATERIALIZE_INPUTS
+    # yaml_root is <run_dir>/yamls for every caller including Stage C's retry
+    # rounds, which pass a round-specific root; the manifest lives beside the
+    # run, so it is the run directory the runner needs, not the chunk tree.
     predictor.write_runner(
         farm_dir, out_dir,
         quota_guard_threshold_pct=QUOTA_GUARD_THRESHOLD_PCT,
         output_format=output_format,
+        materialize_run_dir=str(Path(yaml_root).parent) if materialize_inputs else None,
     )
     write_job_script(farm_dir / "job_script.sh", resources, dependency=dependency)
     MetaFarmIntegration.create_config_h(

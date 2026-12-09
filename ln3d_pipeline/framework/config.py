@@ -84,6 +84,13 @@ class BoltzConfig:
     # MSA configuration
     msa_template: Optional[str] = None
     precomputed_msa_dir: Optional[str] = None
+    #: Whether to write the YAML files themselves, or only record in
+    #: case_manifest.csv what each one would have been. False is for a run
+    #: whose batches rebuild their own inputs at run time
+    #: (ln3d_pipeline.materialize); everything else Stage A produces --
+    #: the manifest, subdirectory_key.csv, protein_chains.csv -- is written
+    #: either way, because the rest of the pipeline is built on those.
+    write_yaml_files: bool = True
     
     # YAML structure
     protein_chain_id: str = "A"

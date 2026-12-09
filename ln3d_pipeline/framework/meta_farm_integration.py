@@ -299,6 +299,7 @@ echo $ID $STATUS $REASON >> STATUSES/status.$METAJOB_ID
         framework_dir: Optional[str] = None,
         quota_guard_threshold_pct: Optional[int] = 97,
         output_format: str = "files",
+        materialize_run_dir: Optional[str] = None,
     ) -> None:
         """
         Create a single_case.sh where each case is a whole directory of YAML
@@ -369,11 +370,70 @@ echo $ID $STATUS $REASON >> STATUSES/status.$METAJOB_ID
                 the farm with many metajobs at once, and a shared container
                 would mean lock contention or a corrupt archive. Stage D
                 merges them.
+            materialize_run_dir: If given, each batch rebuilds its own YAML
+                inputs from case_manifest.csv into $SLURM_TMPDIR immediately
+                before running, instead of reading files Stage A wrote up
+                front (see ln3d_pipeline.materialize). That is one inode per
+                case saved for the whole life of the run -- 400,000 of them
+                on a run that size -- and because $SLURM_TMPDIR is
+                node-local, the rebuilt copies never count against the
+                shared filesystem's quota at all.
         """
         if framework_dir is None:
             framework_dir = os.path.dirname(os.path.abspath(__file__))
         consolidate_script = os.path.join(framework_dir, "consolidate_case_result.py")
         cleanup_script = os.path.join(framework_dir, "cleanup_batch_cache.py")
+        materialize_script = os.path.join(
+            os.path.dirname(framework_dir), "materialize.py"
+        )
+
+        # Rebuild this batch's inputs on node-local storage, and point the
+        # rest of the script at them. $SUBDIR_NAME is left alone: it is the
+        # batch code, which is what boltz names its output tree after and
+        # what consolidation looks the results up by.
+        #
+        # A failure here is terminal for the batch rather than something to
+        # run boltz through anyway -- `boltz predict` on a directory that
+        # does not exist produces a confusing error that gets classified as
+        # UNKNOWN and retried three more times to fail identically.
+        if materialize_run_dir:
+            # Structured exactly like the quota guard below -- an if/else
+            # wrapping the rest of the case rather than an early return.
+            # task.run *sources* this script, so `exit` would end the
+            # metajob's whole loop after one batch, and `return` at top level
+            # behaves differently depending on how it was invoked. The
+            # existing guard already solved this; copying it is safer than
+            # inventing a second answer.
+            materialize_open = f'''
+# Rebuild this batch's YAML inputs on node-local storage (see
+# ln3d_pipeline/materialize.py). They never touch the shared filesystem, so
+# they never count against its file-count quota, and SLURM removes them with
+# the job whether it succeeds, fails or is killed.
+BATCH_INPUT_ROOT="${{SLURM_TMPDIR:-/tmp}}/ln3dp-inputs-$$-$SUBDIR_NAME"
+MATERIALIZED=`python3 {materialize_script} \\
+    --run-dir {materialize_run_dir} \\
+    --subdir "$SUBDIR_NAME" \\
+    --dest "$BATCH_INPUT_ROOT" 2>> LOGS/log.$METAJOB_ID`
+MATERIALIZE_RC=$?
+
+if [ $MATERIALIZE_RC -ne 0 ] || [ -z "$MATERIALIZED" ]; then
+  echo "Case $ID: could not rebuild inputs for $SUBDIR_NAME - see LOGS/log.$METAJOB_ID" >> LOGS/log.$METAJOB_ID
+  echo $ID 1 MATERIALIZE_FAILED >> STATUSES/status.$METAJOB_ID
+  rm -rf "$BATCH_INPUT_ROOT"
+else
+SUBDIR="$MATERIALIZED"
+echo "Case $ID: rebuilt inputs into $SUBDIR" >> LOGS/log.$METAJOB_ID
+'''
+            # A metajob runs many batches in sequence, so each one's inputs
+            # are removed as it finishes rather than accumulating on the node
+            # for the job's whole walltime.
+            materialize_close = '''
+rm -rf "$BATCH_INPUT_ROOT"
+fi
+'''
+        else:
+            materialize_open = ""
+            materialize_close = ""
 
         # Kept out of the script when aggregation is off so the generated
         # file is byte-identical to the one the golden farm tests pin.
@@ -441,7 +501,7 @@ METAJOB_ID=${{SLURM_ARRAY_JOB_ID}}_${{SLURM_ARRAY_TASK_ID}}
 mkdir -p LOGS RESULTS STATUSES
 
 echo "Case $ID: Processing directory $SUBDIR"
-
+{materialize_open}
 # Defensive sweep: reclaim any cache a previous crashed attempt on this
 # exact subdir left behind (see cleanup_batch_cache.py) before trying again.
 # This also rescues (consolidates into RESULTS/) any case that fully
@@ -524,7 +584,7 @@ python3 {cleanup_script} \\
     --results-dir RESULTS \\
     --write-results-csv RESULTS/results.$METAJOB_ID.csv{container_args} \\
     >> LOGS/log.$METAJOB_ID 2>&1
-{quota_guard_close}
+{quota_guard_close}{materialize_close}
 # Deliberately no trailing "exit $STATUS" here: task.run invokes this script
 # with `source`, not as a subprocess, so an exit here would terminate
 # task.run's own while loop after this one batch instead of just ending this
