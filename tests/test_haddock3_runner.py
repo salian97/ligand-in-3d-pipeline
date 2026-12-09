@@ -151,3 +151,79 @@ class ReasonCodeTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+HADDOCK3_VENV = Path(
+    __import__("ln3d_pipeline.config.cluster_settings", fromlist=["x"]).HADDOCK3_VENV
+).expanduser()
+HAVE_PDBTOOLS = (HADDOCK3_VENV / "bin" / "pdb_chainxseg").is_file()
+
+
+@unittest.skipUnless(HAVE_PDBTOOLS, "haddock3 virtualenv not installed")
+class MoleculePreparationTest(unittest.TestCase):
+    """The two bugs that cost two real docking runs.
+
+    Neither is visible in the file on its own: the PDB and the restraints
+    are each individually valid, and HADDOCK3 reports the consequence as a
+    percentage of missing output rather than as anything naming the cause.
+    """
+
+    #: Two chains whose atom serial numbers restart mid-file, as a
+    #: heavy+light antibody assembled from two sources does.
+    #: Padded to 80 columns, as real PDB records are. pdb-tools index fixed
+    #: columns directly, so a short line raises IndexError inside the tool
+    #: rather than being treated as malformed -- which is itself worth
+    #: knowing, and why this fixture is written the long way.
+    RESTARTING_SERIALS = "\n".join(
+        line.ljust(80) for line in (
+            "ATOM      1  N   GLN A   1      43.176   5.183  38.366  1.00 23.92           N",
+            "ATOM      2  CA  GLN A   1      44.074   6.277  38.812  1.00 23.47           C",
+            "TER       3      GLN A   1",
+            "ATOM      1  N   ASP B   1      13.176  15.183  18.366  1.00 23.92           N",
+            "ATOM      2  CA  ASP B   1      14.074  16.277  18.812  1.00 23.47           C",
+            "TER       3      ASP B   1",
+            "END",
+        )
+    ) + "\n"
+
+    def setUp(self):
+        self._tmp = TemporaryDirectory()
+        self.work = Path(self._tmp.name)
+        self.source = self.work / "in.pdb"
+        self.source.write_text(self.RESTARTING_SERIALS)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_segment_ids_are_set(self):
+        """Without these, every AIR restraint matches nothing, CNS makes
+        zero models, and rigid-body fails at 100%."""
+        out = R.prepare_molecule(self.source, self.work / "out.pdb")
+        self.assertTrue(R.has_segids(out))
+        line = next(l for l in out.read_text().splitlines() if l.startswith("ATOM"))
+        self.assertEqual(line[21], line[72:76].strip(),
+                         "segid must match the chain it was copied from")
+
+    def test_atom_serials_are_renumbered_monotonically(self):
+        """Restarting serials make preprocessing reject the file, and
+        topology generation then yields one molecule out of two."""
+        out = R.prepare_molecule(self.source, self.work / "out.pdb")
+        serials = [int(l[6:11]) for l in out.read_text().splitlines()
+                   if l.startswith("ATOM")]
+        self.assertEqual(serials, sorted(serials))
+        self.assertEqual(len(serials), len(set(serials)),
+                         "duplicate serials are what broke topology")
+
+    def test_renaming_a_chain_also_renames_its_segment(self):
+        """The antigen is renamed to C. If the segid kept the old value the
+        restraints would address a segment that no longer exists."""
+        out = R.prepare_molecule(self.source, self.work / "out.pdb", chain="C")
+        self.assertEqual(R.chains_in_pdb(out), ["C"])
+        line = next(l for l in out.read_text().splitlines() if l.startswith("ATOM"))
+        self.assertEqual(line[72:76].strip(), "C")
+
+    def test_a_file_with_no_atoms_fails_rather_than_producing_an_empty_model(self):
+        empty = self.work / "empty.pdb"
+        empty.write_text("REMARK nothing here\nEND\n")
+        with self.assertRaises(R.CaseFailure):
+            R.prepare_molecule(empty, self.work / "out.pdb")

@@ -98,6 +98,16 @@ def build_config(antibody_pdb, antigen_pdb, ambig_tbl, run_dir,
         f'run_dir = "{Path(run_dir).resolve()}"',
         f'mode = "{mode}"',
         f"ncores = {int(ncores)}",
+        # Let HADDOCK3 sanitise the inputs. Structures arrive from the RCSB
+        # or from a folding model and carry waters, altlocs and hetero
+        # atoms that CNS will not build topology for.
+        "preprocess = true",
+        # Compute nodes have no internet. Without this HADDOCK3 may reach
+        # out and stall rather than fail, which is worse than failing.
+        "offline = true",
+        # haddock3-analyse runs over CAPRI folders, and this workflow has no
+        # caprieval stage, so it would be work spent on nothing.
+        "postprocess = false",
         f'molecules = ["{antibody_pdb}", "{antigen_pdb}"]',
         "",
         "[topoaa]",
