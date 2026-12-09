@@ -490,6 +490,40 @@ ln3dp-extract --run-dir <RUN_DIR> --all --out ./structures/
 Everything downstream — validation, upload, the QA report — reads through
 the container, so nothing else about a run changes.
 
+### Where alignments come from
+
+Every protein chain needs a multiple sequence alignment, and by default the
+pipeline fetches them from the **ColabFold MSA server**. That needs nothing
+installed, works anywhere with internet, and is the right tool for most
+datasets — the sequence-hash cache deduplicates heavily, so the DrugBank run
+of 18,932 pairs needed only 2,790 alignments.
+
+It stops being the right tool at roughly ten thousand distinct sequences.
+One alignment per case against a free shared public service is abusive, and
+would be rate-limited long before finishing. For that, run a local MMseqs2
+search instead:
+
+```sh
+export LN3DP_MSA_PROVIDER=mmseqs2
+```
+
+`ln3dp-doctor` reports whether it is usable and what is missing. On an
+Alliance cluster the ~578 GB of databases are already on CVMFS; elsewhere
+they come from <https://colabfold.mmseqs.com/>, with `LN3DP_MSA_DATABASES`
+pointing at them.
+
+Two caveats worth knowing before you switch, both reported by `ln3dp-doctor`:
+the local search **cannot run on a login node** (it wants many cores and a
+lot of memory, so the MSA stage becomes its own Slurm job), and it **cannot
+pair the chains of a complex** — it writes `.a3m`, which carries no taxonomy
+ids, and those are what multimer pairing uses. For single chains the two are
+equivalent; for a protein–protein complex they are not.
+
+The default, `auto`, uses the local search only when every one of its
+requirements is met and the server otherwise. Naming `mmseqs2` explicitly
+and finding it unusable is an error rather than a silent fall back to the
+service you were trying to avoid.
+
 ### Input schema
 
 Three columns are always required:
