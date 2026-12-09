@@ -418,3 +418,241 @@ def resolve_for_row(row: dict, cache_dir, role: str) -> ResolvedStructure:
             f"in the input, retrieved, nor folded"
         )
     return found
+
+
+# --- the pipeline stage ----------------------------------------------------
+#
+# Runs on a LOGIN node, between Stage A and MSA precompute. That slot is
+# forced by two facts and is not a preference:
+#
+#   * retrieval needs the internet, and Stage A runs under sbatch on a
+#     compute node, which has none;
+#   * the prefold YAMLs this writes need MSAs, and precompute runs after
+#     Stage A -- so writing them here means they are covered for free,
+#     while writing them in Stage B would leave them with no alignment and
+#     no way to compute one.
+
+#: Subdirectory prefix for folding-only cases, so they are identifiable at a
+#: glance in `yamls/` and in a farm's table.dat.
+PREFOLD_SUBDIR_PREFIX = "prefold"
+
+
+def default_retriever(cache_dir):
+    """Adapter from the section 2.4 hierarchy to `plan_structures`.
+
+    Only the target is looked up. An antibody has no accession to look up --
+    it is a construct, not a database entry -- so asking would be a
+    guaranteed round trip to `no_accession`. A user who does have an
+    antibody structure supplies it with `Ligand Structure`.
+    """
+    def retrieve(row, role):
+        if role != ROLE_TARGET:
+            return None
+        from ln3d_pipeline.retrieve import retrieve_one
+        from ln3d_pipeline.schema import TARGET_ID_COLUMN, TARGET_SEQUENCE_COLUMN
+
+        target_id = str(row.get(TARGET_ID_COLUMN, "") or "").strip()
+        if not target_id:
+            return None
+        result = retrieve_one(
+            target_id,
+            str(row.get(TARGET_SEQUENCE_COLUMN, "") or "").strip(),
+            cache_dir=Path(cache_dir),
+        )
+        return result.path
+    return retrieve
+
+
+def prefold_yaml(chains: Sequence[str]) -> dict:
+    """A Boltz-2 case that folds these chains and nothing else.
+
+    No ligand and therefore no affinity block -- there is no binder. The
+    chain ids are assigned in the order given, which is why
+    `structure_key` treats order as significant.
+    """
+    from ln3d_pipeline.framework.yaml_builder import YAMLBuilder
+    from string import ascii_uppercase
+
+    entities = [
+        YAMLBuilder.build_entity("protein", ascii_uppercase[i], sequence=chain)
+        for i, chain in enumerate(chains)
+    ]
+    return YAMLBuilder.build_complex(entities, [])
+
+
+def write_prefold_yamls(plan: StructurePlan, yaml_root, chunk_size: int = 20):
+    """Write one folding case per unique sequence. Returns `{subdir: [stems]}`.
+
+    Cases are named `<n>__<key>` -- the empty ligand slot meaning "nothing
+    is bound to this" -- so the folded output lands back under the key the
+    docking step looks it up by, with no second mapping to keep in step.
+    """
+    import yaml as _yaml
+
+    yaml_root = Path(yaml_root)
+    written: Dict[str, List[str]] = {}
+    keys = sorted(plan.to_predict)
+    for index, key in enumerate(keys):
+        subdir = f"{PREFOLD_SUBDIR_PREFIX}_{index // max(chunk_size, 1):03d}"
+        directory = yaml_root / subdir
+        directory.mkdir(parents=True, exist_ok=True)
+        stem = f"{index}__{key}"
+        (directory / f"{stem}.yaml").write_text(
+            _yaml.safe_dump(prefold_yaml(plan.to_predict[key].chains),
+                            sort_keys=False)
+        )
+        written.setdefault(subdir, []).append(stem)
+    return written
+
+
+def _append_subdirectory_key(run_dir: Path, subdirs: Sequence[str]) -> None:
+    """Register folding subdirectories so Stage B builds them into a farm.
+
+    Backend `boltz`, because that is what folds them -- and because the farm
+    ordering then holds the HADDOCK3 farm behind this one automatically,
+    rather than needing a second mechanism.
+    """
+    import csv as _csv
+
+    path = Path(run_dir) / "subdirectory_key.csv"
+    existing, fieldnames = [], ["subdir_code", "target_id", "backend"]
+    if path.is_file():
+        with open(path, newline="") as handle:
+            reader = _csv.DictReader(handle)
+            fieldnames = list(reader.fieldnames or fieldnames)
+            existing = list(reader)
+    known = {r.get("subdir_code") for r in existing}
+    for subdir in subdirs:
+        if subdir in known:
+            continue
+        row = {name: "" for name in fieldnames}
+        row.update({"subdir_code": subdir, "target_id": "", "backend": "boltz"})
+        existing.append(row)
+    with open(path, "w", newline="") as handle:
+        writer = _csv.DictWriter(handle, fieldnames=fieldnames)
+        writer.writeheader()
+        writer.writerows(existing)
+
+
+def _append_protein_chains(run_dir: Path, plan: StructurePlan) -> int:
+    """Add folding chains to the MSA work list.
+
+    Without this, precompute would still find the YAMLs by scanning, but
+    `protein_chains.csv` is the list it prefers -- and a chain missing from
+    it is a chain Boltz is handed with no alignment on a compute node that
+    cannot build one.
+    """
+    import csv as _csv
+    from ln3d_pipeline.framework.msa_handler import msa_key
+
+    path = Path(run_dir) / "protein_chains.csv"
+    counts: Dict[str, dict] = {}
+    if path.is_file():
+        with open(path, newline="") as handle:
+            for row in _csv.DictReader(handle):
+                counts[row["msa_key"]] = {
+                    "msa_key": row["msa_key"],
+                    "n_chains": int(row.get("n_chains") or 0),
+                    "sequence": row.get("sequence", ""),
+                }
+    added = 0
+    for need in plan.to_predict.values():
+        for chain in need.chains:
+            key = msa_key(chain)
+            entry = counts.setdefault(
+                key, {"msa_key": key, "n_chains": 0, "sequence": chain}
+            )
+            entry["n_chains"] += 1
+            added += 1
+    with open(path, "w", newline="") as handle:
+        writer = _csv.DictWriter(handle, fieldnames=["msa_key", "n_chains", "sequence"])
+        writer.writeheader()
+        writer.writerows(counts[k] for k in sorted(counts))
+    return added
+
+
+def rows_needing_structures(rows: Sequence[dict]) -> List[dict]:
+    """The rows whose backend docks rather than folds.
+
+    Asked of the registry rather than by testing for "antibody", so a future
+    docking backend is covered without editing this.
+    """
+    from ln3d_pipeline.connectors import PREDICTORS, resolve_backend
+    from ln3d_pipeline.schema import (
+        LIGAND_TYPE_COLUMN, PREDICTION_BACKEND_COLUMN,
+        antibody_format, epitope_known,
+    )
+
+    wanted = []
+    for row in rows:
+        predictor, _reason = resolve_backend(
+            str(row.get(LIGAND_TYPE_COLUMN, "") or ""),
+            str(row.get(PREDICTION_BACKEND_COLUMN, "") or "").strip(),
+            antibody_format(row),
+            epitope_known(row),
+        )
+        if predictor is not None and not predictor.produces_structures_for_docking:
+            wanted.append(row)
+    return wanted
+
+
+def provision(run_dir, retrieve: bool = True, chunk_size: int = 20) -> dict:
+    """Plan structures for a run and write whatever must be folded."""
+    import csv as _csv
+
+    run_dir = Path(run_dir)
+    input_csv = run_dir / "input.csv"
+    if not input_csv.is_file():
+        raise StructureUnavailable(
+            f"{input_csv} does not exist; run Stage A first"
+        )
+    with open(input_csv, newline="") as handle:
+        rows = rows_needing_structures(list(_csv.DictReader(handle)))
+
+    cache = run_dir / "structures"
+    if not rows:
+        return {"rows": 0, "folding": 0, "resolved": {}, "subdirs": []}
+
+    retriever = default_retriever(cache) if retrieve else None
+    plan = plan_structures(rows, cache, retriever=retriever)
+
+    written = write_prefold_yamls(plan, run_dir / "yamls", chunk_size)
+    if written:
+        _append_subdirectory_key(run_dir, sorted(written))
+        _append_protein_chains(run_dir, plan)
+
+    report = {
+        "rows": len(rows),
+        "folding": len(plan.to_predict),
+        "resolved": plan.summary(),
+        "subdirs": sorted(written),
+        "refusals": plan.refusals,
+    }
+    (run_dir / "structure_provision.json").write_text(
+        json.dumps(report, indent=2) + "\n"
+    )
+    return report
+
+
+def main(argv=None) -> int:
+    import argparse
+
+    parser = argparse.ArgumentParser(
+        description="Resolve unbound structures for docking cases, and write "
+                    "folding cases for whatever is left. Run on a LOGIN node, "
+                    "between Stage A and MSA precompute."
+    )
+    parser.add_argument("--run-dir", required=True)
+    parser.add_argument("--no-retrieve", action="store_true",
+                        help="skip the section 2.4 hierarchy and fold everything")
+    parser.add_argument("--chunk-size", type=int, default=20)
+    args = parser.parse_args(argv)
+
+    report = provision(args.run_dir, retrieve=not args.no_retrieve,
+                       chunk_size=args.chunk_size)
+    print(json.dumps(report))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

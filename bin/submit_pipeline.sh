@@ -75,10 +75,23 @@ if [[ ! -f "$RUN_DIR/stage_a.SUCCESS" ]]; then
   exit 1
 fi
 
-# --- MSA precompute + patch (login node has internet; compute nodes don't) ---
+# --- Structure provisioning (login node: needs internet, and must run
+# --- BEFORE MSA precompute so the folding cases it writes get alignments) ---
+#
+# Both halves of that slot are forced. Retrieval needs the internet and
+# Stage A runs under sbatch on a compute node, which has none. The folding
+# cases this writes need MSAs, and precompute runs next -- writing them any
+# later would leave them with no alignment and no way to build one.
+#
+# A no-op unless some row routes to a docking backend, so it costs nothing
+# for an ordinary run.
 module load $MODULES
 source "$VENV_PATH/bin/activate"
 
+python -m ln3d_pipeline.structure_provision --run-dir "$RUN_DIR" || \
+  echo "[submit_pipeline] structure provisioning failed -- any docking cases will be reported as failures in Stage D." >&2
+
+# --- MSA precompute + patch (login node has internet; compute nodes don't) ---
 python -m ln3d_pipeline.framework.precompute_msas "$RUN_DIR" --workers "$MSA_PRECOMPUTE_WORKERS" --msa-server-url "$MSA_SERVER_URL" || \
   echo "[submit_pipeline] some proteins' MSA precompute failed -- affected cases will be excluded from round 1 (see $RUN_DIR/msa_excluded_subdirs.csv after Stage B)." >&2
 
