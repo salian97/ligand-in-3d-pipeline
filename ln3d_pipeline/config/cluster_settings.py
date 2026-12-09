@@ -108,6 +108,21 @@ QUOTA_GUARD_THRESHOLD_PCT = 97
 # central directory.
 OUTPUT_FORMAT = os.environ.get("LN3DP_OUTPUT_FORMAT", "files")
 
+# Whether each batch rebuilds its own YAML inputs at run time, into
+# $SLURM_TMPDIR, instead of Stage A writing every case's YAML up front.
+# The other half of the same file-count problem: at 400,000 cases that is
+# 400,000 files sitting on /scratch for the life of the run, almost all of
+# them waiting their turn. Node-local storage is not on the shared
+# filesystem, so a rebuilt batch never counts against its quota at all.
+#
+# Kept separate from OUTPUT_FORMAT because they are genuinely separate --
+# one is about where results go, the other about where inputs come from --
+# but a run large enough to need one needs both. `ln3dp-estimate` reports
+# the arithmetic for a given dataset.
+MATERIALIZE_INPUTS = os.environ.get("LN3DP_MATERIALIZE_INPUTS", "").strip().lower() in (
+    "1", "true", "yes", "on",
+)
+
 # --- Orchestration (ln3d_pipeline.orchestrate) ---
 DEFAULT_MAX_ROUNDS = 4
 

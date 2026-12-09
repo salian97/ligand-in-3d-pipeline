@@ -440,13 +440,31 @@ compute already spent. `ln3dp-estimate` tells you the case number at which
 that would happen.
 
 ```sh
-bin/submit_pipeline.sh big_database.csv --label big-run --output-format sqlite
+bin/submit_pipeline.sh big_database.csv --label big-run \
+    --output-format sqlite --materialize-inputs
 ```
 
-Structures then go into `consolidated/structures.sqlite` rather than
+Those two flags address the two halves of the same problem, and a large run
+wants both.
+
+**`--output-format sqlite`** puts predicted structures into
+`consolidated/structures.sqlite` rather than one file each in
 `consolidated/structures/`. On a 500-case measurement that is 1,004 files
 becoming 4, and 1.38 MB becoming 0.17 MB, at about half a millisecond per
 structure.
+
+**`--materialize-inputs`** stops Stage A writing every case's YAML up front.
+It records the plan in `case_manifest.csv` instead, and each batch rebuilds
+its own inputs in `$SLURM_TMPDIR` immediately before running. Node-local
+storage is not on the shared filesystem, so those rebuilt copies never count
+against its quota at all — not "created and then deleted", never counted.
+Nothing is lost if a job dies, because the manifest can rebuild any batch at
+any time.
+
+It also removes a stage. Stage A normally generates before any MSA exists,
+which is why `patch_msa_references` has to go back over every file
+afterwards; building at run time means the cache is already there and the
+right path is written the first time.
 
 `sqlite` rather than `zip` because a farm job can be killed by walltime at
 any moment: SQLite commits each structure atomically, while a zip

@@ -11,6 +11,12 @@
 # Usage: bin/submit_pipeline.sh <input-database> --label NAME [--max-rounds N]
 #                               [--sql-query FILE] [--output-format FORMAT]
 #
+# --materialize-inputs makes each batch rebuild its own YAML inputs in
+# $SLURM_TMPDIR at run time instead of Stage A writing every case's up
+# front. That is one inode per case saved for the life of the run. A large
+# run wants this AND --output-format sqlite: they address the two halves of
+# the same file-count problem, and ln3dp-estimate reports the arithmetic.
+#
 # --output-format is sqlite, zip or files (default: files). Anything but
 # files puts predicted structures in containers instead of one file each,
 # which is what makes a run of several hundred thousand cases fit inside a
@@ -43,12 +49,13 @@ while [[ $# -gt 0 ]]; do
     --max-rounds) MAX_ROUNDS="$2"; shift 2 ;;
     --sql-query) SQL_QUERY="$2"; shift 2 ;;
     --output-format) OUTPUT_FORMAT="$2"; shift 2 ;;
+    --materialize-inputs) export LN3DP_MATERIALIZE_INPUTS=1; shift ;;
     *) INPUT_DB="$1"; shift ;;
   esac
 done
 
 if [[ -z "$INPUT_DB" || -z "$LABEL" ]]; then
-  echo "Usage: $0 <input-database> --label NAME [--max-rounds N] [--output-format sqlite|zip|files]" >&2
+  echo "Usage: $0 <input-database> --label NAME [--max-rounds N] [--output-format sqlite|zip|files] [--materialize-inputs]" >&2
   exit 1
 fi
 if [[ -n "$OUTPUT_FORMAT" ]]; then
@@ -79,7 +86,7 @@ RUN_ID="${LABEL}-$(date +%Y%m%d-%H%M%S)"
 RUN_DIR="$(python3 -c "from ln3d_pipeline.config.cluster_settings import RUNS_ROOT; print(RUNS_ROOT)")/$RUN_ID"
 mkdir -p "$RUN_DIR"
 
-echo "[submit_pipeline] run_id=$RUN_ID run_dir=$RUN_DIR max_rounds=$MAX_ROUNDS output_format=$OUTPUT_FORMAT" >&2
+echo "[submit_pipeline] run_id=$RUN_ID run_dir=$RUN_DIR max_rounds=$MAX_ROUNDS output_format=$OUTPUT_FORMAT materialize_inputs=${LN3DP_MATERIALIZE_INPUTS:-0}" >&2
 
 # --- Stage A: filter + generate YAMLs (blocks; short, CPU-only) ---
 sbatch --wait \
@@ -111,7 +118,16 @@ python -m ln3d_pipeline.structure_provision --run-dir "$RUN_DIR" || \
 python -m ln3d_pipeline.framework.precompute_msas "$RUN_DIR" --workers "$MSA_PRECOMPUTE_WORKERS" --msa-server-url "$MSA_SERVER_URL" || \
   echo "[submit_pipeline] some proteins' MSA precompute failed -- affected cases will be excluded from round 1 (see $RUN_DIR/msa_excluded_subdirs.csv after Stage B)." >&2
 
-python -m ln3d_pipeline.framework.patch_msa_references "$RUN_DIR"
+# Patching rewrites each YAML to point at the MSA just computed for it.
+# With --materialize-inputs there are no YAMLs to rewrite: a batch builds
+# its own at run time, by which point the cache above already exists, so the
+# real path is written the first time. The stage is not merely skipped as an
+# optimisation -- it has nothing to do.
+if [[ "${LN3DP_MATERIALIZE_INPUTS:-0}" == "1" ]]; then
+  echo "[submit_pipeline] skipping MSA patch: inputs are built per batch, with MSAs resolved at that point." >&2
+else
+  python -m ln3d_pipeline.framework.patch_msa_references "$RUN_DIR"
+fi
 
 # --- Stage B: build + submit round 1's farm, initialize orchestration_state.json ---
 STAGE_B_OUTPUT="$(python -m ln3d_pipeline.prepare_farm --run-dir "$RUN_DIR" --max-rounds "$MAX_ROUNDS")"

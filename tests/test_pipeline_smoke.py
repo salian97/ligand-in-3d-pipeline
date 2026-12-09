@@ -114,6 +114,34 @@ class PipelineSmokeTest(unittest.TestCase):
                 f'{entry["case_stem"]} does not come from input.csv row {entry["row_index"]}',
             )
 
+    def test_materialising_stage_a_writes_no_yamls_but_the_same_plan(self):
+        """With inputs rebuilt per batch, Stage A records rather than writes.
+
+        protein_chains.csv has to survive that: it is what MSA precompute
+        works from, and it is populated as a side effect of building each
+        case. Skipping the *write* while still building every case is what
+        keeps it correct -- and is also what keeps a row that cannot produce
+        a valid case being reported now rather than inside a farm job.
+        """
+        from ln3d_pipeline.generate_yamls import run as stage_a_run
+
+        self._orig_materialize = cs.MATERIALIZE_INPUTS
+        cs.MATERIALIZE_INPUTS = True
+        try:
+            stats = stage_a_run(self.run_dir, self.input_csv)
+        finally:
+            cs.MATERIALIZE_INPUTS = self._orig_materialize
+
+        self.assertEqual(stats["total_files"], 2, "the plan is unchanged")
+        self.assertEqual(list((self.run_dir / "yamls").rglob("*.yaml")), [])
+
+        with open(self.run_dir / "case_manifest.csv", newline="") as f:
+            self.assertEqual(len(list(csv.DictReader(f))), 2)
+        with open(self.run_dir / "protein_chains.csv", newline="") as f:
+            chains = list(csv.DictReader(f))
+        self.assertTrue(chains, "MSA precompute would have nothing to work from")
+        self.assertTrue(all(row["sequence"] for row in chains))
+
     def test_legacy_drugbank_headings_are_accepted(self):
         """The fixture CSV deliberately uses the old DrugBank-era headings, so
         this asserts a file written for the previous pipeline still runs and

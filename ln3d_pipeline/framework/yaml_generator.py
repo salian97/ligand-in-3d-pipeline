@@ -395,7 +395,8 @@ class BoltzYAMLGenerator:
                 # Create subdirectory
                 folder_name = str(folder_counter).zfill(padding_width)
                 current_save_dir = os.path.join(yaml_output_dir, folder_name)
-                os.makedirs(current_save_dir, exist_ok=True)
+                if self.config.write_yaml_files:
+                    os.makedirs(current_save_dir, exist_ok=True)
                 
                 # Record subdirectory mapping. `backend` is what lets
                 # prepare_farm build one farm per backend rather than one
@@ -471,13 +472,20 @@ class BoltzYAMLGenerator:
                             )
                         return None
 
+                    # Built even when it is not written: this is what proves
+                    # the row can produce a valid case, and finding out
+                    # otherwise hours later inside a farm job is exactly what
+                    # Stage A exists to prevent. _note_protein_chain also
+                    # runs here, which is how protein_chains.csv -- and so
+                    # the whole MSA precompute pass -- stays correct for a
+                    # run that writes no YAML at all.
                     yaml_data = self._build_case(row, msa_lookup)
-                    
-                    # Write YAML file
+
                     file_path = os.path.join(current_save_dir, filename)
-                    with open(file_path, 'w') as f:
-                        yaml.dump(yaml_data, f, default_flow_style=False, sort_keys=False)
-                    
+                    if self.config.write_yaml_files:
+                        with open(file_path, 'w') as f:
+                            yaml.dump(yaml_data, f, default_flow_style=False, sort_keys=False)
+
                     self.generated_files.append(file_path)
                     
                     is_first_in_chunk = False
