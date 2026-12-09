@@ -5,13 +5,28 @@ msa/) left behind by batches that crashed before their own single_case.sh
 cleanup step could run - typically from a disk-quota error mid-write.
 
 This is the backlog-clearing counterpart to the defensive sweep
-MetaFarmIntegration.create_batch_case_script now runs automatically before
-every new batch attempt (see ln3d_pipeline/framework/cleanup_batch_cache.py for
-the shared, conservative safety rules both use - in short: any case with
-both a structure and an affinity result gets consolidated into RESULTS/
-before anything of its is deleted, and only lightning_logs/ and msa/ are
-ever deleted unconditionally; nothing that might still be needed to finish
-a pending case is ever touched).
+MetaFarmIntegration.create_batch_case_script runs before every new batch
+attempt (see ln3d_pipeline/framework/cleanup_batch_cache.py for the shared
+rules both use: any case with both a structure and an affinity result gets
+consolidated into RESULTS/ before anything of its is deleted, and only
+lightning_logs/ and msa/ are ever deleted unconditionally).
+
+*** Do not run this against a farm that is still running. ***
+
+An earlier version of this paragraph claimed "nothing that might still be
+needed to finish a pending case is ever touched". That was wrong, and a
+real farm proved it on 2026-12-09 (run buga-test-20261209-132817):
+consolidating a case deletes its pre_affinity_<stem>.npz, and a batch
+already in flight then skips that case's structure - its predictions/
+directory still exists - runs the affinity pass anyway because the JSON is
+gone, opens the npz that is no longer there, and dies outside any handler,
+taking every other case in that batch with it.
+
+The in-pipeline sweep now protects against this by skipping the stems of
+the batch it is about to run (--skip-stems-in). This script has no such
+knowledge: it sweeps every batch directory under an out_dir, so it refuses
+to --execute while any case has yet to report a status, which is the best
+available signal that something may still be live. --force overrides.
 
 Defaults to a dry run. Pass --execute to actually delete anything or write
 rescued rows.
@@ -49,12 +64,41 @@ def main() -> int:
              "source YAMLs untouched (only cache is swept).",
     )
     parser.add_argument("--execute", action="store_true", help="Actually delete/write; without this, only reports what would happen")
+    parser.add_argument(
+        "--force", action="store_true",
+        help="Sweep even though the farm has cases that never reported a status. "
+             "Only correct when you know nothing is running: see the warning in this "
+             "script's description.",
+    )
     args = parser.parse_args()
 
     if not args.out_dir.is_dir():
         parser.error(f"--out-dir does not exist: {args.out_dir}")
     if not args.results_dir.is_dir():
         parser.error(f"--results-dir does not exist: {args.results_dir}")
+
+    # Refuse to sweep a farm that may still be running. Consolidating a case
+    # deletes its pre_affinity_<stem>.npz, and a batch currently in flight
+    # will then skip that case's structure (its predictions/ directory
+    # exists), run the affinity pass anyway, open the npz that is no longer
+    # there, and die -- taking every other case in that batch with it.
+    #
+    # A case with no STATUSES entry has not reported, which means either
+    # still-running or abandoned. This cannot tell those apart, so it stops
+    # and lets a human say which. --force is the override.
+    if args.execute and not args.force:
+        farm_dir = args.results_dir.parent
+        if (farm_dir / "table.dat").is_file():
+            from ln3d_pipeline.framework.farm_status import summarize
+
+            unreported = [c for c in summarize(str(farm_dir)) if c.reason == "NOT_RUN"]
+            if unreported:
+                parser.error(
+                    f"{len(unreported)} of this farm's cases have never reported a status, "
+                    f"so it may still be running. Sweeping now can kill a live batch "
+                    f"(see this script's description). Wait for the farm to finish, or "
+                    f"pass --force if you know it is idle."
+                )
 
     write_results_csv = args.write_results_csv or (args.results_dir / "results.cleanup_sweep.csv")
     dry_run = not args.execute
