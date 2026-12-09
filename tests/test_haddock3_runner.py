@@ -100,11 +100,30 @@ class ChainTest(unittest.TestCase):
         spread = R._spread_across_chains([900, 901], self.pdb, ["A", "B"])
         self.assertEqual(spread, {"A": [900, 901]})
 
-    def test_the_antigen_chain_is_not_the_light_chain(self):
-        """A paired antibody occupies A and B. Putting the antigen on B
-        would make the restraints ambiguous, and HADDOCK3 resolves that
-        ambiguity silently."""
-        self.assertNotIn(R.ANTIGEN_CHAIN, ("A", "B"))
+    def test_the_two_molecules_get_different_chains(self):
+        """HADDOCK3 gives one segment per input file, so the antibody is
+        merged onto a single chain. The antigen must not share it: two
+        molecules on one segment make every shared residue number a
+        duplicate, and CNS aborts while reading coordinates."""
+        self.assertNotEqual(R.ANTIBODY_CHAIN, R.ANTIGEN_CHAIN)
+
+    def test_light_chain_residues_are_shifted_clear_of_the_heavy_chain(self):
+        """Heavy runs to ~218 and light to ~214, so without a shift every
+        light residue collides with a heavy one. The offset must exceed any
+        plausible chain length."""
+        self.assertGreater(R.LIGHT_CHAIN_OFFSET, 500)
+
+    def test_the_shift_is_applied_per_chain_in_order(self):
+        """The one arithmetic slip in this connector that is silent: a
+        paratope residue written at the wrong number restrains a real
+        residue that is not the one meant, and docking completes and scores
+        normally."""
+        moved = R.shift_residues({"A": [31, 52], "B": [50, 91]}, ["A", "B"])
+        self.assertEqual(moved, [31, 52, 1050, 1091])
+
+    def test_residues_on_an_unknown_chain_are_dropped_not_guessed(self):
+        moved = R.shift_residues({"A": [31], "Z": [99]}, ["A", "B"])
+        self.assertEqual(moved, [31])
 
 
 class CaseLookupTest(unittest.TestCase):
