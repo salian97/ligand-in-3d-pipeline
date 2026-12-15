@@ -88,6 +88,24 @@ prompts, and the unknown-key check, which needs to know every real key.
 """
 
 import os
+import sys
+
+if sys.version_info < (3, 11):
+    # Before `import tomllib`, so this says what to do rather than
+    # "No module named 'tomllib'". It matters here and not elsewhere
+    # because the stage scripts run `python3 -m ln3d_pipeline.print_settings`
+    # *before* their `module load` line -- deliberately, since nothing
+    # before it needs the venv -- so this import runs under whatever
+    # python3 the site provides, which is not always a recent one.
+    raise RuntimeError(
+        f"Ln3DP needs Python 3.11 or newer; this is "
+        f"{sys.version_info.major}.{sys.version_info.minor} at "
+        f"{sys.executable}. Settings are read with tomllib, which is in "
+        f"the standard library from 3.11. On a cluster, `module load "
+        f"python/3.11.5` first; elsewhere, run Ln3DP with a newer "
+        f"interpreter."
+    )
+
 import tomllib
 from dataclasses import dataclass
 from difflib import get_close_matches

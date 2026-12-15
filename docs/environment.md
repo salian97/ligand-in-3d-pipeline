@@ -5,6 +5,17 @@ covers the full, working recipe for this cluster's module system, plus a
 couple of non-obvious gotchas that aren't specific to this project but are
 easy to lose time to.
 
+**Ln3DP needs Python 3.11 or newer.** Settings are read with `tomllib`,
+which is in the standard library from 3.11. This bites in one place that is
+easy to miss: the stage scripts read their settings *before* their
+`module load` line, deliberately, since nothing before it needs the
+virtualenv — so that runs under whatever `python3` the site provides. On
+an Alliance cluster that is already 3.11; elsewhere, check.
+
+`ln3dp-init` does everything in the next two sections for you, and asks
+first. The recipe is here because it is worth being able to read, and
+because `ln3dp-init` runs exactly these commands.
+
 ## Setting up the venv
 
 Two things matter for getting RDKit and Python set up correctly, both
@@ -78,13 +89,70 @@ See `docs/framework.md` for the framework's own documentation.
 
 ## Configuring a deployment
 
-Every value in `ln3d_pipeline/config/cluster_settings.py` that differs
-between deployments is read from the environment, with the committed value
-as the default. That is deliberate: the file in git stays a correct, public
-template, and your own deployment never shows as a dirty working tree.
+Run `ln3dp-init`. It looks at the machine, asks four questions, writes
+`~/.config/ln3dp/config.toml`, and finishes by running `ln3dp-doctor` so the
+first thing you see is what works and what does not. It will also offer to
+build the virtualenv and install the optional extras; nothing is installed
+without being shown in full and agreed to.
 
-**Three of the defaults are placeholders and a run will fail or misbehave
-until you set them**, which is the first thing to do on a new machine:
+Everything below is what it writes, and how to do it by hand.
+
+### Where a value comes from
+
+Highest wins:
+
+| | |
+|---|---|
+| a command-line flag | the most deliberate thing you can do |
+| an environment variable | `LN3DP_CPUS_PER_TASK=2 …` — one job, one shell |
+| `$LN3DP_CONFIG` | a named file, which **replaces** the two below |
+| `.ln3dp.toml` beside the clone | settings belonging to this checkout |
+| `~/.config/ln3dp/config.toml` | yours; what `ln3dp-init` writes |
+| the committed default | `ln3d_pipeline/config/cluster_settings.py` |
+
+The two ambient files merge key by key, so a project file can override one
+value without restating the rest. **`$LN3DP_CONFIG` does not merge**: it
+replaces both, so a file a job or a test points at means the same thing on
+any machine, whatever the person running it keeps in their home directory.
+The cost is that a key it leaves out falls back to the committed default
+rather than to your own value, which is why a `$LN3DP_CONFIG` naming a file
+that does not exist is an error rather than a quiet fallback.
+
+`ln3dp-doctor` prints every setting with where its value came from, and
+says loudly which ones are still committed defaults.
+
+### Keys and variable names
+
+A config key is the lower-case of the setting's name; the environment
+variable is `LN3DP_` plus that name. So `CPUS_PER_TASK` is
+`cpus_per_task = 14` in a file and `LN3DP_CPUS_PER_TASK=14` in a shell.
+Keys are flat — no TOML tables — and an unknown key is an error naming the
+file and the nearest real key, because a key with no effect is
+indistinguishable from a setting that did not work.
+
+Five variables were published before this rule existed and keep their
+shorter names: `LN3DP_HADDOCK3_CPUS`, `LN3DP_HADDOCK3_MEM`,
+`LN3DP_ALPHAFOLD2_CPUS`, `LN3DP_ALPHAFOLD2_MEM` and `LN3DP_ALPHAFOLD2_GPU`.
+Their config keys follow the ordinary rule
+(`haddock3_cpus_per_task`, and so on).
+
+**Never put a secret in a config file.** The database password is read from
+the environment and is refused as a config key by name.
+
+### Doing it by hand
+
+**Three of the committed defaults are placeholders and a run will fail or
+misbehave until you set them**, which is the first thing to do on a new
+machine:
+
+```toml
+# ~/.config/ln3dp/config.toml
+slurm_account = "def-yourpi_gpu"
+mail_user     = "you@your-institution.ca"
+venv_path     = "/home/you/envs/ln3dp"     # must actually exist
+```
+
+or, for one shell:
 
 ```sh
 export LN3DP_SLURM_ACCOUNT=def-yourpi_gpu
@@ -95,6 +163,21 @@ export LN3DP_VENV_PATH=$HOME/path/to/your/venv     # must actually exist
 `ln3dp-doctor` reports what is set and what is missing, and
 `python -m ln3d_pipeline.print_settings` prints the values any run would
 actually use — worth checking before a long job rather than after.
+
+### What a run records
+
+Stage A writes `<run_dir>/settings.toml`: every setting with the value that
+run used, and a comment on each saying where it came from. It is not a log —
+it is a config file, so
+
+```sh
+export LN3DP_CONFIG=<run_dir>/settings.toml
+```
+
+reproduces that run's configuration anywhere. Every stage after Stage A
+pins itself to it, so editing your own config while a run is queued no
+longer changes the run in flight. An `LN3DP_*` variable still overrides the
+pin, which is how a stage resubmitted by hand asks for more memory.
 
 ### Deployment
 
@@ -214,13 +297,18 @@ installed.
 | Variable | Default |
 |---|---|
 | `LN3DP_HADDOCK3_VENV` | `~/envs/haddock3` |
-| `LN3DP_HADDOCK3_CPUS` / `_MEM` / `_RUNTIME` | `16` / `32G` / `12:00:00` |
+| `LN3DP_HADDOCK3_CPUS` | `16` |
+| `LN3DP_HADDOCK3_MEM` | `32G` |
+| `LN3DP_HADDOCK3_RUNTIME` | `12:00:00` |
 | `LN3DP_PROABC2_VENV` | `~/envs/proabc2` |
 | `LN3DP_PROABC2_IMAGE` | `~/containers/proabc-2.sif` |
 | `LN3DP_ALPHAFOLD2_VENV` | `~/envs/alphafold2` |
 | `LN3DP_ALPHAFOLD2_PARAMS` | `~/alphafold2_params` |
 | `LN3DP_ALPHAFOLD2_DATABASES` | `/cvmfs/bio.data.computecanada.ca/content/databases/Core/alphafold2_dbs/2024_01` |
-| `LN3DP_ALPHAFOLD2_CPUS` / `_MEM` / `_RUNTIME` / `_GPU` | `8` / `64G` / `4:00:00` / `h100:1` |
+| `LN3DP_ALPHAFOLD2_CPUS` | `8` |
+| `LN3DP_ALPHAFOLD2_MEM` | `64G` |
+| `LN3DP_ALPHAFOLD2_RUNTIME` | `4:00:00` |
+| `LN3DP_ALPHAFOLD2_GPU` | `h100:1` |
 
 ### Database credentials
 
@@ -232,13 +320,34 @@ visible in `ps` and lands in shell history.
 | `LN3DP_DB_PASSWORD` | Read directly |
 | `LN3DP_DB_PASSWORD_FILE` | Path to a `0600` file holding it |
 
-> **Not yet environment-driven**, and worth knowing before you go looking:
-> `RUNS_ROOT`, `MAX_PROTEIN_LENGTH`, `QUOTA_GUARD_THRESHOLD_PCT`,
-> `MEM_PER_TASK_OOM_RETRY`, the non-farm stage runtimes, and the conformer
-> settings. These still require editing the file. A config-file layer that
-> subsumes all of it in one pass is planned rather than adding variables one
-> at a time, which is how a settings module ends up half environment-driven
-> with no way to tell which half.
+### Everything else
+
+These used to require editing a tracked file. They do not any more: every
+setting resolves through the same layer, so the answer to "can I change
+this without editing the repository" is yes for all of them.
+
+| Variable | Default | Notes |
+|---|---|---|
+| `LN3DP_RUNS_ROOT` | `~/scratch/drugbank-in-3d-runs` | Where per-run directories go; wants scratch, not project |
+| `LN3DP_STATE_DIR` | `<repo>/state` | The run ledger and upload registry. Move it to run from a read-only checkout, or to share one ledger between several |
+| `LN3DP_MODULES` | the cluster list | Space-separated. Empty on a site with no module system |
+| `LN3DP_MAX_PROTEIN_LENGTH` | `1000` | Longer targets are filtered out before folding |
+| `LN3DP_QUOTA_GUARD_THRESHOLD_PCT` | `97` | Defer cases rather than risk a batch crashing mid-write |
+| `LN3DP_MEM_PER_TASK_OOM_RETRY` | `375G` | The one OOM-triggered retry round |
+| `LN3DP_RUNTIME_STAGE_A` | `0:30:00` | Filtering and YAML generation |
+| `LN3DP_RUNTIME_STAGE_C` | `0:10:00` | The retry orchestrator |
+| `LN3DP_RUNTIME_STAGE_D` | `1:00:00` | Consolidation and the QA report |
+| `LN3DP_RUNTIME_STAGE_E` | `0:30:00` | The upload stage |
+| `LN3DP_DEFAULT_MAX_ROUNDS` | `4` | Retry rounds before a run gives up |
+| `LN3DP_MSA_SERVER_URL` | `https://api.colabfold.com` | |
+| `LN3DP_MSA_PRECOMPUTE_WORKERS` | `8` | Concurrent requests to that server |
+| `LN3DP_GENERATE_CONFORMERS` | `true` | Free-ligand ensembles during Stage A |
+| `LN3DP_N_CONFORMERS` | `10` | What the paper reports |
+| `LN3DP_CONFORMER_SEED` | `42` | Keeps a rerun reproducible |
+
+`RUN_LEDGER_PATH` and `UPLOAD_REGISTRY_PATH` are not settings: they follow
+`STATE_DIR`, so moving the directory moves both. `PROJECT_ROOT` is not one
+either — it is where the code is, not a choice.
 
 ## Notes on testing against a real farm
 

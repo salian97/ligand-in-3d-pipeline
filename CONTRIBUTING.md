@@ -96,10 +96,16 @@ launch. Every script under `slurm/` re-runs the full
 ### Point the pipeline at your own account
 
 Do **not** edit `ln3d_pipeline/config/cluster_settings.py` to insert your
-account name.
-The placeholders in that file are what a stranger cloning the repository
-should see. Supply your own values through the environment instead, so they
-never show up in `git status`:
+account name. The placeholders in that file are what a stranger cloning the
+repository should see.
+
+```sh
+ln3dp-init
+```
+
+It asks four questions and writes `~/.config/ln3dp/config.toml`, which is
+not in the repository and so never shows up in `git status`. For one shell
+or one job, the environment still overrides it:
 
 ```sh
 export LN3DP_SLURM_ACCOUNT=def-yourpi
@@ -107,10 +113,19 @@ export LN3DP_MAIL_USER=you@example.edu
 export LN3DP_VENV_PATH=~/envs/ln3d-pipeline
 ```
 
-Put these in your `~/.bashrc` once and forget about them. Everything else in
-`ln3d_pipeline/config/cluster_settings.py` (resource requests, filtering
-thresholds, retry budget) is a genuine project setting — change those in the file, in a commit,
-with the reasoning in the commit message.
+Every setting works both ways — `docs/environment.md` has the full table
+and the precedence. `ln3dp-doctor` prints each value with where it came
+from, which is the quickest way to find out why a run used something you
+did not expect.
+
+Changing a *committed default* is different from configuring your own
+deployment: that is a change to what a stranger gets, so it belongs in the
+file, in a commit, with the reasoning in the commit message.
+
+A `.ln3dp.toml` beside the clone is git-ignored and overrides your personal
+config for this checkout only — useful when you keep two clones at
+different settings. Note that it changes what the test suite reads, which
+is why the suite pins itself to an empty fixture.
 
 ## Running the tests
 

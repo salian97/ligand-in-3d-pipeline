@@ -56,6 +56,24 @@ of any single predictor's installation, licensing and hardware demands.
 `docs/environment.md` covers the Boltz-2 install this project was built and
 validated against.
 
+To set a new deployment up:
+
+```sh
+python -m ln3d_pipeline.initialize    # always works from a checkout
+ln3dp-init                            # short form, after `pip install -e .`
+```
+
+It detects the scheduler, the module system and META-Farm, asks for the
+account to charge, the address for job notifications and where runs should
+live, warns if that filesystem is close to its file quota, and writes
+`~/.config/ln3dp/config.toml`. It offers to build the virtualenv and
+install the optional extras, showing the commands first and doing nothing
+without agreement. It ends by running the check below.
+
+Every setting can also be given as an environment variable, which
+overrides the file — see `docs/environment.md` for the full table and the
+precedence.
+
 To see what is usable on your machine and what is missing:
 
 ```sh
@@ -64,8 +82,12 @@ ln3dp-doctor                      # short form, after `pip install -e . --no-dep
 ```
 
 It reports every core requirement, every connector and every optional
-feature, with the exact command to install anything absent. `--strict` exits
-non-zero when something required is missing, for use in a job script.
+feature, with the exact command to install anything absent. It also lists
+every setting and where its value came from — a config file, an environment
+variable, or the committed default — and says loudly which ones have never
+been set here, since a value nobody chose is the failure that costs a whole
+run. `--strict` exits non-zero when something required is missing or a
+committed placeholder is still in use, for use in a job script.
 
 To see what *your input file* would do, without running anything:
 
@@ -625,9 +647,9 @@ the extension is preserved, and `final_results.csv` names the format in its
 ligand, written by Stage A rather than by the prediction itself: ten
 ETKDGv3 conformers, each MMFF94-minimised, carrying its energy as an SDF
 property. `conformers.csv` accounts for every ligand, including the ones
-that could not be embedded or MMFF-typed. Set `GENERATE_CONFORMERS = False`
-in `ln3d_pipeline/config/cluster_settings.py`, or pass `--no-conformers` to
-Stage A, to skip it.
+that could not be embedded or MMFF-typed. Set `generate_conformers = false` in your config file (or
+`LN3DP_GENERATE_CONFORMERS=0`), or pass `--no-conformers` to Stage A, to
+skip it.
 
 To upload newly-generated structures to a public server, once a private
 API key is provided:
@@ -723,8 +745,10 @@ safely.
 
 ```
 ln3d_pipeline/            filtering, schema, conformers, run_ledger, Stage A-D drivers, uploader/
-ln3d_pipeline/config/     cluster_settings.py (the one file to edit for a
-                          different account/resources/paths), retry_policy.py
+ln3d_pipeline/config/     cluster_settings.py (every setting and why its
+                          default is what it is), sources.py (where a value
+                          comes from: flag, environment, config file,
+                          committed default), retry_policy.py
 ln3d_pipeline/framework/  vendored Boltz-2 YAML generation + META-Farm layer
 slurm/                    sbatch templates for stages A/C/D/E, plus the MSA
                           stage and Stage B for when a local search makes
