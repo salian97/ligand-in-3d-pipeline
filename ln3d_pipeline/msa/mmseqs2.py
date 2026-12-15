@@ -63,6 +63,11 @@ class MMseqs2Provider(MsaProvider):
     pairs_chains = False
     needs_internet = False
     needs_databases = True
+    #: A 578 GB index search wants many cores and a lot of memory, which is
+    #: exactly what the Alliance asks people to keep off a login node. So
+    #: selecting this provider moves the MSA stage into its own Slurm job
+    #: that Stage B is held behind -- see bin/submit_pipeline.sh.
+    needs_compute_node = True
 
     def __init__(self, venv=None, databases=None):
         from ln3d_pipeline.config import cluster_settings

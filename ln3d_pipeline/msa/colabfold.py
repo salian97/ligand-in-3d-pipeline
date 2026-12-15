@@ -38,6 +38,10 @@ class ColabFoldProvider(MsaProvider):
     pairs_chains = True
     needs_internet = True
     needs_databases = False
+    #: And so it must stay *on* the login node: compute nodes have no
+    #: internet. Network-bound and nearly free of CPU, which is why running
+    #: it there has never been a problem.
+    needs_compute_node = False
 
     def __init__(self, server_url: Optional[str] = None, retries: int = 3):
         from ln3d_pipeline.config import cluster_settings
