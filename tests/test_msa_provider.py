@@ -110,6 +110,58 @@ class ResolutionTest(SettingsFixture):
         )
 
 
+class DoctorTest(SettingsFixture):
+    """What `ln3dp-doctor` says about alignments.
+
+    The report is the thing that stands in for "bundled" in the paper's
+    sense, so a provider nobody can see is a provider nobody will configure.
+    """
+
+    def _report(self):
+        from ln3d_pipeline.doctor import report
+
+        return report()
+
+    def test_every_provider_is_listed_with_what_it_needs(self):
+        lines, _ = self._report()
+        text = "\n".join(lines)
+        for name in msa.PROVIDERS:
+            self.assertIn(name, text)
+        # Not just the names: what a deployment would have to obtain.
+        self.assertIn("578 GB", text)
+
+    def test_the_report_says_which_provider_a_run_would_use(self):
+        """Two installed providers and a setting that chooses between them
+        is exactly the situation where listing both is not enough."""
+        self._unavailable_local()
+        cs.MSA_PROVIDER = "auto"
+        text = "\n".join(self._report()[0])
+        self.assertIn("selected", text)
+        self.assertIn("colabfold", text)
+
+    def test_auto_degrading_is_not_reported_as_a_problem(self):
+        """Almost no deployment has the local databases -- that is why
+        ColabFold is the default, not a fault to report. --strict must not
+        fail because an optional provider is absent."""
+        self._unavailable_local()
+        cs.MSA_PROVIDER = "auto"
+        text = "\n".join(self._report()[0])
+        self.assertNotIn("FAILED", text)
+
+    def test_a_configured_provider_that_cannot_run_fails_strict(self):
+        """The opposite case, and the one worth exiting non-zero for: a run
+        configured this way does not degrade, it stops. A job script runs
+        `ln3dp-doctor --strict` precisely to find that out first."""
+        self._unavailable_local()
+        cs.MSA_PROVIDER = "mmseqs2"
+        lines, complete = self._report()
+        self.assertFalse(complete)
+        text = "\n".join(lines)
+        self.assertIn("FAILED", text)
+        # And the remedy, so the report is actionable rather than just bad news.
+        self.assertIn("pip install colabfold", text)
+
+
 class PairingContractTest(unittest.TestCase):
     """a3m and csv are both valid Boltz input and are *not* equivalent."""
 
@@ -129,6 +181,14 @@ class PairingContractTest(unittest.TestCase):
         self.assertTrue(msa.ColabFoldProvider().needs_internet)
         self.assertFalse(msa.MMseqs2Provider().needs_internet)
         self.assertTrue(msa.MMseqs2Provider().needs_databases)
+
+    def test_placement_is_declared_not_guessed(self):
+        """`bin/submit_pipeline.sh` asks this one question to decide whether
+        to run the stage inline or submit it as a job. A provider that
+        forgot to answer would get a 578 GB index search on a login node,
+        which is the thing the Alliance most asks people not to do."""
+        self.assertFalse(msa.ColabFoldProvider().needs_compute_node)
+        self.assertTrue(msa.MMseqs2Provider().needs_compute_node)
 
 
 class CachePathTest(unittest.TestCase):
