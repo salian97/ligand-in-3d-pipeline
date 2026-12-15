@@ -30,6 +30,10 @@ _EXPORTED = [
     "MEM_PER_TASK_OOM_RETRY",
     "RUNTIME_STAGE_A",
     "RUNTIME_FARM_JOB",
+    "RUNTIME_STAGE_B",
+    "RUNTIME_STAGE_MSA",
+    "MSA_JOB_CPUS",
+    "MSA_JOB_MEM",
     "RUNTIME_STAGE_C",
     "RUNTIME_STAGE_D",
     "RUNTIME_STAGE_E",
@@ -49,6 +53,28 @@ def main() -> None:
         value = getattr(cluster_settings, name)
         print(f"{name}={value}")
     print(f"MODULES=\"{' '.join(cluster_settings.MODULES)}\"")
+    print(f"MSA_MODULES=\"{' '.join(cluster_settings.MSA_MODULES)}\"")
+
+    # Where alignments come from, resolved once here rather than guessed by
+    # each caller. bin/submit_pipeline.sh needs the answer before it does
+    # anything, because it decides the shape of the run: the ColabFold
+    # server runs inline on this login node, while a local MMseqs2 search
+    # has to become its own job with Stage B held behind it.
+    #
+    # An empty name means no usable provider -- which only happens when one
+    # was named explicitly and is not installed. Reported as a value rather
+    # than raised, so the shell can fail with its own message before a
+    # single job is submitted; `ln3dp-doctor` prints the remedy.
+    from ln3d_pipeline import msa
+
+    try:
+        provider = msa.resolve_provider()
+    except msa.MsaError:
+        print("MSA_PROVIDER_NAME=")
+        print("MSA_NEEDS_COMPUTE_NODE=0")
+    else:
+        print(f"MSA_PROVIDER_NAME={provider.name}")
+        print(f"MSA_NEEDS_COMPUTE_NODE={1 if provider.needs_compute_node else 0}")
 
 
 if __name__ == "__main__":

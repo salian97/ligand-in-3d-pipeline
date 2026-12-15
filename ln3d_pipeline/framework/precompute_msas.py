@@ -17,8 +17,21 @@ which records one target per subdirectory -- and differs from row to row
 within the subdirectory. Keying by sequence is also what Boltz itself
 requires ("All proteins with the same sequence must share the same MSA!").
 
-Must be run somewhere with internet access (a login node, not a compute
-node), since it calls out to the MSA server directly.
+Where it must run depends on which provider it dispatches to, and the two
+are opposites. The default ColabFold provider calls out to the MSA server,
+so it needs internet and belongs on a login node, not a compute node. A
+local MMseqs2 search needs no network but many cores and a lot of memory,
+so it belongs in a Slurm job and must not be on a login node. This script
+does not move itself: `bin/submit_pipeline.sh` asks the provider
+(`needs_compute_node`) and either runs it inline or submits
+`slurm/stage_msa_precompute.sh`.
+
+Exit codes, because Stage B's dependency on this distinguishes them:
+
+    0   every sequence has an alignment
+    1   some sequences failed -- a partial outcome the run continues from,
+        with those cases excluded in Stage B and reported per pair in Stage D
+    2   no usable provider; nothing downstream can do anything
 
 Usage:
     python -m ln3d_pipeline.framework.precompute_msas /path/to/run_dir --workers 8

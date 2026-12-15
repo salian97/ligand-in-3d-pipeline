@@ -82,6 +82,14 @@ fi
 eval "$(python3 -m ln3d_pipeline.print_settings)"
 MAX_ROUNDS="${MAX_ROUNDS:-$DEFAULT_MAX_ROUNDS}"
 
+# An empty provider name means one was named explicitly and is not usable
+# here. Fail now, before Stage A spends a job on YAMLs that could never be
+# folded -- and say where the explanation is rather than guessing at it.
+if [[ -z "${MSA_PROVIDER_NAME:-}" ]]; then
+  echo "[submit_pipeline] LN3DP_MSA_PROVIDER names a provider that cannot run here. Run ln3dp-doctor for the remedy." >&2
+  exit 1
+fi
+
 RUN_ID="${LABEL}-$(date +%Y%m%d-%H%M%S)"
 RUN_DIR="$(python3 -c "from ln3d_pipeline.config.cluster_settings import RUNS_ROOT; print(RUNS_ROOT)")/$RUN_ID"
 mkdir -p "$RUN_DIR"
@@ -134,6 +142,53 @@ if [[ "${LN3DP_MATERIALIZE_INPUTS:-0}" == "1" ]]; then
   esac
 fi
 
+# A local search is the opposite of the web service on every axis: no
+# network, many cores, a lot of memory, hours of it. So it does not run
+# here at all -- it becomes its own job, and Stage B is held behind it
+# because Stage B reads the failure log to decide which cases to exclude.
+# Everything after that point is submitted rather than run, so this script
+# exits with the run safely in the queue.
+if [[ "$MSA_NEEDS_COMPUTE_NODE" == "1" ]]; then
+  echo "[submit_pipeline] MSA provider $MSA_PROVIDER_NAME needs a compute node: submitting the MSA stage as a job, with Stage B held behind it." >&2
+
+  MSA_JOB_ID="$(sbatch --parsable \
+    -A "$SLURM_ACCOUNT" -t "$RUNTIME_STAGE_MSA" \
+    --cpus-per-task="$MSA_JOB_CPUS" --mem="$MSA_JOB_MEM" \
+    --mail-user="$MAIL_USER" --mail-type=FAIL \
+    -o "$RUN_DIR/logs/stage_msa-%j.out" \
+    slurm/stage_msa_precompute.sh "$RUN_DIR" "$MSA_FORMAT")"
+
+  # afterok here, unlike everywhere else in this chain, and deliberately:
+  # the MSA job already distinguishes "some sequences failed" (exit 1, a
+  # normal partial outcome it does not fail on) from "could not run at
+  # all" (exit 2+). Only the second kills the dependency, and a farm
+  # submitted against an empty MSA cache would fold every case with no
+  # alignment rather than fail -- the silent-loss failure mode this
+  # project keeps finding.
+  STAGE_B_JOB_ID="$(sbatch --parsable \
+    --dependency="afterok:${MSA_JOB_ID}" \
+    -A "$SLURM_ACCOUNT" -t "$RUNTIME_STAGE_B" \
+    --mail-user="$MAIL_USER" --mail-type=FAIL \
+    -o "$RUN_DIR/logs/stage_b-%j.out" \
+    slurm/stage_b_prepare_farm.sh --run-dir "$RUN_DIR" --max-rounds "$MAX_ROUNDS")"
+
+  RUN_ID="$RUN_ID" RUN_DIR="$RUN_DIR" MSA_JOB_ID="$MSA_JOB_ID" STAGE_B_JOB_ID="$STAGE_B_JOB_ID" python -c "
+import json, os
+print(json.dumps({
+    'run_id': os.environ['RUN_ID'],
+    'run_dir': os.environ['RUN_DIR'],
+    # Round 1's farm does not exist yet: Stage B builds and submits it once
+    # the MSA job has finished. orchestration_state.json carries its job
+    # ids from that point on, which is where a poller should read them.
+    'round_1_job_ids': [],
+    'msa_job_id': os.environ['MSA_JOB_ID'],
+    'stage_b_job_id': os.environ['STAGE_B_JOB_ID'],
+    'state_file': os.path.join(os.environ['RUN_DIR'], 'orchestration_state.json'),
+}))
+"
+  exit 0
+fi
+
 python -m ln3d_pipeline.framework.precompute_msas "$RUN_DIR" --workers "$MSA_PRECOMPUTE_WORKERS" --msa-server-url "$MSA_SERVER_URL" --msa-format "$MSA_FORMAT" || \
   echo "[submit_pipeline] some proteins' MSA precompute failed -- affected cases will be excluded from round 1 (see $RUN_DIR/msa_excluded_subdirs.csv after Stage B)." >&2
 
@@ -149,7 +204,11 @@ else
 fi
 
 # --- Stage B: build + submit round 1's farm, initialize orchestration_state.json ---
-STAGE_B_OUTPUT="$(python -m ln3d_pipeline.prepare_farm --run-dir "$RUN_DIR" --max-rounds "$MAX_ROUNDS")"
+# --chain-stage-c: Stage B knows round 1's job ids, so it submits Stage C
+# behind them itself. It is the same sbatch either way, and keeping it in
+# one place is what lets Stage B also run as a job (above) with nothing on
+# a login node left to chain anything.
+STAGE_B_OUTPUT="$(python -m ln3d_pipeline.prepare_farm --run-dir "$RUN_DIR" --max-rounds "$MAX_ROUNDS" --chain-stage-c)"
 echo "[submit_pipeline] $STAGE_B_OUTPUT" >&2
 
 ROUND_1_JOB_IDS="$(python -c "import json,sys; print(' '.join(json.loads(sys.argv[1])['job_ids']))" "$STAGE_B_OUTPUT")"
@@ -157,15 +216,6 @@ if [[ -z "$ROUND_1_JOB_IDS" ]]; then
   echo "[submit_pipeline] Could not determine round 1 job ids from: $STAGE_B_OUTPUT" >&2
   exit 1
 fi
-DEP_LIST="$(echo "$ROUND_1_JOB_IDS" | tr ' ' ':')"
-
-# --- Chain Stage C: classify round 1's outcome once its farm jobs finish ---
-sbatch \
-  --dependency="afterany:${DEP_LIST}" \
-  -A "$SLURM_ACCOUNT" -t "$RUNTIME_STAGE_C" --mail-user="$MAIL_USER" --mail-type=FAIL \
-  -o "$RUN_DIR/logs/stage_c-%j.out" \
-  slurm/stage_c_orchestrate.sh --run-dir "$RUN_DIR" --round 1 --max-rounds "$MAX_ROUNDS" \
-  > /dev/null
 
 RUN_ID="$RUN_ID" RUN_DIR="$RUN_DIR" ROUND_1_JOB_IDS="$ROUND_1_JOB_IDS" python -c "
 import json, os
@@ -173,6 +223,10 @@ print(json.dumps({
     'run_id': os.environ['RUN_ID'],
     'run_dir': os.environ['RUN_DIR'],
     'round_1_job_ids': os.environ['ROUND_1_JOB_IDS'].split(),
+    # Present and empty: the MSA stage ran inline on this login node, so
+    # there was no job to wait for and Stage B is already done.
+    'msa_job_id': '',
+    'stage_b_job_id': '',
     'state_file': os.path.join(os.environ['RUN_DIR'], 'orchestration_state.json'),
 }))
 "
