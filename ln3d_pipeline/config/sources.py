@@ -400,15 +400,30 @@ class Settings:
         )
 
 
-#: The process-wide instance. Settings are read once, at import of
-#: cluster_settings, because they describe the machine rather than the run.
-SETTINGS = Settings()
+#: The process-wide instance, built on first use rather than at import.
+#:
+#: Laziness matters for one caller: `ln3dp-doctor` has to *report* an
+#: unusable config file, and it cannot do that if importing the module that
+#: defines ConfigError is itself what raises it. Built here, the files are
+#: read when the first setting is resolved -- during `cluster_settings`'s
+#: import, which doctor can wrap -- rather than when this module is first
+#: touched. Settings are still read once, because they describe the machine
+#: rather than the run.
+_SETTINGS: Optional[Settings] = None
 
 #: Every setting declared so far, in declaration order, keyed by name.
 #: Populated as a side effect of `setting()`, so `cluster_settings` stays a
 #: readable list of named constants with the reasoning beside each default
 #: rather than a table of metadata.
 REGISTRY: Dict[str, Resolved] = {}
+
+
+def current() -> Settings:
+    """The config files, read on first use."""
+    global _SETTINGS
+    if _SETTINGS is None:
+        _SETTINGS = Settings()
+    return _SETTINGS
 
 
 def reload(paths: Optional[Sequence[Path]] = None) -> Settings:
@@ -420,10 +435,10 @@ def reload(paths: Optional[Sequence[Path]] = None) -> Settings:
     not re-import is left with an empty registry, which `verify_keys` would
     read as "every key in the file is unknown".
     """
-    global SETTINGS
-    SETTINGS = Settings(paths)
+    global _SETTINGS
+    _SETTINGS = Settings(paths)
     REGISTRY.clear()
-    return SETTINGS
+    return _SETTINGS
 
 
 def setting(
@@ -443,7 +458,7 @@ def setting(
     published short forms (`LN3DP_HADDOCK3_CPUS` for `HADDOCK3_CPUS_PER_TASK`)
     that must keep working.
     """
-    resolved = SETTINGS.resolve(
+    resolved = current().resolve(
         name, default, cast=cast, env=env,
         placeholder=placeholder, description=description,
     )
@@ -468,7 +483,7 @@ def unset_placeholders() -> List[Resolved]:
 
 def files_in_use() -> List[Path]:
     """Config files that existed and contributed, in merge order."""
-    return list(SETTINGS.files)
+    return list(current().files)
 
 
 def verify_keys() -> None:
@@ -479,7 +494,7 @@ def verify_keys() -> None:
     that is not a setting had no effect, and a key that had no effect is
     indistinguishable from a setting that did not work.
     """
-    leftovers = SETTINGS.unknown_keys(REGISTRY)
+    leftovers = current().unknown_keys(REGISTRY)
     if not leftovers:
         return
     known = sorted(name.lower() for name in REGISTRY)
