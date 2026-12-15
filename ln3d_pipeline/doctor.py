@@ -26,6 +26,7 @@ file silently reverting the rest to values sized for somebody else's run.
 """
 
 import argparse
+import os
 import sys
 from pathlib import Path
 from typing import List, Tuple
@@ -50,6 +51,51 @@ CORE = [
     ("openpyxl", "Excel input"),
     ("rdkit", "Conformer generation, SMILES and InChI validation"),
 ]
+
+#: RDKit is the one core package that is not a pip install everywhere. On
+#: an Alliance cluster the wheelhouse ships a deliberate dummy wheel that
+#: refuses to install and tells you to load the module instead, and the
+#: module has to be loaded *before* the virtualenv is created, because
+#: that is when its presence is baked in. Everywhere else it is ordinary.
+RDKIT_REMEDY_MODULE = (
+    "module load rdkit/2024.09.6\n"
+    "The wheelhouse's rdkit wheel is a deliberate dummy that refuses to\n"
+    "install: RDKit comes from the module. Load it BEFORE creating the\n"
+    "virtualenv -- its presence is baked in at creation time."
+)
+RDKIT_REMEDY_PIP = "pip install 'ln3d-pipeline[rdkit]'"
+
+
+def _has_modules() -> bool:
+    """Whether this machine has an Lmod module system."""
+    return bool(os.environ.get("LMOD_CMD"))
+
+
+def core_remedies(missing: List[str]) -> List[Tuple[str, str]]:
+    """How to install the packages without which nothing runs.
+
+    These had none until now: the Core loop marked a package MISSING and
+    never added an instruction, so the one category that stops *every* run
+    was the one category with no way out of it.
+
+    The five declared dependencies share a single remedy, because they
+    come from one install and listing `pip install pandas` five times is
+    noise. RDKit gets its own, because it is the one that differs by site.
+    """
+    remedies = []
+    declared = [name for name in missing if name != "rdkit"]
+    if declared:
+        install = ("pip install --no-index -r requirements.txt"
+                   if _has_modules() else "pip install -e .")
+        remedies.append((
+            ", ".join(declared),
+            f"{install}\nAll of these are declared dependencies, so one "
+            f"install covers them."))
+    if "rdkit" in missing:
+        remedies.append((
+            "rdkit",
+            RDKIT_REMEDY_MODULE if _has_modules() else RDKIT_REMEDY_PIP))
+    return remedies
 
 #: Optional features and the extra that installs each. Mirrors
 #: pyproject.toml's [project.optional-dependencies]; same test guards it.
@@ -193,17 +239,21 @@ def report() -> Tuple[List[str], bool]:
 
     lines.append("Core -- needed for any run")
     core_rows = []
+    core_missing = []
     for distribution, detail in CORE:
         found = distribution_version(distribution)
         if found is None:
             complete = False
+            core_missing.append(distribution)
         core_rows.append((distribution, detail, found or "MISSING", found is not None))
     lines += _render(core_rows)
     lines.append("")
 
     lines.append("Connectors -- external tools, installed separately")
     connector_rows = []
-    remedies = []
+    # Core first: without these nothing runs at all, so they belong at the
+    # top of the list of things to do, not after six optional tools.
+    remedies = core_remedies(core_missing)
     for connector in all_connectors():
         state = connector.availability()
         detail = connector.role

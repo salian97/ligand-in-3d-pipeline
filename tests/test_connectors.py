@@ -7,6 +7,7 @@ globbed for the literal string "boltz2_farm", so any other backend's farm
 would simply never have been found. Those tests come first.
 """
 
+import os
 import re
 import sys
 import tempfile
@@ -14,6 +15,7 @@ import tomllib
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest import mock
 
 from ln3d_pipeline import connectors
 from ln3d_pipeline.connectors import (
@@ -321,6 +323,51 @@ class AvailabilityTest(unittest.TestCase):
         state = Absent().availability()
         self.assertEqual(state.status, "MISSING")
         self.assertTrue(state.remedy)
+
+
+class CoreRemedyTest(unittest.TestCase):
+    """A missing core package is the only kind that stops every run, and
+    it was the only kind with no instructions: the report marked it
+    MISSING and the "To install what is missing" list never mentioned it,
+    because remedies were collected from connectors and extras alone."""
+
+    def test_a_missing_core_package_says_how_to_install_it(self):
+        from ln3d_pipeline.doctor import core_remedies
+
+        names = [name for name, _ in core_remedies(["pandas", "numpy"])]
+        self.assertEqual(names, ["pandas, numpy"])
+
+    def test_the_declared_dependencies_share_one_instruction(self):
+        """They come from one install; `pip install pandas` five times is
+        noise, not help."""
+        from ln3d_pipeline.doctor import core_remedies
+
+        self.assertEqual(len(core_remedies(["pandas", "numpy", "requests"])), 1)
+
+    def test_rdkit_is_a_module_where_there_is_a_module_system(self):
+        """The wheelhouse's rdkit wheel is a deliberate dummy that refuses
+        to install, so telling a cluster user to pip install it is telling
+        them to do something that cannot work."""
+        from ln3d_pipeline import doctor
+
+        with mock.patch.dict(os.environ, {"LMOD_CMD": "/usr/bin/lmod"}):
+            remedy = dict(doctor.core_remedies(["rdkit"]))["rdkit"]
+        self.assertIn("module load rdkit", remedy)
+        self.assertNotIn("pip install", remedy)
+
+    def test_rdkit_is_a_wheel_where_there_is_not(self):
+        from ln3d_pipeline import doctor
+
+        env = {k: v for k, v in os.environ.items() if k != "LMOD_CMD"}
+        with mock.patch.dict(os.environ, env, clear=True):
+            remedy = dict(doctor.core_remedies(["rdkit"]))["rdkit"]
+        self.assertIn("pip install", remedy)
+        self.assertNotIn("module load", remedy)
+
+    def test_nothing_missing_means_nothing_to_say(self):
+        from ln3d_pipeline.doctor import core_remedies
+
+        self.assertEqual(core_remedies([]), [])
 
 
 class DoctorTest(unittest.TestCase):
