@@ -85,6 +85,15 @@ class MsaProvider:
     needs_internet: bool = False
     needs_databases: bool = False
 
+    #: Whether the stage must be submitted as its own Slurm job rather than
+    #: run inline on the login node, where `bin/submit_pipeline.sh` has
+    #: always run it. Declared rather than derived from `needs_databases`:
+    #: they coincide today, but one is about what a provider needs and this
+    #: is about where it is allowed to work, and the Alliance's rule is
+    #: about the second. A provider that got its sequences from somewhere
+    #: cheap but still burned sixteen cores would set this too.
+    needs_compute_node: bool = False
+
     def availability(self) -> Availability:
         raise NotImplementedError
 

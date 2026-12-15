@@ -161,6 +161,31 @@ MSA_DATABASES = os.environ.get(
 # pins jax, which cannot share an interpreter with Boltz-2's torch.
 MSA_MMSEQS2_VENV = os.environ.get("LN3DP_MSA_MMSEQS2_VENV", "~/envs/colabfold")
 
+# --- The MSA stage as a Slurm job (slurm/stage_msa_precompute.sh) ---
+# Only used when the selected provider says it needs a compute node, which
+# today means the local MMseqs2 search. The ColabFold path still runs
+# inline on the login node and ignores everything below.
+#
+# Modules the MSA job loads on top of MODULES. `mmseqs` is a binary on
+# PATH, not a wheel, so colabfold_search cannot find it without this. Set
+# LN3DP_MSA_MODULES="" on a site with no module system and put mmseqs on
+# PATH yourself.
+MSA_MODULES = os.environ.get("LN3DP_MSA_MODULES", "mmseqs2").split()
+
+# Starting points, not measured values. colabfold_search is happiest with
+# the index in page cache, so memory mostly buys speed rather than
+# correctness, and the right walltime depends entirely on how many distinct
+# sequences a run has -- 400,000 is a different job from 3,000. All three
+# are overridable from the environment for that reason.
+RUNTIME_STAGE_MSA = os.environ.get("LN3DP_RUNTIME_STAGE_MSA", "12:00:00")
+MSA_JOB_CPUS = int(os.environ.get("LN3DP_MSA_JOB_CPUS", "16"))
+MSA_JOB_MEM = os.environ.get("LN3DP_MSA_JOB_MEM", "128G")
+
+# Stage B, on the rare occasion it is a job rather than a login-node step:
+# it writes farm directories and calls submit.run, so it is short and
+# CPU-light, but it is not instantaneous for a few hundred thousand cases.
+RUNTIME_STAGE_B = os.environ.get("LN3DP_RUNTIME_STAGE_B", "0:30:00")
+
 # --- Conformer generation (ln3d_pipeline.conformers) ---
 # Free-ligand 3D ensembles, written beside the predicted complexes in
 # <run_dir>/consolidated/sdf/. Ten conformers is what the paper reports, and

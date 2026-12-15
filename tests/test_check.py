@@ -519,3 +519,73 @@ class UnimplementedBackendTest(unittest.TestCase):
             any("cannot run yet" in p for p in report.problems),
             "the unimplemented-backend guard must no longer fire for HADDOCK3",
         )
+
+
+class MsaProviderReportTest(unittest.TestCase):
+    """Which provider a run would use, and what that costs this input.
+
+    Two different questions, and only one of them is about the input. The
+    provider is a property of the deployment, so it is reported for every
+    check; whether that choice *matters* depends on whether this input has
+    complexes in it, which is why the count is computed from the rows.
+    """
+
+    def test_the_report_says_which_provider_a_run_would_use(self):
+        report = check(EXAMPLE_CSV, use_ledger=False)
+        self.assertEqual(report.msa_provider, "colabfold")
+        self.assertFalse(report.msa_runs_as_a_job)
+        self.assertIn("colabfold", "\n".join(render(report)))
+
+    def test_where_the_stage_would_run_is_rendered(self):
+        """A local search moves the MSA stage out of the login-node script
+        and into its own job. Someone running this before a 400,000-case
+        run should see that before it happens, not from squeue."""
+        report = check(EXAMPLE_CSV, use_ledger=False)
+        report.msa_provider = "mmseqs2"
+        report.msa_runs_as_a_job = True
+        text = "\n".join(render(report))
+        self.assertIn("its own Slurm job", text)
+
+    def test_complexes_are_counted_because_a3m_cannot_pair_them(self):
+        """The example database has two protein ligands and one antibody,
+        all co-folded by Boltz-2 -- three structures where chain pairing is
+        what the alignment is for."""
+        report = check(EXAMPLE_CSV, use_ledger=False)
+        self.assertEqual(report.paired_complex_rows, 3)
+
+    def test_a_provider_that_cannot_pair_reports_the_degradation(self):
+        report = check(EXAMPLE_CSV, use_ledger=False)
+        report.msa_provider = "mmseqs2"
+        report.msa_pairs_chains = False
+        text = "\n".join(render(report))
+        self.assertIn("no taxonomy", text)
+        self.assertIn("LN3DP_MSA_PROVIDER=colabfold", text)
+
+    def test_the_degradation_is_a_number_not_a_refusal(self):
+        """a3m alignments are not wrong, they are worse for one class of
+        case -- and perfectly correct for an input with no complexes. An
+        advisory that blocked a run would be the checker overreaching."""
+        report = check(EXAMPLE_CSV, use_ledger=False)
+        report.msa_pairs_chains = False
+        self.assertTrue(report.usable)
+
+    def test_a_configured_provider_that_cannot_run_is_a_problem(self):
+        """Not advisory: resolve_provider raises only when a provider was
+        named explicitly and is not installed, and a run configured that
+        way does not degrade -- bin/submit_pipeline.sh refuses to start."""
+        from ln3d_pipeline.config import cluster_settings as cs
+
+        saved = (cs.MSA_PROVIDER, cs.MSA_DATABASES, cs.MSA_MMSEQS2_VENV)
+        cs.MSA_PROVIDER = "mmseqs2"
+        cs.MSA_DATABASES = "/nonexistent/databases"
+        cs.MSA_MMSEQS2_VENV = "/nonexistent/venv"
+        try:
+            report = check(EXAMPLE_CSV, use_ledger=False)
+        finally:
+            cs.MSA_PROVIDER, cs.MSA_DATABASES, cs.MSA_MMSEQS2_VENV = saved
+
+        self.assertFalse(report.usable)
+        self.assertTrue(
+            any("ln3dp-doctor" in p for p in report.problems),
+            f"the problem must name the remedy; got {report.problems}",
+        )

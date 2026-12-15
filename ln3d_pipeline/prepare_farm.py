@@ -28,6 +28,7 @@ from typing import Dict, List, Optional
 from ln3d_pipeline.connectors import PREDICTORS
 from ln3d_pipeline.connectors.base import FarmResources
 from ln3d_pipeline.framework.meta_farm_integration import MetaFarmIntegration
+from ln3d_pipeline.slurm_utils import submit_sbatch
 
 from ln3d_pipeline.config.cluster_settings import (
     MAIL_TYPE,
@@ -35,10 +36,14 @@ from ln3d_pipeline.config.cluster_settings import (
     MATERIALIZE_INPUTS,
     MODULES,
     OUTPUT_FORMAT,
+    PROJECT_ROOT,
     QUOTA_GUARD_THRESHOLD_PCT,
+    RUNTIME_STAGE_C,
     SLURM_ACCOUNT,
     VENV_PATH,
 )
+
+STAGE_C_SCRIPT = PROJECT_ROOT / "slurm" / "stage_c_orchestrate.sh"
 
 _JOBID_RE = re.compile(r"Submitted batch job (\d+)")
 
@@ -309,18 +314,32 @@ def gate_msa_failures(run_dir: Path) -> List[str]:
 def main() -> None:
     """
     CLI entry point for building and submitting round 1's farm and
-    initializing orchestration_state.json. Invoked from
-    bin/submit_pipeline.sh once MSA precompute + patch have already run
-    against run_dir (both from the login node, since compute nodes have no
-    internet):
+    initializing orchestration_state.json. Invoked once MSA precompute and
+    patching have already run against run_dir:
 
         python -m ln3d_pipeline.prepare_farm --run-dir <RUN_DIR> --max-rounds <N>
+
+    Where that happened decides who invokes this. The ColabFold server
+    needs internet and almost no CPU, so precompute runs inline on the
+    login node and bin/submit_pipeline.sh calls this next, in the same
+    shell. A local MMseqs2 search needs a compute node, so the MSA stage
+    becomes its own job and this runs as a job too, held behind it --
+    which is why --chain-stage-c exists. Either way this reads the same
+    finished cache and failure log.
     """
     from ln3d_pipeline import orchestration_state as state_mod
 
     parser = argparse.ArgumentParser(description=main.__doc__)
     parser.add_argument("--run-dir", required=True, type=Path)
     parser.add_argument("--max-rounds", required=True, type=int)
+    parser.add_argument(
+        "--chain-stage-c", action="store_true",
+        help="Submit Stage C held behind this round's farm jobs, and report its "
+             "job id. Stage B knows the job ids, so it is the only thing that "
+             "can do this -- and when Stage B itself runs as a job (because a "
+             "local MSA search had to), there is no login-node script left to "
+             "do it instead.",
+    )
     args = parser.parse_args()
 
     run_dir = Path(args.run_dir)
@@ -399,9 +418,30 @@ def main() -> None:
         n_cases=n_cases_total,
     )
 
+    # afterany, not afterok, and for the same reason as everywhere else in
+    # this chain: a metajob that hits its own walltime exits non-zero even
+    # when it produced perfectly good statuses worth classifying, and
+    # afterok would leave Stage C never scheduled and the run with no QA
+    # report at all. --mail-type FAIL rather than MAIL_TYPE keeps this
+    # identical to what bin/submit_pipeline.sh did when it owned this call.
+    stage_c_job_id = ""
+    if args.chain_stage_c:
+        stage_c_job_id = submit_sbatch(
+            STAGE_C_SCRIPT,
+            ["--run-dir", str(run_dir), "--round", "1",
+             "--max-rounds", str(args.max_rounds)],
+            dependency_job_ids=job_ids,
+            dependency_type="afterany",
+            sbatch_overrides=[
+                "-A", SLURM_ACCOUNT, "--mail-user", MAIL_USER,
+                "--mail-type", "FAIL", "-t", RUNTIME_STAGE_C,
+            ],
+        )
+
     print(json.dumps({
         "farms": per_backend, "n_cases": n_cases_total, "job_ids": job_ids,
         "n_excluded_msa_failures": len(excluded),
+        "stage_c_job_id": stage_c_job_id,
     }))
 
 

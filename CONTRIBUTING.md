@@ -131,6 +131,26 @@ Some tests skip themselves when an optional extra is absent -- the SQL ones
 need `pip install 'ln3d-pipeline[mysql]'`. A skip is not a pass; if you are
 changing the parsers, install the extra so they actually run.
 
+**A test must not import `boltz` at all.** It is installed separately rather
+than declared as a dependency (see `docs/environment.md`), so it is present
+on the cluster and absent in CI -- which means a test that imports it passes
+here and errors there, where nobody is watching the moment it lands. Patch
+`sys.modules` instead; `fake_boltz` in `tests/test_msa_provider.py` is the
+pattern, and it works because the code under test imports `compute_msa`
+lazily inside the call for exactly this reason. The same caution applies to
+anything else outside `pyproject.toml`'s dependencies and extras.
+
+To check that before pushing rather than after:
+
+```sh
+python scripts/run_tests_without_boltz.py
+```
+
+It blocks the import at the finder level, so it is safe to run inside the
+real venv and changes nothing on disk. This has already caught a red badge
+once, after the fact; the point of having it in the repository is to catch
+the next one before the push.
+
 Anything that genuinely needs a GPU, Slurm or Boltz is **not** covered by
 them. That gap is deliberate — see [Changes that need a real
 run](#changes-that-need-a-real-run).

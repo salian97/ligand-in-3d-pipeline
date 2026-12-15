@@ -53,6 +53,11 @@ from ln3d_pipeline.schema import (
 #: look at one, not enough to bury the summary.
 EXAMPLES_PER_REASON = 3
 
+#: Ligand types that put a second protein chain in the same structure, so
+#: that the alignment has chains to pair. Everything else is one protein
+#: plus something that is not a protein, where pairing does not arise.
+PAIRED_LIGAND_TYPES = frozenset({"protein", "antibody"})
+
 
 @dataclass
 class CheckReport:
@@ -100,6 +105,18 @@ class CheckReport:
     duplicate_pairs: int = 0
     unique_small_molecules: int = 0
 
+    #: Which MSA provider a run started now would use, and what follows from
+    #: that. A property of the deployment rather than of the input, reported
+    #: here because it decides both the shape of the run (a local search
+    #: becomes its own Slurm job) and the quality of one class of case.
+    msa_provider: str = ""
+    msa_runs_as_a_job: bool = False
+    msa_pairs_chains: bool = True
+    #: Rows that would be co-folded as a complex of two or more protein
+    #: chains, where chain pairing is what the alignment is for. Counted so
+    #: a provider that cannot pair is a number rather than a caveat.
+    paired_complex_rows: int = 0
+
     #: Set only with --online. compound -> list of fields that disagree with
     #: PubChem. Advisory: a disagreement is a fact about the database and a
     #: curation decision for whoever maintains it, so it never makes an input
@@ -142,6 +159,7 @@ def check(source, *, sql_query: Optional[str] = None,
     )
 
     report = CheckReport(source=redact(str(source)))
+    _record_msa_provider(report)
 
     try:
         frame = load_source(source, query=sql_query)
@@ -213,6 +231,33 @@ def check(source, *, sql_query: Optional[str] = None,
     if structures and report.would_run:
         _survey_structures(survivors, report, structure_sample, structure_workers)
     return report
+
+
+def _record_msa_provider(report: CheckReport) -> None:
+    """Which provider a run started now would use.
+
+    Asked before the input is even read, because it is a fact about this
+    machine and it decides what a run does: the ColabFold server runs
+    inline on a login node, while a local MMseqs2 search becomes its own
+    Slurm job with Stage B held behind it.
+
+    A provider named explicitly and not installed is a *problem*, not a
+    note. `resolve_provider` raises exactly then -- `auto` always resolves
+    -- and a run configured that way does not degrade, it refuses to
+    start. Saying so in seconds is this command's whole purpose.
+    """
+    from ln3d_pipeline import msa
+
+    try:
+        provider = msa.resolve_provider()
+    except msa.MsaError as exc:
+        report.problems.append(
+            f"{str(exc).splitlines()[0]} (run `ln3dp-doctor` for the remedy)"
+        )
+        return
+    report.msa_provider = provider.name
+    report.msa_runs_as_a_job = provider.needs_compute_node
+    report.msa_pairs_chains = provider.pairs_chains
 
 
 def _survey_structures(frame, report: CheckReport, sample: Optional[int],
@@ -380,6 +425,14 @@ def _summarise_survivors(frame, report: CheckReport) -> None:
             reasons[label] = reason
         else:
             backends[predictor.name] += count
+            # A protein or antibody ligand means two or more protein chains
+            # co-folded together, and pairing those chains' alignments is
+            # what multimer accuracy rests on. A docking backend is not
+            # counted: it consumes structures someone else folded and takes
+            # no alignment at all.
+            if (str(ligand_type) in PAIRED_LIGAND_TYPES
+                    and predictor.produces_structures_for_docking):
+                report.paired_complex_rows += count
     # A backend we can route to but cannot yet run takes down the whole run
     # at Stage B, because write_runner is called once per farm rather than
     # once per case. So this is a blocking problem, not a note: the point of
@@ -478,6 +531,33 @@ def render(report: CheckReport) -> List[str]:
             lines.append(f"  {count:>8}  {reason}")
             if examples:
                 lines.append(f"            e.g. {', '.join(examples)}")
+        lines.append("")
+
+    if report.would_run and report.msa_provider:
+        lines.append("Where alignments would come from")
+        where = (
+            "as its own Slurm job, with Stage B held behind it"
+            if report.msa_runs_as_a_job
+            else "inline on the login node"
+        )
+        lines.append(f"  {report.msa_provider}, running {where}")
+        # Not a problem and not a note: a number, in the same column as
+        # every other count, because it is a property of THIS input met
+        # with THIS deployment. The same provider is perfectly correct for
+        # an input with no complexes in it.
+        if not report.msa_pairs_chains and report.paired_complex_rows:
+            lines.append(
+                f"  {report.paired_complex_rows:>8}  multi-protein complexes would be "
+                f"paired from an alignment that carries no taxonomy"
+            )
+            lines.append(
+                "            chain pairing is what a complex's alignment is for; "
+                "a3m loses it"
+            )
+            lines.append(
+                "            set LN3DP_MSA_PROVIDER=colabfold for these, or accept "
+                "it knowingly"
+            )
         lines.append("")
 
     if report.would_run:

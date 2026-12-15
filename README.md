@@ -77,10 +77,10 @@ ln3dp-check 'mysql+pymysql://user@host/db' --sql-query extract.sql
 
 It reports how many pairs would be modelled, how many would be dropped and
 why (with example identifiers), which backend each ligand type routes to,
-and the sequence-length distribution that drives cost. It writes nothing and
-takes seconds, so an unfamiliar database can be checked before a run is
-started rather than after one has failed. Exits 0 if at least one pair would
-be modelled, 1 otherwise. `--ignore-ledger` counts pairs already settled in
+where this machine's alignments would come from, and the sequence-length
+distribution that drives cost. It writes nothing and takes seconds, so an
+unfamiliar database can be checked before a run is started rather than after
+one has failed. Exits 0 if at least one pair would be modelled, 1 otherwise. `--ignore-ledger` counts pairs already settled in
 previous runs as runnable; `--filtered-out FILE` writes the full drop list.
 
 It deliberately reuses Stage A's own parsing, type resolution and filter
@@ -512,12 +512,23 @@ Alliance cluster the ~578 GB of databases are already on CVMFS; elsewhere
 they come from <https://colabfold.mmseqs.com/>, with `LN3DP_MSA_DATABASES`
 pointing at them.
 
-Two caveats worth knowing before you switch, both reported by `ln3dp-doctor`:
-the local search **cannot run on a login node** (it wants many cores and a
-lot of memory, so the MSA stage becomes its own Slurm job), and it **cannot
-pair the chains of a complex** — it writes `.a3m`, which carries no taxonomy
-ids, and those are what multimer pairing uses. For single chains the two are
-equivalent; for a protein–protein complex they are not.
+Selecting it changes the **shape** of a run, and `bin/submit_pipeline.sh`
+handles that for you. Searching a 578 GB index wants many cores and a lot of
+memory, which is exactly what the Alliance asks people to keep off a login
+node — where ColabFold precompute runs, because it needs internet and almost
+no CPU. So with `mmseqs2` the MSA stage becomes its own Slurm job
+(`slurm/stage_msa_precompute.sh`), and **Stage B is held behind it** with
+`afterok`, rather than only the farm: Stage B reads the precompute failure
+log to decide which cases have no alignment, and running it early would
+submit those cases to fold with no MSA at all. Nothing about this is manual —
+the run is simply in the queue when the script exits, instead of partly done.
+
+One caveat to decide for yourself: a local search **cannot pair the chains of
+a complex**. It writes `.a3m`, which carries no taxonomy ids, and those are
+what multimer pairing uses. For single chains the two providers are
+equivalent; for a protein–protein complex they are not. `ln3dp-check` counts
+how many rows in *your* input that applies to, so it is a number rather than
+a caveat, and `ln3dp-doctor` reports it as `pairs_chains`.
 
 The default, `auto`, uses the local search only when every one of its
 requirements is met and the server otherwise. Naming `mmseqs2` explicitly
@@ -583,9 +594,18 @@ refuses a password file that others can read.
 A database goes through exactly the same canonicalisation and validation as a
 file, so a bad identifier or a missing column is caught the same way.
 
-Prints `{"run_id", "run_dir", "round_1_job_ids", "state_file"}` and returns
-immediately (after a short, blocking filtering stage) -- everything else
-runs unattended via chained SLURM job dependencies. Check progress with:
+Prints `{"run_id", "run_dir", "round_1_job_ids", "msa_job_id",
+"stage_b_job_id", "state_file"}` and returns immediately (after a short,
+blocking filtering stage) -- everything else runs unattended via chained
+SLURM job dependencies.
+
+Every key is always present. Which ones carry a value says how the run was
+shaped: with the ColabFold server, `round_1_job_ids` lists round 1's farm
+jobs and the two job-id fields are empty, because the MSA stage already ran
+on the login node. With a local MMseqs2 search it is the other way round --
+round 1's farm does not exist yet, since Stage B builds it once the MSA job
+finishes, so `round_1_job_ids` is empty and the farm's job ids appear in
+`orchestration_state.json` from that point on. Check progress with:
 
 ```sh
 bin/query_run_status.sh <run_id>
@@ -667,10 +687,15 @@ which are present.
    `patch_msa_references`) run from the login node, since compute nodes
    have no internet access. **Structure retrieval**
    (`ln3d_pipeline/retrieve.py`) runs here too, for the same reason — see
-   below.
+   below. With a local MMseqs2 search the constraint is the opposite one
+   (many cores, no network), so this step becomes its own Slurm job and
+   step 3 is held behind it — see "Where alignments come from".
 3. **Stage B** (`ln3d_pipeline/prepare_farm.py`) builds and submits a
    META-Farm batch-mode farm for round 1, excluding any protein whose MSA
-   failed to precompute (`msa_excluded_subdirs.csv`).
+   failed to precompute (`msa_excluded_subdirs.csv`), then chains Stage C
+   behind that farm's jobs. It knows their job ids, so it is the only thing
+   that can — which is what lets it run as a job itself when the MSA stage
+   did.
 4. **Stage C** (`ln3d_pipeline/orchestrate.py`) runs once round 1's
    farm finishes: classifies every case via
    `ln3d_pipeline.framework.farm_status` +
@@ -701,11 +726,14 @@ ln3d_pipeline/            filtering, schema, conformers, run_ledger, Stage A-D d
 ln3d_pipeline/config/     cluster_settings.py (the one file to edit for a
                           different account/resources/paths), retry_policy.py
 ln3d_pipeline/framework/  vendored Boltz-2 YAML generation + META-Farm layer
-slurm/                    sbatch templates for stages A/C/D/E
+slurm/                    sbatch templates for stages A/C/D/E, plus the MSA
+                          stage and Stage B for when a local search makes
+                          each of them a job
 bin/                      submit_pipeline.sh, query_run_status.sh
 external_trigger/         contract + stub client for the future DrugBank-watcher server
 examples/                 mini databases in four formats + the SQL extraction template
-scripts/                  migrate_legacy_run.py, cleanup_boltz_cache.py
+scripts/                  migrate_legacy_run.py, cleanup_boltz_cache.py,
+                          run_tests_without_boltz.py
 docs/                     environment.md, framework.md
 tests/                    parsers, schema, MSA, consolidation, Stage A-D smoke test
 ```
