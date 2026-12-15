@@ -26,6 +26,10 @@ cd "$SLURM_SUBMIT_DIR"
 
 # meta-farm is required here (not just at Stage B): this script may build
 # and submit the next retry round's farm via submit.run.
+# Pin this stage to the configuration the run started with, before
+# anything reads a setting. See slurm/pin_run_settings.sh.
+source slurm/pin_run_settings.sh "$@"
+
 # Captured first, then evaluated: `eval "$(cmd)"` discards cmd's exit
 # status, so a config file this cannot read would reach `module load
 # $MODULES` with nothing set and fail there instead, naming a variable

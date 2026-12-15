@@ -117,6 +117,18 @@ if [[ ! -f "$RUN_DIR/stage_a.SUCCESS" ]]; then
   exit 1
 fi
 
+# From here the run is pinned to the settings Stage A recorded. This covers
+# two things at once: the login-node work below, each piece of which is a
+# fresh process that would otherwise resolve settings again; and every job
+# submitted from here, since Slurm exports the submitting environment by
+# default, so the pin reaches Stage B, the farm, and the stages those chain
+# in turn. Each of those scripts also pins itself, for when one is run by
+# hand -- see slurm/pin_run_settings.sh for why any of this is needed.
+if [[ -f "$RUN_DIR/settings.toml" ]]; then
+  export LN3DP_CONFIG="$RUN_DIR/settings.toml"
+  echo "[submit_pipeline] settings pinned to $LN3DP_CONFIG" >&2
+fi
+
 # --- Structure provisioning (login node: needs internet, and must run
 # --- BEFORE MSA precompute so the folding cases it writes get alignments) ---
 #

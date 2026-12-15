@@ -33,6 +33,10 @@ set -euo pipefail
 # set by Slurm to wherever sbatch was invoked from (always the repo root).
 cd "$SLURM_SUBMIT_DIR"
 
+# Pin this stage to the configuration the run started with, before
+# anything reads a setting. See slurm/pin_run_settings.sh.
+source slurm/pin_run_settings.sh "$@"
+
 # Captured first, then evaluated: `eval "$(cmd)"` discards cmd's exit
 # status, so a config file this cannot read would reach `module load
 # $MODULES` with nothing set and fail there instead, naming a variable
