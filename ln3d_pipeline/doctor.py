@@ -85,19 +85,6 @@ def _display(value) -> str:
     return text if text else "(empty)"
 
 
-def _origin_short(resolved) -> str:
-    """Where a value came from, for a column rather than a sentence.
-
-    `Resolved.origin` names the file in full, which is right when it is said
-    once. Here it would be said on every row, so the file is named by its
-    own name and the full paths are the "reading" lines at the top of the
-    section.
-    """
-    if resolved.source is Source.FILE:
-        return f"config file ({resolved.path.name})"
-    return resolved.origin
-
-
 def _never_set(resolved) -> bool:
     """A placeholder still in use, and not accidentally correct."""
     if not resolved.unset:
@@ -154,7 +141,7 @@ def settings_report() -> Tuple[List[str], List[str], bool]:
     for resolved in sources.registry():
         value = _display(resolved.value)
         if resolved.source is not Source.DEFAULT:
-            chosen.append(("ok ", resolved.name, value, _origin_short(resolved)))
+            chosen.append(("ok ", resolved.name, value, resolved.origin_brief))
         elif _never_set(resolved):
             missing = f"nothing sets {resolved.key} or {resolved.env}"
             if resolved.name in EXISTS_IF_SET:

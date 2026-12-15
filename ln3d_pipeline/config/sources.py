@@ -168,6 +168,9 @@ class Resolved:
     placeholder: bool = False
     description: str = ""
     path: Optional[Path] = None
+    #: Kept so that `reload()` can resolve this setting again exactly as it
+    #: was declared, rather than losing an irregular conversion.
+    cast: Optional[Callable] = None
 
     @property
     def key(self) -> str:
@@ -176,12 +179,29 @@ class Resolved:
 
     @property
     def origin(self) -> str:
-        """Human-readable provenance, for `ln3dp-doctor` and `init`."""
+        """Human-readable provenance, naming the file in full.
+
+        Right when it is said once -- in a sentence, or about one setting.
+        """
         if self.source is Source.ENVIRONMENT:
             return f"environment ({self.env})"
         if self.source is Source.FILE:
             return f"config file ({self.path})"
         return "committed default"
+
+    @property
+    def origin_brief(self) -> str:
+        """The same, for a column or a trailing comment.
+
+        Said once per setting, a full path is noise and pushes everything
+        after it off the screen, so the file is named by its own name and
+        the full paths are given once by whatever is doing the listing.
+        One property rather than one per caller, because two renderings of
+        the same fact drift.
+        """
+        if self.source is Source.FILE:
+            return f"config file ({self.path.name})"
+        return self.origin
 
     @property
     def unset(self) -> bool:
@@ -368,7 +388,7 @@ class Settings:
         key = name.lower()
         variable = env or f"{ENV_PREFIX}{name}"
         common = dict(
-            name=name, default=default, env=variable,
+            name=name, default=default, env=variable, cast=cast,
             placeholder=placeholder, description=description,
         )
 
@@ -427,17 +447,32 @@ def current() -> Settings:
 
 
 def reload(paths: Optional[Sequence[Path]] = None) -> Settings:
-    """Re-read the files, and forget what has been registered.
+    """Re-read the files, and resolve every declared setting again.
 
-    For tests, and for `ln3dp init`, which has to see its own file after
-    writing it. The registry is cleared because it is rebuilt by re-importing
-    whichever module declares the settings -- a caller that reloads and does
-    not re-import is left with an empty registry, which `verify_keys` would
-    read as "every key in the file is unknown".
+    For tests, and for `ln3dp init`, which has to see the file it just
+    wrote. Each setting is re-resolved rather than forgotten: the registry
+    holds everything needed to resolve one again, and a caller who reloads
+    almost never wants an empty registry. Clearing it instead looked
+    tidier and was wrong -- `import cluster_settings` a second time is a
+    no-op, so nothing re-registers, and whatever reads the registry next
+    (`verify_keys`, `write_record`, doctor's report) finds no settings at
+    all and says so confidently.
+
+    What this does *not* update is the module-level constants in
+    cluster_settings, which were bound when it was imported. That is the
+    hazard its own docstring opens with, and the reason to run a fresh
+    process -- `ln3dp init` ends by running `ln3dp-doctor` as one.
     """
     global _SETTINGS
     _SETTINGS = Settings(paths)
+    declared = list(REGISTRY.values())
     REGISTRY.clear()
+    for previous in declared:
+        setting(
+            previous.name, previous.default, cast=previous.cast,
+            env=previous.env, placeholder=previous.placeholder,
+            description=previous.description,
+        )
     return _SETTINGS
 
 
@@ -520,19 +555,118 @@ def as_list(text: str) -> List[str]:
     return str(text).split()
 
 
-def to_toml(values: Dict[str, Any], header: str = "") -> str:
-    """Serialise a flat mapping, for `ln3dp init`.
+def to_toml(
+    values: Dict[str, Any],
+    header: str = "",
+    notes: Optional[Dict[str, str]] = None,
+) -> str:
+    """Serialise a flat mapping, for `ln3dp init` and the run record.
 
     Hand-rolled because the standard library reads TOML and does not write
     it, and because what has to be written here is small and flat: strings,
     integers, booleans and arrays of strings.
+
+    `notes` adds a trailing comment to a key, which is how the run record
+    carries each value's provenance without ceasing to be a config file --
+    TOML ignores what follows a `#`, so a file annotated this way reads
+    back as exactly the values it shows.
     """
     lines = [f"# {line}".rstrip() for line in header.splitlines()] if header else []
     if lines:
         lines.append("")
-    for key in sorted(values):
-        lines.append(f"{key.lower()} = {_render(values[key])}")
+
+    notes = notes or {}
+    rendered = {key.lower(): _render(values[key]) for key in values}
+    # Align the comments on the widest assignment that is not absurd, for
+    # the same reason ln3dp-doctor caps its value column: one 78-character
+    # CVMFS path should not push every other comment off the screen.
+    width = max(
+        (len(f"{key} = {text}") for key, text in rendered.items()
+         if len(f"{key} = {text}") <= COMMENT_COLUMN_CAP),
+        default=0,
+    )
+    for key in sorted(rendered):
+        assignment = f"{key} = {rendered[key]}"
+        note = notes.get(key)
+        lines.append(f"{assignment:<{width}}  # {note}" if note else assignment)
     return "\n".join(lines) + "\n"
+
+
+#: How far a value may push the provenance comments right in a written file.
+COMMENT_COLUMN_CAP = 48
+
+#: What the per-run record is called inside a run directory. Named here
+#: rather than in the stage that writes it, because reading it back is the
+#: point: `LN3DP_CONFIG=<run_dir>/settings.toml` re-runs a run.
+RUN_RECORD_FILENAME = "settings.toml"
+
+
+def as_config_values() -> Dict[str, Any]:
+    """Every declared setting as config-file keys and values.
+
+    The values are what this process resolved, whatever they came from, so
+    a file written from these restores this configuration rather than
+    describing it. Used by the per-run record, and by `ln3dp init` when it
+    offers to write out a complete file rather than a sparse one.
+    """
+    return {resolved.key: resolved.value for resolved in REGISTRY.values()}
+
+
+def provenance_notes() -> Dict[str, str]:
+    """Where each value came from, keyed for `to_toml(notes=...)`."""
+    return {resolved.key: resolved.origin_brief for resolved in REGISTRY.values()}
+
+
+def write_record(path: Path, title: str = "") -> Path:
+    """Write what this process resolved, as a file that can restore it.
+
+    A record rather than a log line, because the useful question months
+    later is not "what was the account" but "run that again". Since
+    `$LN3DP_CONFIG` replaces the ambient config files rather than merging
+    with them, pointing it at this file reproduces these values exactly,
+    on any machine and whatever the person running it keeps in their own
+    home directory.
+
+    Nothing secret can reach it: the database password is read straight
+    from the environment by `ln3d_pipeline.parsers` and is not a setting,
+    so it is not in the registry this is built from -- and `REFUSED_KEYS`
+    stops anyone putting it in a config file to begin with.
+    """
+    import socket
+    from datetime import datetime
+
+    read = files_in_use()
+    read_from = (
+        "".join(f"Read from {path}\n" for path in read)
+        if read else "No config file was read; the values below are the\n"
+                     "committed defaults, or came from the environment.\n"
+    )
+
+    subject = f" for {title}" if title else ""
+    header = (
+        f"Ln3DP settings{subject}\n"
+        f"Written {datetime.now().isoformat(timespec='seconds')} "
+        f"on {socket.gethostname()}.\n"
+        f"{read_from}"
+        f"\n"
+        f"Every setting this run resolved, and where each value came from.\n"
+        f"This file is itself a config file -- re-run with\n"
+        f"\n"
+        f"    export LN3DP_CONFIG={path}\n"
+        f"\n"
+        f"and every value below is restored, because LN3DP_CONFIG replaces\n"
+        f"the ambient config files rather than merging with them -- so what\n"
+        f"is in your own home directory cannot change the answer. A LN3DP_*\n"
+        f"variable exported in your shell still wins over this file, as it\n"
+        f"did when this was written; the comments say which values that was.\n"
+        f"\n"
+        f"No secret can appear here: the database password is read from\n"
+        f"LN3DP_DB_PASSWORD and is not a setting, so it is not among these.\n"
+    )
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(to_toml(as_config_values(), header=header,
+                            notes=provenance_notes()))
+    return path
 
 
 def _render(value: Any) -> str:

@@ -65,6 +65,42 @@ class PipelineSmokeTest(unittest.TestCase):
         self.assertTrue(any("longer than" in r for r in reasons))
         self.assertTrue(any("RDKit" in r for r in reasons))
 
+    def test_a_run_records_how_it_was_configured(self):
+        """Written as a config file, not a log line: the question asked of a
+        finished run is "do that again", and LN3DP_CONFIG replacing the
+        ambient files is what lets this answer it on another machine."""
+        import tomllib
+        from ln3d_pipeline.config import sources
+        from ln3d_pipeline.generate_yamls import run as stage_a_run
+
+        stage_a_run(self.run_dir, self.input_csv)
+
+        record = self.run_dir / sources.RUN_RECORD_FILENAME
+        self.assertTrue(record.exists())
+        values = tomllib.loads(record.read_text())
+        self.assertEqual(values["cpus_per_task"], cs.CPUS_PER_TASK)
+        self.assertEqual(values["slurm_account"], cs.SLURM_ACCOUNT)
+        self.assertIn(self.run_dir.name, record.read_text())
+
+    def test_the_record_survives_a_stage_that_fails(self):
+        """Written before the work rather than beside stage_a_stats.json at
+        the end, because "how was this configured" is asked when a run went
+        wrong, which is exactly when the end is never reached."""
+        from ln3d_pipeline.config import sources
+        from ln3d_pipeline.generate_yamls import run as stage_a_run
+
+        doomed = self.work / "all-too-long.csv"
+        with open(doomed, "w", newline="") as f:
+            writer = csv.writer(f)
+            writer.writerow(["UniProt ID", "Protein Sequence", "DrugBank ID", "Drug SMILES"])
+            writer.writerow(["P90000", "M" * 60, "DB90000", "CCO"])
+
+        with self.assertRaises(RuntimeError):
+            stage_a_run(self.run_dir, doomed)
+
+        self.assertTrue((self.run_dir / sources.RUN_RECORD_FILENAME).exists())
+        self.assertFalse((self.run_dir / "stage_a.SUCCESS").exists())
+
     def test_an_input_filtered_down_to_nothing_says_so(self):
         """`DataProcessor` defines __len__, so an empty frame is falsy and
         the old truthiness guard reported "Must call load_data() first" --
