@@ -101,6 +101,10 @@ dev = ["pytest>=8"]
 # is what stands in for "bundling" the external tools, which this project
 # deliberately does not do -- see ln3d_pipeline/doctor.py.
 ln3dp-doctor = "ln3d_pipeline.doctor:main"
+# Asks four questions and writes the config file, so that deploying this
+# somewhere new does not mean reading a settings module to work out which
+# four of its fifty values are about you.
+ln3dp-init = "ln3d_pipeline.initialize:main"
 ln3dp-check = "ln3d_pipeline.check:main"
 # Projects what a dataset will cost before committing to it. The half that
 # matters most needs no compute at all: "this run exceeds your file quota at
