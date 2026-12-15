@@ -40,12 +40,26 @@ Returns immediately (it only blocks through the short CPU-only filtering
 stage) with:
 
 ```json
-{"run_id": "...", "run_dir": "...", "round_1_job_ids": ["...", "..."], "state_file": "..."}
+{"run_id": "...", "run_dir": "...", "round_1_job_ids": ["...", "..."],
+ "msa_job_id": "", "stage_b_job_id": "", "state_file": "..."}
 ```
 
 Everything after that runs unattended on the cluster via chained SLURM job
 dependencies — no further interaction is needed until the run reaches a
 terminal state.
+
+Every key is always present, and which ones are populated says how the run
+was shaped. With the default ColabFold MSA server, alignments are computed
+inline before this returns, so `round_1_job_ids` lists round 1's farm jobs
+and both job-id fields are empty. With a local MMseqs2 search the MSA stage
+is itself a job and Stage B is held behind it, so round 1's farm does not
+exist yet: `round_1_job_ids` is empty and `msa_job_id`/`stage_b_job_id`
+carry the two jobs that will create it.
+
+**A caller should therefore not treat an empty `round_1_job_ids` as a
+failure.** Poll `bin/query_run_status.sh` or read `state_file`, which carries
+every round's job ids as they are submitted. The command above is the
+contract; the job ids are a convenience.
 
 ### 2. Check status / pull results
 

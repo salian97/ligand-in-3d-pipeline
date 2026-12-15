@@ -160,8 +160,10 @@ Two things to know before selecting it:
 - **It cannot run on a login node.** Searching a 578 GB index wants many
   cores and a lot of memory. ColabFold precompute runs on a login node
   because it needs internet and almost no CPU; the local search needs the
-  opposite, so selecting it means the MSA stage has to become its own
-  Slurm job.
+  opposite, so selecting it makes the MSA stage its own Slurm job
+  (`slurm/stage_msa_precompute.sh`), with Stage B held behind it. That is
+  automatic — `bin/submit_pipeline.sh` asks the provider where it must run
+  and submits accordingly — but it is what the next table is for.
 - **It cannot pair the chains of a complex.** A local search writes `.a3m`,
   which carries no taxonomy ids, and those are what drive multimer pairing
   (`parse_a3m` is called with `taxonomy=None`). Equivalent for a single
@@ -171,6 +173,38 @@ Two things to know before selecting it:
 On an Alliance cluster the databases are already on CVMFS and need no
 download. Elsewhere, fetch them from <https://colabfold.mmseqs.com/> and
 point `LN3DP_MSA_DATABASES` at them.
+
+#### The MSA job
+
+Only read when the selected provider needs a compute node, which today means
+`mmseqs2`. The ColabFold path ignores all of these.
+
+| Variable | Default | Effect |
+|---|---|---|
+| `LN3DP_MSA_MODULES` | `mmseqs2` | Modules the MSA job loads on top of `MODULES` |
+| `LN3DP_RUNTIME_STAGE_MSA` | `12:00:00` | Walltime for the MSA job |
+| `LN3DP_MSA_JOB_CPUS` | `16` | Cores for `colabfold_search` |
+| `LN3DP_MSA_JOB_MEM` | `128G` | Memory for it |
+| `LN3DP_RUNTIME_STAGE_B` | `0:30:00` | Walltime for Stage B, on the occasions it is a job rather than a login-node step |
+
+`mmseqs` is a binary on `PATH`, not a wheel, so `colabfold_search` cannot
+find it without the module — set `LN3DP_MSA_MODULES=""` on a site with no
+module system and put `mmseqs` on `PATH` yourself.
+
+The three resource values are **starting points, not measurements**. The
+right walltime depends entirely on how many distinct sequences a run has
+(400,000 is a different job from 3,000), and memory mostly buys speed rather
+than correctness, since `colabfold_search` is happiest with the index in page
+cache. Watch the first real run and adjust; the Alliance user portal reports
+what a job actually used.
+
+The MSA job's exit code carries a distinction the rest of the chain depends
+on: **1** means some sequences have no alignment, which is a normal partial
+outcome — Stage B excludes exactly those cases and Stage D reports them per
+pair as `FAILED_MSA_PRECOMPUTE` — while **2 or more** means the stage could
+not run at all. Only the second fails the job, and that is why Stage B is
+held behind it with `afterok` rather than `afterany`: a farm built against an
+empty cache would fold every case with no alignment rather than fail.
 
 ### Optional backends
 
