@@ -21,6 +21,7 @@ import argparse
 import sys
 from typing import List, Tuple
 
+from ln3d_pipeline import msa
 from ln3d_pipeline.connectors import all_connectors, distribution_version
 
 #: Packages the pipeline needs for any run at all. Mirrors the `dependencies`
@@ -91,6 +92,41 @@ def report() -> Tuple[List[str], bool]:
         lines += _render(connector_rows)
     else:
         lines.append("  (none registered)")
+    lines.append("")
+
+    lines.append("Where alignments come from")
+    msa_rows = []
+    for state in msa.availability_report():
+        msa_rows.append((state.name, state.detail, state.status, state.installed))
+        if not state.installed and state.remedy:
+            remedies.append((state.name, state.remedy))
+    # A provider missing is normal -- the local search needs 578 GB of
+    # databases and almost no deployment has them, which is exactly why
+    # ColabFold is the default. What is *not* normal is the configured
+    # provider being unusable, because that stops a run rather than
+    # degrading it, so only that marks the report incomplete.
+    trailing: List[str] = []
+    try:
+        selected = msa.resolve_provider()
+    except msa.MsaError as exc:
+        complete = False
+        first, *rest = str(exc).splitlines()
+        msa_rows.append(("selected", first, "FAILED", False))
+        trailing = [f"      {line.strip()}" for line in rest if line.strip()]
+    else:
+        msa_rows.append((
+            "selected",
+            f"writes .{selected.output_format}; "
+            + ("pairs chains of a complex"
+               if selected.pairs_chains
+               else "cannot pair chains of a complex (a3m carries no taxonomy)")
+            + "; runs "
+            + ("as its own Slurm job, which Stage B waits for"
+               if selected.needs_compute_node else "inline on the login node"),
+            selected.name,
+            True,
+        ))
+    lines += _render(msa_rows) + trailing
     lines.append("")
 
     lines.append("Optional features")
