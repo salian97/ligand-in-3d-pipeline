@@ -79,7 +79,12 @@ fi
 # python3 here deliberately, not the venv's python: nothing before the
 # module load below needs the framework or its dependencies, only the
 # stdlib, and the venv/modules aren't loaded yet at this point.
-eval "$(python3 -m ln3d_pipeline.print_settings)"
+# Captured first, then evaluated: `eval "$(cmd)"` discards cmd's exit
+# status, so a config file this cannot read would reach `module load
+# $MODULES` with nothing set and fail there instead, naming a variable
+# rather than the file. Python has already said what is wrong on stderr.
+SETTINGS="$(python3 -m ln3d_pipeline.print_settings)" || exit 1
+eval "$SETTINGS"
 MAX_ROUNDS="${MAX_ROUNDS:-$DEFAULT_MAX_ROUNDS}"
 
 # An empty provider name means one was named explicitly and is not usable
@@ -122,7 +127,12 @@ fi
 #
 # A no-op unless some row routes to a docking backend, so it costs nothing
 # for an ordinary run.
-module load $MODULES
+# Empty on a site with no module system, where MODULES is set to "" and
+# the environment is whatever the caller already has. Unguarded, `module
+# load` with no arguments fails and takes the whole script with it.
+if [[ -n "${MODULES:-}" ]]; then
+  module load $MODULES
+fi
 source "$VENV_PATH/bin/activate"
 
 python -m ln3d_pipeline.structure_provision --run-dir "$RUN_DIR" || \

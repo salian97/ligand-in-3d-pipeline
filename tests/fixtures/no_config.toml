@@ -1,0 +1,6 @@
+# Deliberately empty.
+#
+# tests/__init__.py points LN3DP_CONFIG at this file, which replaces the
+# ambient config files rather than merging with them, so the suite reads the
+# committed defaults and not whatever the person running it happens to have
+# in ~/.config/ln3dp/config.toml. A file of only comments parses to no keys.
