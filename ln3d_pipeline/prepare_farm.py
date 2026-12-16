@@ -1,51 +1,35 @@
 """
 Stage B driver (also reused by Stage C to build each retry round): build a
-META-Farm `boltz2_farm/` directory in batch mode (one case = one YAML-chunk
-subdirectory) for a given set of cases, and submit it.
+farm directory in batch mode (one case = one YAML-chunk subdirectory) for a
+given set of cases, and submit it.
 
-NOTE on submit_farm(): this calls META-Farm's own `submit.run N` (META
-mode) rather than driving `sbatch` directly, since submit.run's dynamic
-workload-balancing and per-metajob STATUSES/OUTPUT/MISC bookkeeping is real,
-non-trivial behavior this project should not reimplement. Per this
-project's plan, submit.run's exact stdout/MISC output on this cluster
-("Nibi") has not yet been empirically verified — job-id extraction below is
-a best-effort reading of MISC/jobids falling back to stdout parsing. Verify
-both against a small real test farm before relying on this for a production
-run; if job-id capture proves unreliable, the fallback is to drive `sbatch`
-directly against job_script.sh (see the plan's verification notes) — not
-implemented here since it isn't needed unless submit.run's approach fails
-in practice.
+A farm is built in two halves that vary independently. The predictor
+writes `table.dat`'s runner, `single_case.sh` -- what happens to each case.
+The executor (`ln3d_pipeline.executors`) writes whatever launches the
+cases -- META-Farm's `job_script.sh` and `config.h`, a Slurm array script,
+or nothing at all for a process pool -- and then submits them.
 """
 
 import argparse
 import csv
 import json
-import re
-import subprocess
 from pathlib import Path
 from typing import Dict, List, Optional
 
+from ln3d_pipeline import executors
 from ln3d_pipeline.connectors import PREDICTORS
-from ln3d_pipeline.connectors.base import FarmResources
-from ln3d_pipeline.framework.meta_farm_integration import MetaFarmIntegration
-from ln3d_pipeline.slurm_utils import submit_sbatch
 
 from ln3d_pipeline.config.cluster_settings import (
-    MAIL_TYPE,
     MAIL_USER,
     MATERIALIZE_INPUTS,
-    MODULES,
     OUTPUT_FORMAT,
     PROJECT_ROOT,
     QUOTA_GUARD_THRESHOLD_PCT,
     RUNTIME_STAGE_C,
     SLURM_ACCOUNT,
-    VENV_PATH,
 )
 
 STAGE_C_SCRIPT = PROJECT_ROOT / "slurm" / "stage_c_orchestrate.sh"
-
-_JOBID_RE = re.compile(r"Submitted batch job (\d+)")
 
 
 def write_table_dat(
@@ -86,62 +70,13 @@ def write_table_dat(
     return len(subdir_names)
 
 
-def write_job_script(path: Path, resources: FarmResources,
-                    dependency: Optional[str] = None) -> None:
-    """
-    Write job_script.sh with the full SBATCH/module/venv setup this pipeline
-    needs. Deliberately not built on
-    MetaFarmIntegration.create_sample_job_script, which only generates the
-    generic task.run boilerplate with no concept of GPU requests, modules,
-    or a project venv — those were hand-added in every script in the old
-    03-06-2026-boltz2-run and are centralized here instead.
-
-    Resources come from the backend rather than from globals, because they
-    differ in kind: Boltz-2 wants a GPU, HADDOCK3 is CPU-parallel. A CPU
-    backend gets **no** --gpus-per-node directive at all; an empty or zero
-    one is a submission error, not a way of asking for nothing.
-
-    The venv sourced here is always the PROJECT's, even for a backend that
-    lives in its own. The job runs this pipeline's orchestration and
-    consolidation code; the backend's own environment is entered by the
-    runner script, per-command.
-
-    `dependency` is a raw Slurm dependency expression such as
-    `afterok:123:124`. It exists for one case and it is structural rather
-    than cosmetic: HADDOCK3 docks coordinates that a **GPU** farm produces,
-    and a CPU docking farm cannot fold them itself. Holding the docking farm
-    behind the folding farm is what lets the two run with the resources each
-    actually needs. `afterok` rather than `afterany` deliberately -- docking
-    against structures that were never written is not a degraded run, it is
-    a meaningless one.
-    """
-    module_lines = "".join(f"module load {m}\n" for m in MODULES)
-    gpu_line = f"#SBATCH --gpus-per-node={resources.gpu_spec}\n" if resources.gpu_spec else ""
-    dependency_line = f"#SBATCH --dependency={dependency}\n" if dependency else ""
-    content = f"""#!/bin/bash
-#SBATCH -A {SLURM_ACCOUNT}
-#SBATCH -t {resources.runtime}
-{dependency_line}{gpu_line}#SBATCH --cpus-per-task={resources.cpus_per_task}
-#SBATCH --mem={resources.mem}
-#SBATCH --mail-user={MAIL_USER}
-#SBATCH --mail-type={MAIL_TYPE}
-
-{module_lines}source {VENV_PATH}/bin/activate
-
-task.run
-"""
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(content)
-    path.chmod(0o755)
-
-
 def build_farm(
     farm_dir: Path,
     yaml_root: Path,
     out_dir: Path,
     *,
     predictor=None,
+    executor=None,
     subdir_names: Optional[List[str]] = None,
     mem: Optional[str] = None,
     dependency: Optional[str] = None,
@@ -149,13 +84,17 @@ def build_farm(
     materialize_inputs: Optional[bool] = None,
 ) -> int:
     """
-    Build a complete farm directory (table.dat, single_case.sh,
-    job_script.sh, config.h) for the given YAML-chunk subdirectories under
-    yaml_root (all of them, if subdir_names is None).
+    Build a complete farm directory -- table.dat and single_case.sh, plus
+    whatever the executor launches them with -- for the given YAML-chunk
+    subdirectories under yaml_root (all of them, if subdir_names is None).
 
-    `predictor` is the backend this farm runs; it supplies the scheduler
-    resources and, in time, the runner script. Defaults to Boltz-2 so
-    existing callers and tests keep working unchanged.
+    `predictor` is the backend this farm runs; it supplies the resources
+    and the runner script. Defaults to Boltz-2 so existing callers and tests
+    keep working unchanged.
+
+    `executor` is how the cases will be run; it writes its own launcher.
+    Defaults to META-Farm, which is what every farm was before executors
+    existed. Stage B and Stage C always pass the run's own.
 
     `mem` overrides the backend's memory request, which is how Stage C builds
     the bumped-memory retry round.
@@ -197,49 +136,10 @@ def build_farm(
         output_format=output_format,
         materialize_run_dir=str(Path(yaml_root).parent) if materialize_inputs else None,
     )
-    write_job_script(farm_dir / "job_script.sh", resources, dependency=dependency)
-    MetaFarmIntegration.create_config_h(
-        output_path=str(farm_dir / "config.h"),
-        whole_node=False,
-        njobs_max=998,
-    )
+    if executor is None:
+        executor = executors.get("metafarm")
+    executor.prepare(farm_dir, resources, dependency=dependency)
     return n_cases
-
-
-def submit_farm(farm_dir: Path, n_cases: int) -> List[str]:
-    """
-    Submit a prepared farm directory via META-Farm's `submit.run N` (META
-    mode), requesting one metajob per case up to the per-user job-count
-    cap (matching config.h's njobs_max=998, and the pattern used in the
-    original hand-run 03-06-2026-boltz2-run farm).
-
-    Returns the list of submitted SLURM job ids (one per metajob), for use
-    in `sbatch --dependency=afterany:<id1>:<id2>:...`.
-    """
-    farm_dir = Path(farm_dir)
-    n_metajobs = min(n_cases, 998)
-
-    result = subprocess.run(
-        ["submit.run", str(n_metajobs)],
-        cwd=farm_dir,
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-
-    jobids_file = farm_dir / "MISC" / "jobids"
-    if jobids_file.exists():
-        job_ids = [line.strip() for line in jobids_file.read_text().splitlines() if line.strip()]
-        if job_ids:
-            return job_ids
-
-    job_ids = _JOBID_RE.findall(result.stdout)
-    if not job_ids:
-        raise RuntimeError(
-            "Could not determine submitted job id(s) from either MISC/jobids "
-            f"or submit.run's stdout.\nstdout:\n{result.stdout}\nstderr:\n{result.stderr}"
-        )
-    return job_ids
 
 
 def _read_subdirectory_key(run_dir: Path) -> Dict[str, str]:
@@ -345,6 +245,14 @@ def main() -> None:
     run_dir = Path(args.run_dir)
     yaml_root = run_dir / "yamls"
 
+    # Resolved once, here, and recorded with the run: every retry round
+    # reads it back from orchestration_state.json instead of resolving
+    # again, so a run cannot change executor halfway through.
+    try:
+        executor = executors.resolve()
+    except executors.ExecutorError as exc:
+        raise SystemExit(str(exc))
+
     excluded = set(gate_msa_failures(run_dir))
     # From subdirectory_key.csv, not from listing yamls/. Stage A is the
     # authority on which batches exist, and a run that materialises its
@@ -398,10 +306,10 @@ def main() -> None:
             dependency = "afterok:" + ":".join(job_ids)
         n_cases = build_farm(
             farm_dir, yaml_root, backend_output_dir(run_dir, backend),
-            predictor=predictor, subdir_names=by_backend[backend],
-            dependency=dependency,
+            predictor=predictor, executor=executor,
+            subdir_names=by_backend[backend], dependency=dependency,
         )
-        ids = submit_farm(farm_dir, n_cases)
+        ids = executor.submit(farm_dir, n_cases)
 
         farm_dirs.append(str(farm_dir))
         job_ids.extend(ids)
@@ -412,7 +320,8 @@ def main() -> None:
             "dependency": dependency or "",
         }
 
-    state = state_mod.init(run_dir, run_id=run_dir.name, max_rounds=args.max_rounds)
+    state = state_mod.init(run_dir, run_id=run_dir.name, max_rounds=args.max_rounds,
+                           executor=executor.name)
     state_mod.append_round(
         run_dir, state, round_num=1, farm_dirs=farm_dirs, job_ids=job_ids,
         n_cases=n_cases_total,
@@ -426,11 +335,11 @@ def main() -> None:
     # identical to what bin/submit_pipeline.sh did when it owned this call.
     stage_c_job_id = ""
     if args.chain_stage_c:
-        stage_c_job_id = submit_sbatch(
+        stage_c_job_id = executor.chain(
             STAGE_C_SCRIPT,
             ["--run-dir", str(run_dir), "--round", "1",
              "--max-rounds", str(args.max_rounds)],
-            dependency_job_ids=job_ids,
+            after=job_ids,
             dependency_type="afterany",
             sbatch_overrides=[
                 "-A", SLURM_ACCOUNT, "--mail-user", MAIL_USER,
@@ -442,6 +351,7 @@ def main() -> None:
         "farms": per_backend, "n_cases": n_cases_total, "job_ids": job_ids,
         "n_excluded_msa_failures": len(excluded),
         "stage_c_job_id": stage_c_job_id,
+        "executor": executor.name,
     }))
 
 

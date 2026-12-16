@@ -46,16 +46,22 @@ class ChainStageCTest(unittest.TestCase):
 
     def _run_stage_b(self, *extra_args):
         from ln3d_pipeline import prepare_farm
+        from ln3d_pipeline.config import cluster_settings
+        from ln3d_pipeline.executors import base as executor_base
+        from ln3d_pipeline.executors.metafarm import MetaFarmExecutor
 
         argv = [
             "prepare_farm", "--run-dir", str(self.run_dir), "--max-rounds", "4",
             *extra_args,
         ]
+        # Patched underneath the executor rather than around it, so the path
+        # from Stage B through Executor.chain to sbatch is the real one.
         with mock.patch.object(sys, "argv", argv), \
+                mock.patch.object(cluster_settings, "EXECUTOR", "metafarm"), \
                 mock.patch.object(prepare_farm, "build_farm", return_value=2), \
-                mock.patch.object(prepare_farm, "submit_farm",
+                mock.patch.object(MetaFarmExecutor, "submit",
                                   return_value=["4001", "4002"]), \
-                mock.patch.object(prepare_farm, "submit_sbatch",
+                mock.patch.object(executor_base, "submit_sbatch",
                                   return_value="4100") as submit, \
                 mock.patch("sys.stdout.write"):
             printed = []

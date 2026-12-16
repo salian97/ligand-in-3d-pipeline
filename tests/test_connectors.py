@@ -222,7 +222,7 @@ class RegistryTest(unittest.TestCase):
         """An empty or zero --gpus-per-node is a submission error, so a CPU
         backend must have no such directive at all -- and asking for a GPU it
         never uses would queue HADDOCK3 behind GPU work and idle the card."""
-        from ln3d_pipeline.prepare_farm import write_job_script
+        from ln3d_pipeline.executors.metafarm import write_job_script
 
         with TemporaryDirectory() as tmp:
             boltz_script = Path(tmp) / "boltz.sh"
@@ -768,7 +768,7 @@ class FarmDependencyTest(unittest.TestCase):
 
     def test_a_dependency_becomes_an_sbatch_directive(self):
         from tempfile import TemporaryDirectory
-        from ln3d_pipeline.prepare_farm import write_job_script
+        from ln3d_pipeline.executors.metafarm import write_job_script
 
         with TemporaryDirectory() as tmp:
             path = Path(tmp) / "job_script.sh"
@@ -780,7 +780,7 @@ class FarmDependencyTest(unittest.TestCase):
         """An empty --dependency is a submission error, not a way of asking
         for nothing -- the same trap as an empty --gpus-per-node."""
         from tempfile import TemporaryDirectory
-        from ln3d_pipeline.prepare_farm import write_job_script
+        from ln3d_pipeline.executors.metafarm import write_job_script
 
         with TemporaryDirectory() as tmp:
             path = Path(tmp) / "job_script.sh"
@@ -793,7 +793,7 @@ class FarmDependencyTest(unittest.TestCase):
         so a dependency emitted after `module load` would be ignored and the
         docking farm would start before any structure existed."""
         from tempfile import TemporaryDirectory
-        from ln3d_pipeline.prepare_farm import write_job_script
+        from ln3d_pipeline.executors.metafarm import write_job_script
 
         with TemporaryDirectory() as tmp:
             path = Path(tmp) / "job_script.sh"

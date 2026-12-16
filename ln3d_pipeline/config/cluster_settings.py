@@ -62,6 +62,15 @@ MAIL_TYPE = setting(
     "MAIL_TYPE", "ALL",
     description="Any sbatch --mail-type value; NONE to silence")
 
+# --- Execution (ln3d_pipeline.executors) ---
+# How a farm's cases are fanned out -- independent of which tool runs each
+# one. "auto" takes the most capable option this machine has, in the order
+# executors.AUTO_ORDER states. A run records what it resolved, so its retry
+# rounds use the same executor whatever this says by then.
+EXECUTOR = setting(
+    "EXECUTOR", "auto",
+    description='How farm cases are run: "auto" or "metafarm"')
+
 # The committed values are sized for a production run of full-length
 # targets. A small test asking for 14 cores and 250 GB queues behind work
 # that needs them, for no benefit -- and the Alliance asks that a job

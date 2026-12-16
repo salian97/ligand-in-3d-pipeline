@@ -41,6 +41,8 @@ EXPECTED = {
     "SLURM_ACCOUNT": "your-slurm-account",
     "MAIL_USER": "you@example.com",
     "MAIL_TYPE": "ALL",
+    # -- Execution --
+    "EXECUTOR": "auto",
     "GPU_SPEC": "h100:1",
     "CPUS_PER_TASK": 14,
     "MEM_PER_TASK": "250G",

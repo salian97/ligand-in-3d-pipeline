@@ -35,10 +35,10 @@ from ln3d_pipeline.config.cluster_settings import (
     SLURM_ACCOUNT,
 )
 from ln3d_pipeline.config.retry_policy import Decision, decide
+from ln3d_pipeline import executors
 from ln3d_pipeline import orchestration_state as state_mod
-from ln3d_pipeline.prepare_farm import build_farm, submit_farm
+from ln3d_pipeline.prepare_farm import build_farm
 from ln3d_pipeline.schema import pairs_in_subdir, parse_case_stem
-from ln3d_pipeline.slurm_utils import submit_sbatch
 
 STAGE_D_SCRIPT = PROJECT_ROOT / "slurm" / "stage_d_consolidate.sh"
 STAGE_C_SCRIPT = PROJECT_ROOT / "slurm" / "stage_c_orchestrate.sh"
@@ -217,6 +217,10 @@ def _permanent_fail_entries(
 def run(run_dir: Path, round_num: int, max_rounds: int) -> None:
     run_dir = Path(run_dir)
     state = state_mod.load(run_dir)
+    # The run's own executor, recorded by Stage B -- never the setting,
+    # which may have changed since, and never `auto`, which may resolve
+    # differently on the node this job landed on.
+    executor = executors.get(state_mod.executor_name(state))
 
     round_entry = state["rounds"][round_num - 1]
     farm_dirs = round_entry["farm_dirs"]
@@ -255,11 +259,11 @@ def run(run_dir: Path, round_num: int, max_rounds: int) -> None:
     if not retry_cases and not retry_bumped_cases:
         final_status = "DONE_WITH_FAILURES" if state["permanent_fails"] else "DONE"
         state_mod.finalize(run_dir, state, final_status=final_status)
-        submit_sbatch(
+        print(f"Round {round_num}: no cases left to retry. final_status={final_status}")
+        executor.chain(
             STAGE_D_SCRIPT, ["--run-dir", str(run_dir)],
             sbatch_overrides=_COMMON_SBATCH_OVERRIDES + ["-t", RUNTIME_STAGE_D],
         )
-        print(f"Round {round_num}: no cases left to retry. final_status={final_status}")
         return
 
     if round_num >= max_rounds:
@@ -272,12 +276,12 @@ def run(run_dir: Path, round_num: int, max_rounds: int) -> None:
         )
         state_mod.record_permanent_fails(run_dir, state, entries)
         state_mod.finalize(run_dir, state, final_status="MAX_ROUNDS_REACHED")
-        submit_sbatch(
+        print(f"Round {round_num}: max_rounds ({max_rounds}) reached, "
+              f"{len(retry_cases) + len(retry_bumped_cases)} cases relabeled PERMANENT_FAIL_MAX_ROUNDS.")
+        executor.chain(
             STAGE_D_SCRIPT, ["--run-dir", str(run_dir)],
             sbatch_overrides=_COMMON_SBATCH_OVERRIDES + ["-t", RUNTIME_STAGE_D],
         )
-        print(f"Round {round_num}: max_rounds ({max_rounds}) reached, "
-              f"{len(retry_cases) + len(retry_bumped_cases)} cases relabeled PERMANENT_FAIL_MAX_ROUNDS.")
         return
 
     next_round = round_num + 1
@@ -302,18 +306,20 @@ def run(run_dir: Path, round_num: int, max_rounds: int) -> None:
     # straight into the affinity crash that filtering exists to prevent.
     if retry_subdirs:
         farm_dir = run_dir / f"round_{next_round}" / "boltz2_farm_standard"
-        n_cases = build_farm(farm_dir, yaml_root, out_dir, subdir_names=retry_subdirs,
+        n_cases = build_farm(farm_dir, yaml_root, out_dir, executor=executor,
+                             subdir_names=retry_subdirs,
                              mem=MEM_PER_TASK, materialize_inputs=False)
-        next_job_ids.extend(submit_farm(farm_dir, n_cases))
+        next_job_ids.extend(executor.submit(farm_dir, n_cases))
         next_farm_dirs.append(str(farm_dir))
 
     if retry_bumped_subdirs:
         farm_dir = run_dir / f"round_{next_round}" / "boltz2_farm_oom_retry"
         n_cases = build_farm(
-            farm_dir, yaml_root, out_dir, subdir_names=retry_bumped_subdirs,
+            farm_dir, yaml_root, out_dir, executor=executor,
+            subdir_names=retry_bumped_subdirs,
             mem=MEM_PER_TASK_OOM_RETRY, materialize_inputs=False,
         )
-        next_job_ids.extend(submit_farm(farm_dir, n_cases))
+        next_job_ids.extend(executor.submit(farm_dir, n_cases))
         next_farm_dirs.append(str(farm_dir))
 
     state_mod.append_round(
@@ -325,14 +331,14 @@ def run(run_dir: Path, round_num: int, max_rounds: int) -> None:
         oom_retry_subdirs=retry_bumped_subdirs,
     )
 
-    submit_sbatch(
-        STAGE_C_SCRIPT,
-        ["--run-dir", str(run_dir), "--round", str(next_round), "--max-rounds", str(max_rounds)],
-        dependency_job_ids=next_job_ids,
-        sbatch_overrides=_COMMON_SBATCH_OVERRIDES + ["-t", RUNTIME_STAGE_C],
-    )
     print(f"Round {round_num}: {len(retry_subdirs)} standard retries, "
           f"{len(retry_bumped_subdirs)} OOM-bumped-memory retries submitted as round {next_round}.")
+    executor.chain(
+        STAGE_C_SCRIPT,
+        ["--run-dir", str(run_dir), "--round", str(next_round), "--max-rounds", str(max_rounds)],
+        after=next_job_ids,
+        sbatch_overrides=_COMMON_SBATCH_OVERRIDES + ["-t", RUNTIME_STAGE_C],
+    )
 
 
 def main() -> None:

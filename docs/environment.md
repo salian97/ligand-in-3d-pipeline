@@ -204,6 +204,20 @@ work that genuinely needs it, for no benefit.
 Note that Slurm reads `G` as 1024 MB, not 1000 MB, so `64G` is 65536 MB. It
 says so in a `sbatch: NOTE:` line that is easy to skim past.
 
+### How cases are run
+
+Which tool runs a case and how cases are fanned out are separate choices.
+The first follows from the input (see `ln3dp-check`); this is the second.
+`ln3dp-doctor` shows what `auto` picks here and why.
+
+| Variable | Default | Effect |
+|---|---|---|
+| `LN3DP_EXECUTOR` | `auto` | `metafarm` (META-Farm's `submit.run`, Alliance clusters). `auto` picks the first that works here |
+
+A run records the executor it resolved in `orchestration_state.json`, and its
+retry rounds read it from there, so changing this mid-run affects only the
+next run.
+
 ### Scale: where files go
 
 Both default to off, and a run large enough to need one needs both. See
