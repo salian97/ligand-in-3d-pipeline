@@ -212,7 +212,9 @@ The first follows from the input (see `ln3dp-check`); this is the second.
 
 | Variable | Default | Effect |
 |---|---|---|
-| `LN3DP_EXECUTOR` | `auto` | `metafarm` (META-Farm's `submit.run`, Alliance clusters). `auto` picks the first that works here |
+| `LN3DP_EXECUTOR` | `auto` | `metafarm` (META-Farm's `submit.run`, Alliance clusters) or `slurm` (a plain `sbatch --array`, any Slurm cluster). `auto` picks the first that works here, in that order |
+| `LN3DP_MAX_FARM_JOBS` | `998` | Most array tasks one farm queues. Slurm counts each as a job; Alliance allows 1,000 per account. Above it, each task runs several batches in turn |
+| `LN3DP_ARRAY_CONCURRENCY` | `0` | `slurm` only: at most this many of a farm's tasks at once (`--array=1-N%C`). `0` is no limit. Peak file count grows with this, not with run size |
 
 A run records the executor it resolved in `orchestration_state.json`, and its
 retry rounds read it from there, so changing this mid-run affects only the

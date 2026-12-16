@@ -43,6 +43,8 @@ EXPECTED = {
     "MAIL_TYPE": "ALL",
     # -- Execution --
     "EXECUTOR": "auto",
+    "MAX_FARM_JOBS": 998,
+    "ARRAY_CONCURRENCY": 0,
     "GPU_SPEC": "h100:1",
     "CPUS_PER_TASK": 14,
     "MEM_PER_TASK": "250G",

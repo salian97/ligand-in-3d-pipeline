@@ -69,7 +69,25 @@ MAIL_TYPE = setting(
 # rounds use the same executor whatever this says by then.
 EXECUTOR = setting(
     "EXECUTOR", "auto",
-    description='How farm cases are run: "auto" or "metafarm"')
+    description='How farm cases are run: "auto", "metafarm" or "slurm"')
+
+# How many jobs one farm may queue. Slurm counts every array task as a job,
+# and Alliance clusters allow 1,000 queued per account; 998 leaves room for
+# the Stage C job that queues behind the farm. Both Slurm executors respect
+# it -- META-Farm as its NJOBS_MAX, the plain array by running several
+# batches per task once a farm has more batches than this.
+MAX_FARM_JOBS = setting(
+    "MAX_FARM_JOBS", 998,
+    description="Most array tasks one farm queues; Slurm counts each as a job")
+
+# At most this many of a farm's array tasks run at once (sbatch's
+# --array=1-N%C); 0 means no limit. Plain Slurm executor only -- META-Farm
+# builds the --array argument itself. Worth setting to share a group
+# allocation politely, and because a run's peak file count grows with how
+# many batches are in flight at once, not with how many there are.
+ARRAY_CONCURRENCY = setting(
+    "ARRAY_CONCURRENCY", 0,
+    description="Array tasks of one farm running at once; 0 for no limit (slurm executor)")
 
 # The committed values are sized for a production run of full-length
 # targets. A small test asking for 14 cores and 250 GB queues behind work
@@ -85,7 +103,7 @@ MEM_PER_TASK_OOM_RETRY = setting(
     description="Memory for the one OOM-triggered retry round")
 
 RUNTIME_STAGE_A = setting("RUNTIME_STAGE_A", "0:30:00")   # filtering + YAML generation (CPU-only)
-RUNTIME_FARM_JOB = setting("RUNTIME_FARM_JOB", "2:00:00")  # per META-Farm metajob
+RUNTIME_FARM_JOB = setting("RUNTIME_FARM_JOB", "2:00:00")  # per farm job: a metajob or an array task
 RUNTIME_STAGE_C = setting("RUNTIME_STAGE_C", "0:10:00")   # orchestrator: status check + next-round submission, no GPU work itself
 RUNTIME_STAGE_D = setting("RUNTIME_STAGE_D", "1:00:00")   # consolidation + QA report
 RUNTIME_STAGE_E = setting("RUNTIME_STAGE_E", "0:30:00")   # upload stage

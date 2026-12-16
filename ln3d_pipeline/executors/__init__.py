@@ -22,16 +22,20 @@ from typing import Dict, List, Optional
 
 from ln3d_pipeline.executors.base import Executor, ExecutorError
 from ln3d_pipeline.executors.metafarm import MetaFarmExecutor
+from ln3d_pipeline.executors.slurm import SlurmArrayExecutor
 
 EXECUTORS: Dict[str, Executor] = {
     executor.name: executor
     for executor in (
         MetaFarmExecutor(),
+        SlurmArrayExecutor(),
     )
 }
 
-#: What `auto` tries, most capable first.
-AUTO_ORDER = ("metafarm",)
+#: What `auto` tries, most capable first. META-Farm before plain Slurm
+#: because its load balancing is real and already proven on these runs;
+#: plain Slurm is what a cluster without it gets.
+AUTO_ORDER = ("metafarm", "slurm")
 
 AUTO = "auto"
 

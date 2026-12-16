@@ -29,11 +29,6 @@ from ln3d_pipeline.framework.meta_farm_integration import MetaFarmIntegration
 
 _JOBID_RE = re.compile(r"Submitted batch job (\d+)")
 
-#: META-Farm's NJOBS_MAX, and the cap on metajobs per farm. Alliance clusters
-#: allow 1,000 queued jobs per account and count every array task as one, so
-#: this leaves room for the Stage C job that has to queue behind the farm.
-MAX_METAJOBS = 998
-
 
 def write_job_script(path: Path, resources: FarmResources,
                      dependency: Optional[str] = None) -> None:
@@ -81,6 +76,15 @@ def _in_modules() -> bool:
     return any(str(m).split("/")[0] == "meta-farm" for m in settings.MODULES)
 
 
+def _max_metajobs() -> int:
+    """META-Farm's NJOBS_MAX: the MAX_FARM_JOBS setting, shared with the
+    plain Slurm executor because the limit it respects is Slurm's, not
+    META-Farm's -- every array task counts against the account's queue."""
+    from ln3d_pipeline.config import cluster_settings as settings
+
+    return max(1, int(settings.MAX_FARM_JOBS))
+
+
 class MetaFarmExecutor(SchedulerExecutor):
     name = "metafarm"
     description = "META-Farm's submit.run: Slurm arrays, load-balanced (Alliance clusters)"
@@ -106,7 +110,7 @@ class MetaFarmExecutor(SchedulerExecutor):
         MetaFarmIntegration.create_config_h(
             output_path=str(farm_dir / "config.h"),
             whole_node=False,
-            njobs_max=MAX_METAJOBS,
+            njobs_max=_max_metajobs(),
         )
 
     def submit(self, farm_dir, n_cases) -> List[str]:
@@ -117,7 +121,7 @@ class MetaFarmExecutor(SchedulerExecutor):
         META-Farm records them in MISC/jobids; its stdout is the fallback.
         """
         farm_dir = Path(farm_dir)
-        n_metajobs = min(n_cases, MAX_METAJOBS)
+        n_metajobs = min(n_cases, _max_metajobs())
 
         result = subprocess.run(
             ["submit.run", str(n_metajobs)],
