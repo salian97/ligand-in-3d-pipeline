@@ -58,7 +58,7 @@ class ColabFoldProvider(MsaProvider):
             installed=True,
             detail=(
                 f"ColabFold MSA server at {self.server_url}; needs internet, "
-                f"so it runs on a login node. Right for anything up to a few "
+                f"so on a cluster it runs on a login node. Right for anything up to a few "
                 f"thousand distinct sequences."
             ),
             remedy="",

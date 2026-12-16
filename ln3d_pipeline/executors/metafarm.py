@@ -67,11 +67,10 @@ def _in_modules() -> bool:
     login shell, and `ln3dp-doctor` would describe a run that is not the
     one that happens.
     """
-    import os
-
     from ln3d_pipeline.config import cluster_settings as settings
+    from ln3d_pipeline.connectors.base import has_module_system
 
-    if not os.environ.get("LMOD_CMD"):
+    if not has_module_system():
         return False
     return any(str(m).split("/")[0] == "meta-farm" for m in settings.MODULES)
 

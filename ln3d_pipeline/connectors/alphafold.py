@@ -116,6 +116,7 @@ from ln3d_pipeline.connectors.base import (
     ExecutionEnvironment,
     FarmResources,
     Predictor,
+    site_remedy,
     venv_python,
 )
 
@@ -235,20 +236,31 @@ class AlphaFold2Predictor(Predictor):
     def availability(self) -> Availability:
         missing = list(self.missing_requirements())
         version = self._installed_version()
-        remedy = (
+        install = site_remedy(
             "module load python/3.11.5\n"
             f"    virtualenv --no-download {self.venv}\n"
             f"    {self.venv}/bin/pip install --no-index alphafold_colabfold==2.3.4\n"
             f"    {self.venv}/bin/pip install --no-index 'numpy<2' jax==0.4.28 \\\n"
-            "        jaxlib==0.4.28+cuda12.cudnn89.computecanada dm_haiku==0.0.11\n"
+            "        jaxlib==0.4.28+cuda12.cudnn89.computecanada dm_haiku==0.0.11\n",
+            # The same pins from PyPI, where jax's cuda12 extra brings the
+            # matching jaxlib and CUDA libraries. Each version is checked to
+            # exist there; the combination was verified on the wheelhouse.
+            f"python3.11 -m venv {self.venv}\n"
+            f"    {self.venv}/bin/pip install alphafold-colabfold==2.3.4\n"
+            f"    {self.venv}/bin/pip install 'numpy<2' 'jax[cuda12]==0.4.28' dm-haiku==0.0.11\n"
+            "    The pins verified on the Alliance wheelhouse, taken from PyPI\n"
+            "    instead -- that route itself is untested. Needs an NVIDIA GPU.\n",
+        )
+        remedy = (
+            install +
             "    Both lines are required. NOT `alphafold==2.3.2`: its pins are\n"
             "    uninstallable on Python 3.11. And NOT the default dependency\n"
             "    resolution, which gives numpy 2 + jax 0.10 -- that folds single\n"
             "    chains fine and raises on every multimer, inside msa_pairing.\n"
             "    Keep it OUT of this project's venv: jaxlib ships its own CUDA\n"
             "    runtime and cannot share an interpreter with Boltz-2's torch.\n"
-            f"    Download the CC BY 4.0 parameters (~3.8 GB) to {self.params} on a\n"
-            "    LOGIN node; compute nodes have no internet.\n"
+            f"    Download the CC BY 4.0 parameters (~3.8 GB) to {self.params}"
+            + site_remedy(" on a\n    LOGIN node; compute nodes have no internet.\n", ".\n") +
             "    Override these with LN3DP_ALPHAFOLD2_VENV and LN3DP_ALPHAFOLD2_PARAMS."
         )
         detail = self.role

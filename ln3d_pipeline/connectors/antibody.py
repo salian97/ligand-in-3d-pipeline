@@ -46,6 +46,7 @@ from ln3d_pipeline.connectors.base import (
     apptainer_executable,
     run_in_venv,
     venv_python,
+    site_remedy,
 )
 
 
@@ -348,8 +349,13 @@ echo $ID $STATUS $REASON >> STATUSES/status.$METAJOB_ID
     def availability(self) -> Availability:
         venv = self.venv
         remedy = (
-            f"module load python/3.11.5 && virtualenv {venv} && "
-            f"{venv}/bin/pip install haddock3\n"
+            site_remedy(
+                f"module load python/3.11.5 && virtualenv {venv} && "
+                f"{venv}/bin/pip install haddock3\n",
+                f"python3 -m venv {venv} && {venv}/bin/pip install haddock3\n"
+                "    Its bundled CNS was verified on linux-x86_64; on another\n"
+                "    platform, check that it runs before relying on it.\n",
+            ) +
             "    Keep it OUT of this project's venv: haddock3 needs numpy>=2 and "
             "Boltz-2 here runs on 1.26.\n"
             f"    Override the location with LN3DP_HADDOCK3_VENV."
@@ -425,14 +431,21 @@ class ProABC2Tool(Connector):
     def availability(self) -> Availability:
         venv = self.venv
         remedy = (
-            f"module load python/3.11.5 hmmer && virtualenv {venv} && \\\n"
+            site_remedy(
+                f"module load python/3.11.5 hmmer && virtualenv {venv} && \\\n",
+                "HMMER from your package manager (apt install hmmer, brew install hmmer),\n"
+                f"    then: python3 -m venv {venv} && \\\n",
+            ) +
             f"    {venv}/bin/pip install "
             f"'proabc-2 @ git+https://github.com/haddocking/proABC-2@v1.0.1'\n"
             "    Install from git, NOT PyPI: PyPI still serves 0.1.2, which pins\n"
             "    TensorFlow 1.14 and Python 3.7. Keep it out of this project's venv --\n"
             "    it caps at pandas<3 and this project runs pandas 3.\n"
-            "    It also needs IgBLAST, which has no module here: stage the NCBI\n"
-            "    tarball from a LOGIN node (compute nodes have no internet).\n"
+            + site_remedy(
+                "    It also needs IgBLAST, which has no module here: stage the NCBI\n"
+                "    tarball from a LOGIN node (compute nodes have no internet).\n",
+                "    It also needs IgBLAST: NCBI's release tarball, on PATH.\n",
+            ) +
             f"    Override the location with LN3DP_PROABC2_VENV."
         )
 

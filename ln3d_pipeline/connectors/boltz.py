@@ -21,6 +21,7 @@ from ln3d_pipeline.connectors.base import (
     Predictor,
     distribution_version,
     module_is_importable,
+    site_remedy,
 )
 
 
@@ -104,9 +105,13 @@ class BoltzPredictor(Predictor):
             installed=installed_version is not None,
             version=installed_version or "",
             detail="installed separately under its own licence",
-            remedy=(
+            remedy=site_remedy(
                 "pip install --no-index boltz   # Alliance wheelhouse\n"
                 "    see docs/environment.md -- boltz does not declare "
-                "cuequivariance_torch or triton, which it needs"
+                "cuequivariance_torch or triton, which it needs",
+                "pip install boltz   # PyPI; folding needs an NVIDIA GPU with CUDA\n"
+                "    see docs/environment.md -- boltz does not declare "
+                "cuequivariance_torch or triton, which it needs\n"
+                "    On a Mac, prepare inputs here and fold on a machine with a GPU.",
             ),
         )

@@ -42,7 +42,12 @@ import shutil
 from pathlib import Path
 from typing import Callable, Iterable, List, Mapping, Optional
 
-from ln3d_pipeline.connectors.base import Availability, run_in_venv, venv_python
+from ln3d_pipeline.connectors.base import (
+    Availability,
+    has_module_system,
+    run_in_venv,
+    venv_python,
+)
 from ln3d_pipeline.msa.base import FORMAT_A3M, MsaProvider, MsaResult, path_for
 
 #: What `colabfold_search` expects to find in the database directory. Named
@@ -86,7 +91,8 @@ class MMseqs2Provider(MsaProvider):
         elif not (self.venv / "bin" / "colabfold_search").is_file():
             missing.append(f"virtualenv at {self.venv} has no colabfold_search")
         if shutil.which("mmseqs") is None:
-            missing.append("mmseqs is not on PATH (module load mmseqs2)")
+            missing.append("mmseqs is not on PATH"
+                           + (" (module load mmseqs2)" if has_module_system() else ""))
         if not self.databases.is_dir():
             missing.append(f"no sequence databases at {self.databases}")
         else:
@@ -113,11 +119,18 @@ class MMseqs2Provider(MsaProvider):
                 + (f" Missing: {'; '.join(missing)}" if missing else "")
             ),
             remedy=(
-                "module load mmseqs2\n"
-                f"    virtualenv --no-download {self.venv}\n"
-                f"    {self.venv}/bin/pip install colabfold\n"
-                "    colabfold is not in the Alliance wheelhouse, so this needs a\n"
-                "    LOGIN node for PyPI access. Keep it OUT of the project venv:\n"
+                ("module load mmseqs2\n"
+                 f"    virtualenv --no-download {self.venv}\n"
+                 f"    {self.venv}/bin/pip install colabfold\n"
+                 "    colabfold is not in the Alliance wheelhouse, so this needs a\n"
+                 "    LOGIN node for PyPI access."
+                 if has_module_system() else
+                 "mmseqs on PATH: a static build from\n"
+                 "    https://github.com/soedinglab/MMseqs2/releases, or your package manager\n"
+                 f"    python3 -m venv {self.venv}\n"
+                 f"    {self.venv}/bin/pip install colabfold\n"
+                 "   ")
+                + " Keep it OUT of the project venv:\n"
                 "    it pins jax, which cannot share an interpreter with Boltz's torch.\n"
                 "    On an Alliance cluster the databases are already at\n"
                 "    /cvmfs/bio.data.computecanada.ca/content/databases/Core/colabfold_dbs/<version>;\n"

@@ -26,10 +26,9 @@ file silently reverting the rest to values sized for somebody else's run.
 """
 
 import argparse
-import os
 import sys
 from pathlib import Path
-from typing import List, Tuple
+from typing import List, Optional, Tuple
 
 from ln3d_pipeline.config.sources import ConfigError, Source
 
@@ -39,6 +38,12 @@ from ln3d_pipeline.config.sources import ConfigError, Source
 #: `your-slurm-account` is not a plausible account, so this one is reported
 #: as unset only when the directory is not there either.
 EXISTS_IF_SET = {"VENV_PATH"}
+
+#: Placeholders only a scheduler reads. With an executor that has none --
+#: `local` or `parallel` on a workstation -- nothing is charged to an account
+#: and nobody is mailed, so reporting these as NEVER SET would make
+#: `--strict` fail on every laptop for values that machine has no use for.
+SCHEDULER_ONLY = {"SLURM_ACCOUNT", "MAIL_USER"}
 
 #: Packages the pipeline needs for any run at all. Mirrors the `dependencies`
 #: list in pyproject.toml plus RDKit; tests/test_connectors.py asserts the two
@@ -66,9 +71,13 @@ RDKIT_REMEDY_MODULE = (
 RDKIT_REMEDY_PIP = "pip install 'ln3d-pipeline[rdkit]'"
 
 
-def _has_modules() -> bool:
-    """Whether this machine has an Lmod module system."""
-    return bool(os.environ.get("LMOD_CMD"))
+def has_module_system() -> bool:
+    """`connectors.base.has_module_system`, imported when called: importing
+    the connectors package reads the settings, and this module must not do
+    that at import or an unreadable config file becomes a traceback instead
+    of the report that says what is wrong with it."""
+    from ln3d_pipeline.connectors.base import has_module_system as probe
+    return probe()
 
 
 def core_remedies(missing: List[str]) -> List[Tuple[str, str]]:
@@ -86,7 +95,7 @@ def core_remedies(missing: List[str]) -> List[Tuple[str, str]]:
     declared = [name for name in missing if name != "rdkit"]
     if declared:
         install = ("pip install --no-index -r requirements.txt"
-                   if _has_modules() else "pip install -e .")
+                   if has_module_system() else "pip install -e .")
         remedies.append((
             ", ".join(declared),
             f"{install}\nAll of these are declared dependencies, so one "
@@ -94,7 +103,7 @@ def core_remedies(missing: List[str]) -> List[Tuple[str, str]]:
     if "rdkit" in missing:
         remedies.append((
             "rdkit",
-            RDKIT_REMEDY_MODULE if _has_modules() else RDKIT_REMEDY_PIP))
+            RDKIT_REMEDY_MODULE if has_module_system() else RDKIT_REMEDY_PIP))
     return remedies
 
 #: Optional features and the extra that installs each. Mirrors
@@ -160,13 +169,27 @@ def _settings_rows(rows) -> List[str]:
     ]
 
 
-def settings_report() -> Tuple[List[str], List[str], bool]:
+def _selected_executor():
+    """The executor a run here would use, or None if none is usable."""
+    from ln3d_pipeline import executors
+
+    try:
+        return executors.resolve()
+    except executors.ExecutorError:
+        return None
+
+
+def settings_report(needs_scheduler: Optional[bool] = None) -> Tuple[List[str], List[str], bool]:
     """Every setting, grouped by where its value came from.
 
     Returns (lines, names_never_set, ok). Grouped rather than listed with a
     provenance column, so that the committed defaults form one block with a
     heading that can say what they are -- which is the part a person is
     least likely to have thought about and most likely to be bitten by.
+
+    `needs_scheduler` False moves the Slurm-only placeholders out of NEVER
+    SET; None asks which executor a run would use. When that cannot be
+    told, they are treated as needed -- the conservative reading.
     """
     # Imported here, not at module scope: this import is what reads the
     # config files, and a file that cannot be read must produce a report
@@ -183,11 +206,18 @@ def settings_report() -> Tuple[List[str], List[str], bool]:
         lines.append("  reading  no config file -- run `ln3dp init` to write one")
     lines.append("")
 
-    chosen, never_set, defaults = [], [], []
+    if needs_scheduler is None:
+        selected = _selected_executor()
+        needs_scheduler = selected is None or selected.has_scheduler
+
+    chosen, never_set, defaults, unneeded = [], [], [], []
     for resolved in sources.registry():
         value = _display(resolved.value)
         if resolved.source is not Source.DEFAULT:
             chosen.append(("ok ", resolved.name, value, resolved.origin_brief))
+        elif _never_set(resolved) and not needs_scheduler and resolved.name in SCHEDULER_ONLY:
+            unneeded.append(("-- ", resolved.name, value,
+                             "read only by Slurm; this executor has no scheduler"))
         elif _never_set(resolved):
             missing = f"nothing sets {resolved.key} or {resolved.env}"
             if resolved.name in EXISTS_IF_SET:
@@ -208,6 +238,11 @@ def settings_report() -> Tuple[List[str], List[str], bool]:
         lines += _settings_rows(never_set)
         lines.append("")
 
+    if unneeded:
+        lines.append("  NOT NEEDED HERE -- placeholders only a scheduler reads")
+        lines += _settings_rows(unneeded)
+        lines.append("")
+
     lines.append(
         f"  COMMITTED DEFAULTS -- {len(defaults)} values nobody here chose. "
         f"Sensible starting")
@@ -218,6 +253,56 @@ def settings_report() -> Tuple[List[str], List[str], bool]:
     return lines, [row[1] for row in never_set], not never_set
 
 
+def _where_alignments_run(provider, executor) -> str:
+    if executor is not None and not executor.has_scheduler:
+        return "inline, on this machine"
+    if provider.needs_compute_node:
+        return "as its own Slurm job, which Stage B waits for"
+    return "inline on the login node"
+
+
+def execution_report(selected) -> Tuple[List[str], bool]:
+    """Every executor, whether it would work here, and which one a run uses.
+
+    Returns (lines, ok). Not ok only when no executor at all is usable --
+    which, since `local` always is, means one was named that is not.
+    """
+    from ln3d_pipeline import executors
+    from ln3d_pipeline.config import cluster_settings
+    from ln3d_pipeline.executors.local import visible_gpus
+
+    lines = ["How cases are run"]
+    rows = []
+    for executor in executors.EXECUTORS.values():
+        state = executor.availability()
+        detail = executor.description + (f"; {state.detail}" if state.detail else "")
+        rows.append((executor.name, detail, state.status, state.installed))
+
+    setting = str(cluster_settings.EXECUTOR).strip().lower()
+    if selected is None:
+        rows.append(("selected", f"executor = {setting}, and that cannot run here",
+                     "FAILED", False))
+        return lines + _render(rows), False
+
+    how = ("farms are submitted to Slurm; Stage C and D are chained behind them as jobs"
+           if selected.has_scheduler else
+           "every stage runs on this machine, in the foreground, until the QA report")
+    prefix = "auto picked it: " if setting == executors.AUTO else ""
+    rows.append(("selected", prefix + how, selected.name, True))
+    lines += _render(rows)
+
+    if setting == executors.AUTO and selected.name == "slurm" and has_module_system():
+        lines.append("  -- META-Farm is not in MODULES, so plain Slurm arrays are used; "
+                     "add meta-farm to MODULES for load balancing.")
+    if not selected.has_scheduler and not visible_gpus() \
+            and not int(cluster_settings.LOCAL_WORKERS or 0):
+        lines.append("  !! No GPU is visible, so Boltz-2 and AlphaFold2 farms would be refused "
+                     "at Stage B.")
+        lines.append("     Prepare and check inputs here (ln3dp-check), fold elsewhere -- or set "
+                     "LN3DP_LOCAL_WORKERS to run anyway.")
+    return lines, True
+
+
 def report() -> Tuple[List[str], bool]:
     """Build the report. Returns (lines, everything_required_present)."""
     from ln3d_pipeline import msa
@@ -226,7 +311,9 @@ def report() -> Tuple[List[str], bool]:
     lines: List[str] = ["Ln3DP environment check", ""]
     complete = True
 
-    settings_lines, never_set, settings_ok = settings_report()
+    selected_executor = _selected_executor()
+    settings_lines, never_set, settings_ok = settings_report(
+        needs_scheduler=selected_executor is None or selected_executor.has_scheduler)
     if not settings_ok:
         complete = False
         lines += [
@@ -270,6 +357,11 @@ def report() -> Tuple[List[str], bool]:
         lines.append("  (none registered)")
     lines.append("")
 
+    execution_lines, execution_ok = execution_report(selected_executor)
+    lines += execution_lines
+    complete = complete and execution_ok
+    lines.append("")
+
     lines.append("Where alignments come from")
     msa_rows = []
     for state in msa.availability_report():
@@ -297,8 +389,7 @@ def report() -> Tuple[List[str], bool]:
                if selected.pairs_chains
                else "cannot pair chains of a complex (a3m carries no taxonomy)")
             + "; runs "
-            + ("as its own Slurm job, which Stage B waits for"
-               if selected.needs_compute_node else "inline on the login node"),
+            + _where_alignments_run(selected, selected_executor),
             selected.name,
             True,
         ))

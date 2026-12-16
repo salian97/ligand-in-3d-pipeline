@@ -98,6 +98,26 @@ def clean_environment(extra: Optional[Dict[str, str]] = None) -> Dict[str, str]:
     return environment
 
 
+def has_module_system() -> bool:
+    """Whether this machine has an Lmod module system.
+
+    The split every install instruction follows. Where there is Lmod -- an
+    Alliance cluster, in practice -- software comes from `module load` and
+    Python packages from the wheelhouse with `pip install --no-index`, which
+    is the only route that works there for several of them. Everywhere else
+    it is `python -m venv` and PyPI. One predicate, so the doctor, the setup
+    wizard and every connector's remedy agree about which kind of machine
+    they are on.
+    """
+    return bool(os.environ.get("LMOD_CMD"))
+
+
+def site_remedy(cluster: str, elsewhere: str) -> str:
+    """The install instruction for this kind of machine: `cluster` where
+    there is a module system, `elsewhere` where there is not."""
+    return cluster if has_module_system() else elsewhere
+
+
 def venv_python(venv) -> Optional[Path]:
     """The interpreter inside a virtualenv, or None if there is not one."""
     candidate = Path(venv).expanduser() / "bin" / "python"

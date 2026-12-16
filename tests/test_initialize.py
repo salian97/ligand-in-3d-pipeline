@@ -150,11 +150,15 @@ class WhatItWritesTest(WizardTestCase):
 
     def test_it_writes_only_what_it_was_told(self):
         """Sparse on purpose: a setting left out uses the committed
-        default, so a later version that improves one improves it here."""
-        self.init("--account", "def-someone_gpu",
-                  "--mail-user", "someone@example.ca",
-                  "--runs-root", "/scratch/someone/runs",
-                  "--venv-path", "/home/someone/envs/ln3dp")
+        default, so a later version that improves one improves it here.
+
+        On a cluster -- with no module system, init also writes `modules =
+        []`, which tests/test_site_guidance.py covers."""
+        with mock.patch.dict(os.environ, {"LMOD_CMD": "/usr/bin/lmod"}):
+            self.init("--account", "def-someone_gpu",
+                      "--mail-user", "someone@example.ca",
+                      "--runs-root", "/scratch/someone/runs",
+                      "--venv-path", "/home/someone/envs/ln3dp")
         self.assertEqual(self.written(), {
             "slurm_account": "def-someone_gpu",
             "mail_user": "someone@example.ca",

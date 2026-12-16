@@ -81,9 +81,11 @@ def scheduler_findings() -> List[Finding]:
             "scheduler", "Slurm",
             f"{sbatch}" + (f", on {cluster}" if cluster else "")))
     else:
+        # Not a failure any more: with no scheduler a run uses the local
+        # executor and runs every stage on this machine.
         found.append(Finding(
-            "scheduler", "NOT FOUND",
-            "no sbatch on PATH; Ln3DP's stages are Slurm jobs"))
+            "scheduler", "none",
+            "runs will use the local executor: every stage on this machine"))
     return found
 
 
@@ -127,8 +129,11 @@ def meta_farm_findings() -> List[Finding]:
     if module_available("meta-farm"):
         return [Finding("meta-farm", "module",
                         "loadable; it is already in the modules setting")]
-    return [Finding("meta-farm", "NOT FOUND",
-                    "needed for the farm stage: https://github.com/aalexandrov/meta-farm")]
+    # Optional since Phase 23: plain Slurm arrays do the same job without it.
+    if shutil.which("sbatch"):
+        return [Finding("meta-farm", "not found",
+                        "optional; farms will be plain Slurm arrays instead")]
+    return [Finding("meta-farm", "not needed", "there is no Slurm here")]
 
 
 def slurm_accounts() -> List[str]:
@@ -354,7 +359,8 @@ def _repo_root() -> Path:
 
 
 def _has_modules() -> bool:
-    return bool(os.environ.get("LMOD_CMD"))
+    from ln3d_pipeline.connectors.base import has_module_system
+    return has_module_system()
 
 
 def venv_plan(path: Path) -> Plan:
@@ -647,8 +653,18 @@ def detect() -> List[Finding]:
 
 
 def collect(args, asker: Asker) -> dict:
-    """The four questions, with whatever the flags already answered."""
+    """The four questions, with whatever the flags already answered.
+
+    Two of them are Slurm's, and a machine with no Slurm is not asked them:
+    with no scheduler a run uses the local executor, which charges nothing
+    to an account and mails nobody. A flag still wins -- somebody writing a
+    config here for a cluster gets what they typed.
+    """
     values = {}
+    has_scheduler = bool(shutil.which("sbatch"))
+    if not has_scheduler and not (args.account or args.mail_user):
+        asker.say("\nNo Slurm here, so runs will use the local executor: there is no\n"
+                  "  account to charge and nobody to mail, and neither is asked.")
 
     # Neither of these gets a default, deliberately, even though a list of
     # accounts is right there. Offering accounts[0] means Enter charges
@@ -656,26 +672,34 @@ def collect(args, asker: Asker) -> dict:
     # failures mail a stranger. A placeholder that `ln3dp-doctor` reports
     # loudly is better than a plausible value nobody chose -- which is the
     # failure this whole phase is about.
-    accounts = slurm_accounts()
-    account = args.account or asker.ask(
-        "Which account should jobs be charged to?"
-        + (" A GPU job must go to a _gpu account." if accounts else ""),
-        choices=accounts or None, check=_looks_like_account)
+    account = args.account
+    if not account and has_scheduler:
+        accounts = slurm_accounts()
+        account = asker.ask(
+            "Which account should jobs be charged to?"
+            + (" A GPU job must go to a _gpu account." if accounts else ""),
+            choices=accounts or None, check=_looks_like_account)
     if account:
         values["slurm_account"] = account
 
-    mail = args.mail_user or asker.ask(
-        "Email address for job notifications.\n"
-        "  Slurm mails this address when a job in a run fails or finishes\n"
-        "  (it becomes sbatch's --mail-user). Yours, not a shared list.",
-        check=_looks_like_mail)
+    mail = args.mail_user
+    if not mail and has_scheduler:
+        mail = asker.ask(
+            "Email address for job notifications.\n"
+            "  Slurm mails this address when a job in a run fails or finishes\n"
+            "  (it becomes sbatch's --mail-user). Yours, not a shared list.",
+            check=_looks_like_mail)
     if mail:
         values["mail_user"] = mail
 
+    # Scratch where there is one; a laptop has no ~/scratch.
+    scratch = Path("~/scratch").expanduser()
+    default_root = (scratch if scratch.is_dir() else Path.home()) / "ln3dp-runs"
     runs_root = args.runs_root or asker.ask(
         "Where should per-run working directories go?\n"
-        "  Large, regenerable and not worth backing up -- scratch, not project.",
-        default=str(Path("~/scratch/ln3dp-runs").expanduser()))
+        "  Large, regenerable and not worth backing up -- on a cluster,\n"
+        "  scratch rather than project.",
+        default=str(default_root))
     if runs_root:
         values["runs_root"] = str(Path(runs_root).expanduser())
         asker.say("\nWhat that filesystem has left")
@@ -685,6 +709,17 @@ def collect(args, asker: Asker) -> dict:
     venv = ask_for_venv(args, asker)
     if venv:
         values["venv_path"] = venv
+
+    # Not a question: a fact about the machine. The committed module list is
+    # an Alliance cluster's, and every stage runs `module load` on it; where
+    # there is no module system that line fails before anything else runs,
+    # with "module: command not found" naming nothing a newcomer would
+    # recognise. Written explicitly so the file says why.
+    if not _has_modules():
+        values["modules"] = []
+        values["msa_modules"] = []
+        asker.say("\nNo module system here, so no stage will run `module load`:\n"
+                  "  modules = [] and msa_modules = []. Put the tools on PATH instead.")
 
     return values
 
