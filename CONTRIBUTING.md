@@ -233,10 +233,15 @@ git status                             # nothing stray, no account names
 
 ### Changes that need a real run
 
-The unit tests cannot exercise META-Farm submission, the retry loop or a GPU
-Boltz call — the three places where this pipeline has historically gone
-wrong. If your change touches `prepare_farm.py`, `orchestrate.py`,
-`consolidate_and_qa.py`, or anything under `ln3d_pipeline/framework/` that
+The unit tests now run the retry loop end to end -- Stage A to the QA report
+on the local executor, against a stand-in `boltz`, and the same input through
+every executor that can run without a cluster
+(`tests/test_executor_equivalence.py`). What they still cannot exercise is a
+real Slurm submission -- META-Farm's or plain `sbatch`'s, and the
+dependencies that chain one stage to the next -- or a GPU Boltz call. Those
+are where this pipeline has historically gone wrong. If your change touches
+`prepare_farm.py`, `orchestrate.py`, `consolidate_and_qa.py`, anything under
+`ln3d_pipeline/executors/`, or anything under `ln3d_pipeline/framework/` that
 the farm scripts call, say so in the pull request so it can be checked
 against a real submission before merging:
 
@@ -249,10 +254,12 @@ Twelve rows is enough to exercise every ligand type and costs little.
 
 ## Working from outside the lab
 
-Contributions from outside the lab are welcome, with the caveat that the
-pipeline targets Alliance clusters and assumes Slurm, META-Farm and the
-environment-module system. Parser, schema and YAML-generation changes are
-testable anywhere:
+Contributions from outside the lab are welcome. The pipeline was built on
+Alliance clusters, but it no longer assumes one: a plain Slurm cluster runs
+it with the `slurm` executor, and a workstation with no scheduler at all
+with `local` (see "Where the cases run" in the README; `ln3dp-init` sets a
+machine like that up). Folding still needs an NVIDIA GPU. The whole test
+suite runs anywhere:
 
 ```sh
 python -m venv .venv && source .venv/bin/activate
