@@ -8,16 +8,16 @@
 # Run on a login node (this is also what an external trigger, once it
 # exists, would invoke over SSH -- see external_trigger/README.md).
 #
-# With an executor that has no scheduler -- `local`, on a workstation --
-# there is nothing to submit to, so this runs every stage itself instead
-# and stays in the foreground until the QA report is written. Start it
+# With an executor that has no scheduler -- `local` or `parallel`, on a
+# workstation -- there is nothing to submit to, so this runs every stage
+# itself instead and stays in the foreground until the QA report is written. Start it
 # under nohup or tmux for anything long. Which executor is used is the
 # `executor` setting (LN3DP_EXECUTOR, or --executor here); `auto` picks
 # META-Farm, then plain Slurm, then local -- see ln3d_pipeline/executors.
 #
 # Usage: bin/submit_pipeline.sh <input-database> --label NAME [--max-rounds N]
 #                               [--sql-query FILE] [--output-format FORMAT]
-#                               [--executor auto|metafarm|slurm|local]
+#                               [--executor auto|metafarm|slurm|local|parallel]
 #
 # --materialize-inputs makes each batch rebuild its own YAML inputs in
 # $SLURM_TMPDIR at run time instead of Stage A writing every case's up

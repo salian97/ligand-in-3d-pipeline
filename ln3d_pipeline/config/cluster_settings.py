@@ -69,7 +69,7 @@ MAIL_TYPE = setting(
 # rounds use the same executor whatever this says by then.
 EXECUTOR = setting(
     "EXECUTOR", "auto",
-    description='How farm cases are run: "auto", "metafarm", "slurm" or "local"')
+    description='How farm cases are run: "auto", "metafarm", "slurm", "local" or "parallel"')
 
 # How many jobs one farm may queue. Slurm counts every array task as a job,
 # and Alliance clusters allow 1,000 queued per account; 998 leaves room for
@@ -89,16 +89,17 @@ ARRAY_CONCURRENCY = setting(
     "ARRAY_CONCURRENCY", 0,
     description="Array tasks of one farm running at once; 0 for no limit (slurm executor)")
 
-# The local executor's pool (ln3d_pipeline.executors.local). 0 workers means
+# The pool on this machine, for the local and parallel executors
+# (ln3d_pipeline.executors.local, .parallel). 0 workers means
 # size it: one per visible GPU for a GPU backend, cores / cpus_per_task for
 # a CPU one. LOCAL_GPUS names the cards to pin workers to -- "auto" asks
 # CUDA_VISIBLE_DEVICES and then nvidia-smi, "none" means there are none.
 LOCAL_WORKERS = setting(
     "LOCAL_WORKERS", 0,
-    description="local executor: cases at once; 0 sizes it to GPUs or cores")
+    description="local/parallel executors: cases at once; 0 sizes it to GPUs or cores")
 LOCAL_GPUS = setting(
     "LOCAL_GPUS", "auto",
-    description='local executor: GPUs to pin workers to, e.g. "0,1"; "auto" or "none"')
+    description='local/parallel executors: GPUs to pin workers to, e.g. "0,1"; "auto" or "none"')
 
 # The committed values are sized for a production run of full-length
 # targets. A small test asking for 14 cores and 250 GB queues behind work

@@ -23,6 +23,7 @@ from typing import Dict, List, Optional
 from ln3d_pipeline.executors.base import Executor, ExecutorError
 from ln3d_pipeline.executors.local import LocalExecutor
 from ln3d_pipeline.executors.metafarm import MetaFarmExecutor
+from ln3d_pipeline.executors.parallel import ParallelExecutor
 from ln3d_pipeline.executors.slurm import SlurmArrayExecutor
 
 EXECUTORS: Dict[str, Executor] = {
@@ -31,6 +32,7 @@ EXECUTORS: Dict[str, Executor] = {
         MetaFarmExecutor(),
         SlurmArrayExecutor(),
         LocalExecutor(),
+        ParallelExecutor(),
     )
 }
 
@@ -39,6 +41,8 @@ EXECUTORS: Dict[str, Executor] = {
 #: plain Slurm is what a cluster without it gets; and a machine with no
 #: scheduler at all runs locally, which always works, so it is last.
 AUTO_ORDER = ("metafarm", "slurm", "local")
+#: `parallel` is deliberately absent: where it works, `local` does the same
+#: job with nothing to install, so it runs only when named.
 
 AUTO = "auto"
 
