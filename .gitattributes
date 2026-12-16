@@ -1,0 +1,25 @@
+# Line endings for this repository.
+#
+# Every text file is stored with LF line endings and checked out with LF,
+# on every operating system, whatever the user's core.autocrlf says. This
+# is a Linux pipeline: its shell scripts and the stand-in boltz are run by
+# bash, which reads a CRLF line ending as part of the command
+# ("$'\r': command not found", or a shebang naming "python3\r"). A clone
+# on Windows with autocrlf=true -- Git for Windows' default -- otherwise
+# checks every file out with CRLF and none of them run, in WSL included.
+* text=auto eol=lf
+
+# Tabular data is kept byte for byte as written. Python's csv module
+# writes CRLF, which is also what RFC 4180 specifies, and the example
+# databases are stored that way; converting them would change data files
+# for no benefit.
+*.csv -text
+*.tsv -text
+
+# Never treated as text, whatever their contents look like.
+*.xlsx binary
+*.xlsm binary
+*.sqlite binary
+*.zip binary
+*.npz binary
+*.pdf binary
