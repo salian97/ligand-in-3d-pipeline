@@ -808,6 +808,37 @@ class FarmDependencyTest(unittest.TestCase):
         )
         self.assertLess(dependency_at, first_command)
 
+    def test_a_dependency_that_can_never_be_met_cancels_the_farm(self):
+        """Rather than leaving it pending forever. A folding metajob that
+        reaches its walltime exits non-zero, so `afterok` on it can never be
+        met, and Slurm's default -- which Nibi keeps -- is to leave the
+        docking farm queued with reason DependencyNeverSatisfied. Stage C
+        waits on every farm of the round, so the run would stop there,
+        silently, for good."""
+        from tempfile import TemporaryDirectory
+        from ln3d_pipeline.executors.metafarm import write_job_script
+
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "job_script.sh"
+            write_job_script(path, self._resources(), dependency="afterok:99")
+            lines = path.read_text().splitlines()
+
+        self.assertIn("#SBATCH --kill-on-invalid-dep=yes", lines)
+        first_command = next(i for i, l in enumerate(lines)
+                             if l.strip() and not l.startswith("#"))
+        self.assertLess(lines.index("#SBATCH --kill-on-invalid-dep=yes"), first_command)
+
+    def test_a_farm_with_no_dependency_does_not_carry_the_flag(self):
+        """Keeps every farm that is not held behind another byte-identical
+        to what it was."""
+        from tempfile import TemporaryDirectory
+        from ln3d_pipeline.executors.metafarm import write_job_script
+
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "job_script.sh"
+            write_job_script(path, self._resources())
+            self.assertNotIn("kill-on-invalid-dep", path.read_text())
+
 
 class SubmissionOrderTest(unittest.TestCase):
     """Folding backends must be submitted before the docking backend.

@@ -126,12 +126,26 @@ def job_header(resources: FarmResources, *, dependency: Optional[str] = None,
     stops reading `#SBATCH` lines at the first line that is not a comment:
     a dependency written after `module load` would be silently ignored, and
     a docking farm would start before any structure existed.
+
+    A dependency always comes with `--kill-on-invalid-dep=yes`. The only
+    dependency a farm carries is `afterok` on the folding farms, and a
+    folding metajob that reaches its walltime exits non-zero -- routinely,
+    which is why everything else in the chain uses `afterany`. Slurm's
+    default for a dependency that can then never be met is to leave the job
+    **pending forever** (reason DependencyNeverSatisfied), and Nibi's
+    slurm.conf does not change that default. Stage C waits on every farm of
+    the round, so the whole run would stop there with no error and no QA
+    report. Cancelled instead, the docking farm terminates, Stage C runs,
+    and its cases -- never started, so NOT_RUN -- are retried next round.
     """
     from ln3d_pipeline.config import cluster_settings as settings
 
     module_lines = "".join(f"module load {m}\n" for m in settings.MODULES)
     gpu_line = f"#SBATCH --gpus-per-node={resources.gpu_spec}\n" if resources.gpu_spec else ""
-    dependency_line = f"#SBATCH --dependency={dependency}\n" if dependency else ""
+    dependency_line = (
+        f"#SBATCH --dependency={dependency}\n#SBATCH --kill-on-invalid-dep=yes\n"
+        if dependency else ""
+    )
     extra = "".join(f"#SBATCH {d}\n" for d in directives)
     return f"""#!/bin/bash
 #SBATCH -A {settings.SLURM_ACCOUNT}
