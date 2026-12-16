@@ -10,6 +10,8 @@ Schema:
 {
   "run_id": str,
   "max_rounds": int,
+  "executor": str,              # how farms are run; absent before Phase 23,
+                                # when every run was "metafarm"
   "terminal": bool,
   "final_status": str | null,   # "DONE" | "DONE_WITH_FAILURES" | "MAX_ROUNDS_REACHED"
   "permanent_fails": [          # accumulated across every round, never cleared
@@ -37,10 +39,12 @@ def load(run_dir: Path) -> dict:
     return json.loads(state_path(run_dir).read_text())
 
 
-def init(run_dir: Path, *, run_id: str, max_rounds: int) -> dict:
+def init(run_dir: Path, *, run_id: str, max_rounds: int,
+         executor: str = "metafarm") -> dict:
     state = {
         "run_id": run_id,
         "max_rounds": max_rounds,
+        "executor": executor,
         "terminal": False,
         "final_status": None,
         "permanent_fails": [],
@@ -48,6 +52,15 @@ def init(run_dir: Path, *, run_id: str, max_rounds: int) -> dict:
     }
     save(run_dir, state)
     return state
+
+
+def executor_name(state: dict) -> str:
+    """The executor a run's farms go through.
+
+    A state file written before executors existed has no such key, and
+    every one of those runs used META-Farm, which is what this answers.
+    """
+    return state.get("executor") or "metafarm"
 
 
 def save(run_dir: Path, state: dict) -> None:

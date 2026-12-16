@@ -65,6 +65,21 @@ def main() -> None:
     # was named explicitly and is not installed. Reported as a value rather
     # than raised, so the shell can fail with its own message before a
     # single job is submitted; `ln3dp-doctor` prints the remedy.
+    # How farms will run, resolved here for the same reason: an executor
+    # with no scheduler changes the shape of the whole run, since every
+    # stage then runs in the submitting shell instead of being submitted.
+    # Empty means none is usable; the shell says so and stops.
+    from ln3d_pipeline import executors
+
+    try:
+        executor = executors.resolve()
+    except executors.ExecutorError:
+        print("EXECUTOR=")
+        print("EXECUTOR_HAS_SCHEDULER=1")
+    else:
+        print(f"EXECUTOR={executor.name}")
+        print(f"EXECUTOR_HAS_SCHEDULER={1 if executor.has_scheduler else 0}")
+
     from ln3d_pipeline import msa
 
     try:

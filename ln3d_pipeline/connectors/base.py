@@ -23,6 +23,7 @@ Importing Boltz pulls in torch and CUDA, which is not something a command
 whose whole job is to print a table should do.
 """
 
+import math
 import os
 import shutil
 import subprocess
@@ -95,6 +96,26 @@ def clean_environment(extra: Optional[Dict[str, str]] = None) -> Dict[str, str]:
     if extra:
         environment.update(extra)
     return environment
+
+
+def has_module_system() -> bool:
+    """Whether this machine has an Lmod module system.
+
+    The split every install instruction follows. Where there is Lmod -- an
+    Alliance cluster, in practice -- software comes from `module load` and
+    Python packages from the wheelhouse with `pip install --no-index`, which
+    is the only route that works there for several of them. Everywhere else
+    it is `python -m venv` and PyPI. One predicate, so the doctor, the setup
+    wizard and every connector's remedy agree about which kind of machine
+    they are on.
+    """
+    return bool(os.environ.get("LMOD_CMD"))
+
+
+def site_remedy(cluster: str, elsewhere: str) -> str:
+    """The install instruction for this kind of machine: `cluster` where
+    there is a module system, `elsewhere` where there is not."""
+    return cluster if has_module_system() else elsewhere
 
 
 def venv_python(venv) -> Optional[Path]:
@@ -219,6 +240,35 @@ class Connector:
         return f"<{type(self).__name__} {self.name}>"
 
 
+#: How much more memory an OOM retry asks for. Boltz-2's committed
+#: MEM_PER_TASK_OOM_RETRY (375G over 250G) is this ratio; it is the default
+#: for every other backend.
+OOM_RETRY_MEM_FACTOR = 1.5
+
+_MEM_UNITS = {"K": 1 / 1024, "M": 1, "G": 1024, "T": 1024 * 1024}
+
+
+def scale_mem(mem: str, factor: float) -> str:
+    """Multiply a Slurm memory request, keeping it a valid one.
+
+    Slurm takes an integer with an optional K/M/G/T suffix, megabytes when
+    there is none. The result is rounded *up*, and written in G when it is
+    a whole number of them and M otherwise -- `--mem=1.5T` is a submission
+    error, so 1T scaled by 1.5 must come out as 1536G.
+    """
+    text = str(mem).strip().upper()
+    unit = text[-1] if text and text[-1] in _MEM_UNITS else "M"
+    number = text[:-1] if text and text[-1] in _MEM_UNITS else text
+    try:
+        megabytes = float(number) * _MEM_UNITS[unit]
+    except ValueError:
+        raise ValueError(f"not a Slurm memory request: {mem!r}") from None
+    scaled = math.ceil(megabytes * factor)
+    if scaled % 1024 == 0:
+        return f"{scaled // 1024}G"
+    return f"{scaled}M"
+
+
 @dataclass(frozen=True)
 class FarmResources:
     """What one backend's farm jobs ask the scheduler for.
@@ -290,6 +340,17 @@ class Predictor(Connector):
         """
         raise NotImplementedError(f"{type(self).__name__} must declare resources()")
 
+    def oom_retry_mem(self) -> str:
+        """Memory for this backend's one OOM-triggered retry round.
+
+        Derived from the backend's *own* request, half as much again, so a
+        backend never inherits another's: Stage C used to give every retry
+        Boltz-2's 375G, which would have queued a 64G AlphaFold2 batch behind
+        whole-node memory requests for no reason. Boltz-2 overrides this
+        with its own setting, whose committed default is that same ratio.
+        """
+        return scale_mem(self.resources().mem, OOM_RETRY_MEM_FACTOR)
+
     def write_runner(self, farm_dir, out_dir, **options) -> None:
         """Write this backend's `single_case.sh` into `farm_dir`.
 
@@ -304,6 +365,16 @@ class Predictor(Connector):
         * append one row per finished structure to
           `RESULTS/results.$METAJOB_ID.csv`, carrying at least `case` and a
           structure path, which is what Stage D consolidates.
+
+        `$METAJOB_ID` names one concurrent worker, and must be set as
+
+            METAJOB_ID=${LN3DP_WORKER_ID:-${SLURM_ARRAY_JOB_ID}_${SLURM_ARRAY_TASK_ID}}
+
+        so that a run with no scheduler still gives each worker its own
+        files: the executors in `ln3d_pipeline.executors` that have no array
+        task to name set `LN3DP_WORKER_ID` instead. Two workers appending to
+        one CSV interleave their rows. `tests/test_runner_contract.py` runs
+        every registered runner to check this.
 
         It must **not** end with `exit`. META-Farm's `task.run` invokes it
         with `source`, so an exit there ends the metajob's whole loop after

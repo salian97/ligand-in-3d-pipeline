@@ -419,10 +419,11 @@ def run(run_dir: Path) -> None:
     print(f"QA report:     {qa_report_path}")
 
 
-def main() -> None:
+def main(argv=None) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--run-dir", required=True, type=Path)
-    args = parser.parse_args()
+    # argv for an executor with no scheduler, which calls this in-process.
+    args = parser.parse_args(argv)
     run(args.run_dir)
 
 

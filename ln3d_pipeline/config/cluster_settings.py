@@ -62,6 +62,45 @@ MAIL_TYPE = setting(
     "MAIL_TYPE", "ALL",
     description="Any sbatch --mail-type value; NONE to silence")
 
+# --- Execution (ln3d_pipeline.executors) ---
+# How a farm's cases are fanned out -- independent of which tool runs each
+# one. "auto" takes the most capable option this machine has, in the order
+# executors.AUTO_ORDER states. A run records what it resolved, so its retry
+# rounds use the same executor whatever this says by then.
+EXECUTOR = setting(
+    "EXECUTOR", "auto",
+    description='How farm cases are run: "auto", "metafarm", "slurm", "local" or "parallel"')
+
+# How many jobs one farm may queue. Slurm counts every array task as a job,
+# and Alliance clusters allow 1,000 queued per account; 998 leaves room for
+# the Stage C job that queues behind the farm. Both Slurm executors respect
+# it -- META-Farm as its NJOBS_MAX, the plain array by running several
+# batches per task once a farm has more batches than this.
+MAX_FARM_JOBS = setting(
+    "MAX_FARM_JOBS", 998,
+    description="Most array tasks one farm queues; Slurm counts each as a job")
+
+# At most this many of a farm's array tasks run at once (sbatch's
+# --array=1-N%C); 0 means no limit. Plain Slurm executor only -- META-Farm
+# builds the --array argument itself. Worth setting to share a group
+# allocation politely, and because a run's peak file count grows with how
+# many batches are in flight at once, not with how many there are.
+ARRAY_CONCURRENCY = setting(
+    "ARRAY_CONCURRENCY", 0,
+    description="Array tasks of one farm running at once; 0 for no limit (slurm executor)")
+
+# The pool on this machine, for the local and parallel executors
+# (ln3d_pipeline.executors.local, .parallel). 0 workers means
+# size it: one per visible GPU for a GPU backend, cores / cpus_per_task for
+# a CPU one. LOCAL_GPUS names the cards to pin workers to -- "auto" asks
+# CUDA_VISIBLE_DEVICES and then nvidia-smi, "none" means there are none.
+LOCAL_WORKERS = setting(
+    "LOCAL_WORKERS", 0,
+    description="local/parallel executors: cases at once; 0 sizes it to GPUs or cores")
+LOCAL_GPUS = setting(
+    "LOCAL_GPUS", "auto",
+    description='local/parallel executors: GPUs to pin workers to, e.g. "0,1"; "auto" or "none"')
+
 # The committed values are sized for a production run of full-length
 # targets. A small test asking for 14 cores and 250 GB queues behind work
 # that needs them, for no benefit -- and the Alliance asks that a job
@@ -76,7 +115,7 @@ MEM_PER_TASK_OOM_RETRY = setting(
     description="Memory for the one OOM-triggered retry round")
 
 RUNTIME_STAGE_A = setting("RUNTIME_STAGE_A", "0:30:00")   # filtering + YAML generation (CPU-only)
-RUNTIME_FARM_JOB = setting("RUNTIME_FARM_JOB", "2:00:00")  # per META-Farm metajob
+RUNTIME_FARM_JOB = setting("RUNTIME_FARM_JOB", "2:00:00")  # per farm job: a metajob or an array task
 RUNTIME_STAGE_C = setting("RUNTIME_STAGE_C", "0:10:00")   # orchestrator: status check + next-round submission, no GPU work itself
 RUNTIME_STAGE_D = setting("RUNTIME_STAGE_D", "1:00:00")   # consolidation + QA report
 RUNTIME_STAGE_E = setting("RUNTIME_STAGE_E", "0:30:00")   # upload stage

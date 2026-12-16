@@ -298,7 +298,12 @@ as-is.
 ### Tracking Run Outcomes
 
 `single_case.sh` records the outcome of every case to
-`STATUSES/status.$METAJOB_ID`, in the format meta-farm's own
+`STATUSES/status.$METAJOB_ID` -- one file per concurrent worker, so two
+never append to the same one. Under Slurm the worker is the array task,
+`${SLURM_ARRAY_JOB_ID}_${SLURM_ARRAY_TASK_ID}`; an executor with no
+scheduler sets `LN3DP_WORKER_ID` for each of its workers instead, and the
+script prefers it when it is set (see `ln3d_pipeline/executors/`). The
+format is the one meta-farm's own
 `resubmit.run`/`Status.run` understand (`<case_id> <exit_status>`), plus a
 third `<reason>` field: `OK`, `OOM`, `EXCEPTION`, `BAD_INPUT`, `NO_OUTPUT`
 (exited 0 but produced no output — only checked if `output_check_pattern`

@@ -222,7 +222,7 @@ class RegistryTest(unittest.TestCase):
         """An empty or zero --gpus-per-node is a submission error, so a CPU
         backend must have no such directive at all -- and asking for a GPU it
         never uses would queue HADDOCK3 behind GPU work and idle the card."""
-        from ln3d_pipeline.prepare_farm import write_job_script
+        from ln3d_pipeline.executors.metafarm import write_job_script
 
         with TemporaryDirectory() as tmp:
             boltz_script = Path(tmp) / "boltz.sh"
@@ -768,7 +768,7 @@ class FarmDependencyTest(unittest.TestCase):
 
     def test_a_dependency_becomes_an_sbatch_directive(self):
         from tempfile import TemporaryDirectory
-        from ln3d_pipeline.prepare_farm import write_job_script
+        from ln3d_pipeline.executors.metafarm import write_job_script
 
         with TemporaryDirectory() as tmp:
             path = Path(tmp) / "job_script.sh"
@@ -780,7 +780,7 @@ class FarmDependencyTest(unittest.TestCase):
         """An empty --dependency is a submission error, not a way of asking
         for nothing -- the same trap as an empty --gpus-per-node."""
         from tempfile import TemporaryDirectory
-        from ln3d_pipeline.prepare_farm import write_job_script
+        from ln3d_pipeline.executors.metafarm import write_job_script
 
         with TemporaryDirectory() as tmp:
             path = Path(tmp) / "job_script.sh"
@@ -793,7 +793,7 @@ class FarmDependencyTest(unittest.TestCase):
         so a dependency emitted after `module load` would be ignored and the
         docking farm would start before any structure existed."""
         from tempfile import TemporaryDirectory
-        from ln3d_pipeline.prepare_farm import write_job_script
+        from ln3d_pipeline.executors.metafarm import write_job_script
 
         with TemporaryDirectory() as tmp:
             path = Path(tmp) / "job_script.sh"
@@ -807,6 +807,37 @@ class FarmDependencyTest(unittest.TestCase):
             if l.strip() and not l.startswith("#")
         )
         self.assertLess(dependency_at, first_command)
+
+    def test_a_dependency_that_can_never_be_met_cancels_the_farm(self):
+        """Rather than leaving it pending forever. A folding metajob that
+        reaches its walltime exits non-zero, so `afterok` on it can never be
+        met, and Slurm's default -- which Nibi keeps -- is to leave the
+        docking farm queued with reason DependencyNeverSatisfied. Stage C
+        waits on every farm of the round, so the run would stop there,
+        silently, for good."""
+        from tempfile import TemporaryDirectory
+        from ln3d_pipeline.executors.metafarm import write_job_script
+
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "job_script.sh"
+            write_job_script(path, self._resources(), dependency="afterok:99")
+            lines = path.read_text().splitlines()
+
+        self.assertIn("#SBATCH --kill-on-invalid-dep=yes", lines)
+        first_command = next(i for i, l in enumerate(lines)
+                             if l.strip() and not l.startswith("#"))
+        self.assertLess(lines.index("#SBATCH --kill-on-invalid-dep=yes"), first_command)
+
+    def test_a_farm_with_no_dependency_does_not_carry_the_flag(self):
+        """Keeps every farm that is not held behind another byte-identical
+        to what it was."""
+        from tempfile import TemporaryDirectory
+        from ln3d_pipeline.executors.metafarm import write_job_script
+
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "job_script.sh"
+            write_job_script(path, self._resources())
+            self.assertNotIn("kill-on-invalid-dep", path.read_text())
 
 
 class SubmissionOrderTest(unittest.TestCase):

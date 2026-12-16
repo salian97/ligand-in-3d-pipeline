@@ -4,13 +4,15 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
 Automated Boltz-2 structure and binding-affinity prediction for
-ligand-target complexes at database scale, on Digital Research Alliance of
-Canada clusters. Supply a ligand/target database as CSV, TSV, JSON, XML or
+ligand-target complexes at database scale -- on Digital Research Alliance of
+Canada clusters, on any other Slurm cluster, or on one workstation with no
+scheduler at all. Supply a ligand/target database as CSV, TSV, JSON, XML or
 Excel, or read one straight out of MySQL, with at least
 `Ligand ID`, `Target ID` and `Target Sequence`
 columns; the pipeline reads whichever format it is into one canonical
 table (`ln3d_pipeline/parsers.py`), filters it, generates Boltz-2
-YAML inputs, runs them through META-Farm, retries reason-code-classified
+YAML inputs, runs them -- through META-Farm, a plain Slurm job array, or a
+pool of workers on one machine -- retries reason-code-classified
 failures automatically (bounded by a round cap), and produces a
 consolidated results CSV, an organized structure directory, and a QA report --
 without further manual intervention.
@@ -39,8 +41,10 @@ This repository is the **core** of the workflow the paper describes:
   normalising it to one canonical schema
 - free-ligand conformer generation (ETKDGv3 embedding, MMFF94 minimisation)
 - Boltz-2 input generation for five classes of complex
-- unattended execution on an HPC cluster: META-Farm submission,
-  reason-coded retries, consolidation and a QA report
+- unattended execution through META-Farm or plain Slurm arrays on a
+  cluster, or a pool of workers on a workstation, with reason-coded retries,
+  consolidation and a QA report -- the same results whichever runs it (see
+  [Where the cases run](#where-the-cases-run))
 
 **It does not install or implement the external predictors.** Boltz-2
 itself, AlphaFold2 and AlphaFold3, SWISS-MODEL, trRosettaRNA/SimRNA,
@@ -66,7 +70,9 @@ ln3dp-init                            # short form, after `pip install -e .`
 It detects the scheduler, the module system and META-Farm, asks for the
 account to charge, the address for job notifications and where runs should
 live, warns if that filesystem is close to its file quota, and writes
-`~/.config/ln3dp/config.toml`. It offers to build the virtualenv and
+`~/.config/ln3dp/config.toml`. On a machine with no Slurm it does not ask
+for an account or an address, since nothing would use them, and with no
+module system it writes `modules = []` so that no stage tries `module load`. It offers to build the virtualenv and
 install the optional extras, showing the commands first and doing nothing
 without agreement. It ends by running the check below.
 
@@ -82,7 +88,9 @@ ln3dp-doctor                      # short form, after `pip install -e . --no-dep
 ```
 
 It reports every core requirement, every connector and every optional
-feature, with the exact command to install anything absent. It also lists
+feature, with the exact command to install anything absent -- a `module
+load` and wheelhouse recipe on a cluster, a virtualenv and PyPI one
+elsewhere -- and which executor a run here would use. It also lists
 every setting and where its value came from — a config file, an environment
 variable, or the committed default — and says loudly which ones have never
 been set here, since a value nobody chose is the failure that costs a whole
@@ -449,6 +457,43 @@ DrugBank-era headings (`DrugBank ID`, `Drug SMILES`, `UniProt ID`,
 `Protein Sequence`) are still accepted. Columns the schema does not
 recognise are carried through to the results as source metadata.
 
+### Where the cases run
+
+Which tool runs a case follows from the input (see
+[Choosing a prediction backend](#choosing-a-prediction-backend)). *How* the
+cases are fanned out is a separate choice, the **executor**:
+
+| Executor | Runs a farm as | Where |
+|---|---|---|
+| `metafarm` | META-Farm's `submit.run`: a Slurm array whose jobs balance the cases between them | Alliance clusters |
+| `slurm` | a plain `sbatch --array`, up to 998 tasks; above that each task runs several batches in turn | any Slurm cluster |
+| `local` | a pool of workers on this machine, one per visible GPU | a workstation, or an interactive allocation |
+| `parallel` | the same pool, run by GNU Parallel (or `xargs -P`) | a Linux machine with no scheduler |
+
+`auto`, the default, takes the first of `metafarm`, `slurm` and `local` that
+works here; `parallel` runs only when named. Choose one with
+`--executor NAME` on `bin/submit_pipeline.sh`, `LN3DP_EXECUTOR`, or
+`executor = "..."` in the config file, and `ln3dp-doctor` shows which a run
+would use. A run records the executor it started with and its retry rounds
+use the same one, whatever the setting says by then.
+
+The answer does not depend on the choice: `tests/test_executor_equivalence.py`
+runs one input -- with a retry, a batch that runs out of rounds, a case
+skipped inside a good batch and a filtered row -- through every executor
+that can run without a cluster, and requires byte-identical
+`final_results.csv` and `qa_report.csv`.
+
+With `local` or `parallel` there is nothing to submit to, so
+`bin/submit_pipeline.sh` runs every stage itself and **stays in the
+foreground until the QA report is written** -- start it under `nohup` or
+`tmux` for anything long. Workers are pinned to one GPU each through
+`CUDA_VISIBLE_DEVICES`. A Boltz-2 or AlphaFold2 farm on a machine with no
+visible GPU is refused before anything runs; both need CUDA, so on a Mac
+`local` is for preparing and checking inputs, not for folding them. The
+knobs -- `MAX_FARM_JOBS` and `ARRAY_CONCURRENCY` for `slurm`,
+`LOCAL_WORKERS` and `LOCAL_GPUS` for the pool -- are in
+[`docs/environment.md`](docs/environment.md#how-cases-are-run).
+
 ### Large runs: where the structures go
 
 By default each predicted structure is written as its own file, which is the
@@ -616,10 +661,12 @@ refuses a password file that others can read.
 A database goes through exactly the same canonicalisation and validation as a
 file, so a bad identifier or a missing column is caught the same way.
 
-Prints `{"run_id", "run_dir", "round_1_job_ids", "msa_job_id",
-"stage_b_job_id", "state_file"}` and returns immediately (after a short,
-blocking filtering stage) -- everything else runs unattended via chained
-SLURM job dependencies.
+Prints `{"run_id", "run_dir", "executor", "round_1_job_ids", "msa_job_id",
+"stage_b_job_id", "state_file"}`. With a scheduler it returns immediately
+(after a short, blocking filtering stage) and everything else runs
+unattended via chained Slurm job dependencies. With `local` or `parallel` it
+returns when the run is finished, and `round_1_job_ids` holds a synthetic id
+naming the pool that ran round 1.
 
 Every key is always present. Which ones carry a value says how the run was
 shaped: with the ColabFold server, `round_1_job_ids` lists round 1's farm
@@ -710,20 +757,24 @@ which are present.
    have no internet access. **Structure retrieval**
    (`ln3d_pipeline/retrieve.py`) runs here too, for the same reason — see
    below. With a local MMseqs2 search the constraint is the opposite one
-   (many cores, no network), so this step becomes its own Slurm job and
-   step 3 is held behind it — see "Where alignments come from".
-3. **Stage B** (`ln3d_pipeline/prepare_farm.py`) builds and submits a
-   META-Farm batch-mode farm for round 1, excluding any protein whose MSA
-   failed to precompute (`msa_excluded_subdirs.csv`), then chains Stage C
-   behind that farm's jobs. It knows their job ids, so it is the only thing
-   that can — which is what lets it run as a job itself when the MSA stage
-   did.
+   (many cores, no network), so on a cluster this step becomes its own
+   Slurm job and step 3 is held behind it — see "Where alignments come
+   from". With no scheduler it simply runs here.
+3. **Stage B** (`ln3d_pipeline/prepare_farm.py`) builds round 1's farms --
+   one per backend, excluding any protein whose MSA failed to precompute
+   (`msa_excluded_subdirs.csv`) -- and hands them to the run's executor
+   (`ln3d_pipeline/executors/`), which it resolves once and records in
+   `orchestration_state.json`. Then it chains Stage C behind them. It
+   knows their job ids, so it is the only thing that can — which is what
+   lets it run as a job itself when the MSA stage did.
 4. **Stage C** (`ln3d_pipeline/orchestrate.py`) runs once round 1's
    farm finishes: classifies every case via
    `ln3d_pipeline.framework.farm_status` +
-   `ln3d_pipeline/config/retry_policy.py`, and either submits Stage D or builds and submits the next retry round --
-   self-chaining via `sbatch --dependency=afterany:...` up to
-   `--max-rounds` times.
+   `ln3d_pipeline/config/retry_policy.py`, and either starts Stage D or
+   builds the next retry round -- each failed batch retried by the backend
+   it came from -- and chains itself behind it, up to `--max-rounds` times:
+   with `sbatch --dependency=afterany:...` under a scheduler, in the same
+   process without one.
 5. **Stage D** (`ln3d_pipeline/consolidate_and_qa.py`) merges every
    round's results, collects predicted structures, writes `final_results.csv` and
    `qa_report.csv`, and updates `run_ledger.csv`.
@@ -749,6 +800,8 @@ ln3d_pipeline/config/     cluster_settings.py (every setting and why its
                           default is what it is), sources.py (where a value
                           comes from: flag, environment, config file,
                           committed default), retry_policy.py
+ln3d_pipeline/executors/  how a farm's cases are run: metafarm, slurm,
+                          local, parallel -- and the one seam they share
 ln3d_pipeline/framework/  vendored Boltz-2 YAML generation + META-Farm layer
 slurm/                    sbatch templates for stages A/C/D/E, plus the MSA
                           stage and Stage B for when a local search makes
@@ -759,7 +812,9 @@ examples/                 mini databases in four formats + the SQL extraction te
 scripts/                  migrate_legacy_run.py, cleanup_boltz_cache.py,
                           run_tests_without_boltz.py
 docs/                     environment.md, framework.md
-tests/                    parsers, schema, MSA, consolidation, Stage A-D smoke test
+tests/                    parsers, schema, MSA, consolidation, Stage A-D smoke
+                          test, and a run of every executor end to end
+                          (a stand-in boltz lives in tests/fixtures/)
 ```
 
 ## Contributing

@@ -204,6 +204,30 @@ work that genuinely needs it, for no benefit.
 Note that Slurm reads `G` as 1024 MB, not 1000 MB, so `64G` is 65536 MB. It
 says so in a `sbatch: NOTE:` line that is easy to skim past.
 
+### How cases are run
+
+Which tool runs a case and how cases are fanned out are separate choices.
+The first follows from the input (see `ln3dp-check`); this is the second.
+`ln3dp-doctor` shows what `auto` picks here and why.
+
+| Variable | Default | Effect |
+|---|---|---|
+| `LN3DP_EXECUTOR` | `auto` | `metafarm` (META-Farm's `submit.run`, Alliance clusters), `slurm` (a plain `sbatch --array`, any Slurm cluster), `local` (a pool of workers on this machine, no scheduler) or `parallel` (the same pool run by GNU Parallel, or `xargs -P`; Linux). `auto` picks the first of the first three that works here, in that order; `parallel` only when named |
+| `LN3DP_MAX_FARM_JOBS` | `998` | Most array tasks one farm queues. Slurm counts each as a job; Alliance allows 1,000 per account. Above it, each task runs several batches in turn |
+| `LN3DP_ARRAY_CONCURRENCY` | `0` | `slurm` only: at most this many of a farm's tasks at once (`--array=1-N%C`). `0` is no limit. Peak file count grows with this, not with run size |
+| `LN3DP_LOCAL_WORKERS` | `0` | `local` and `parallel`: cases at once. `0` is one per visible GPU, or cores ÷ `cpus_per_task` for a CPU backend |
+| `LN3DP_LOCAL_GPUS` | `auto` | `local` and `parallel`: GPUs to pin workers to, e.g. `0,1`. `auto` reads `CUDA_VISIBLE_DEVICES`, then `nvidia-smi -L`; `none` means there are none |
+
+With `local` or `parallel`, `bin/submit_pipeline.sh` runs every stage itself and stays in
+the foreground until the QA report is written — start it under `nohup` or
+`tmux` for anything long. A GPU backend on a machine with no visible GPU is
+refused before anything runs. Boltz-2 needs CUDA, so on a Mac `local` is for
+preparing inputs, not folding them.
+
+A run records the executor it resolved in `orchestration_state.json`, and its
+retry rounds read it from there, so changing this mid-run affects only the
+next run.
+
 ### Scale: where files go
 
 Both default to off, and a run large enough to need one needs both. See

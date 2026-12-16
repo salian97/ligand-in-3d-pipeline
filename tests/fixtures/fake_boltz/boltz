@@ -1,0 +1,90 @@
+#!/usr/bin/env python3
+"""
+A stand-in for `boltz predict`, for tests that run a whole farm.
+
+For every YAML in the input directory it writes what Boltz-2 writes and
+what consolidation reads -- the structure, its confidence JSON, and the
+processed record that says whether an affinity is wanted (never, here) --
+under <out_dir>/boltz_results_<dir>/, exactly where Boltz-2 puts them.
+
+The values are derived from the case's name, so two runs of the same input
+produce identical results whichever executor ran them. That is what makes
+it usable for the equivalence test: a difference in output can only come
+from the pipeline, never from here.
+
+Three switches, each a comma-separated list, exercise the failure paths:
+
+* FAKE_BOLTZ_FAIL_FIRST names batch directories whose first attempt fails
+  the way a crashed Boltz-2 does (a traceback, exit 1 -- reason EXCEPTION,
+  which Stage C retries); every later attempt succeeds. A retry round.
+* FAKE_BOLTZ_FAIL_ALWAYS names batch directories that fail every attempt,
+  so they run out of rounds: PERMANENT_FAIL_MAX_ROUNDS.
+* FAKE_BOLTZ_SKIP names case stems Boltz-2 silently skips inside a batch
+  that otherwise succeeds and exits 0 -- the per-case failure a batch exit
+  code cannot show.
+
+Standard library only: it runs as a subprocess of the farm's runner,
+whatever interpreter happens to be first on PATH.
+"""
+
+import hashlib
+import json
+import os
+import sys
+from pathlib import Path
+
+
+def score(stem: str, salt: str) -> float:
+    digest = hashlib.sha256(f"{salt}:{stem}".encode()).hexdigest()
+    return round(int(digest[:8], 16) / 0xFFFFFFFF, 6)
+
+
+def main(argv):
+    if not argv or argv[0] != "predict":
+        print(f"fake boltz: expected `predict`, got {argv!r}", file=sys.stderr)
+        return 2
+    source = Path(argv[1])
+    out_dir = Path(argv[argv.index("--out_dir") + 1])
+    root = out_dir / f"boltz_results_{source.name}"
+
+    def listed(variable):
+        return {s for s in os.environ.get(variable, "").split(",") if s}
+
+    if source.name in listed("FAKE_BOLTZ_FAIL_ALWAYS"):
+        print("Traceback (most recent call last):", file=sys.stderr)
+        print("RuntimeError: fake boltz failing this batch every time, as asked",
+              file=sys.stderr)
+        return 1
+
+    fail_first = listed("FAKE_BOLTZ_FAIL_FIRST")
+    skip = listed("FAKE_BOLTZ_SKIP")
+    marker = out_dir / f".fake_boltz_attempted_{source.name}"
+    if source.name in fail_first and not marker.exists():
+        out_dir.mkdir(parents=True, exist_ok=True)
+        marker.write_text("1\n")
+        print("Traceback (most recent call last):", file=sys.stderr)
+        print("RuntimeError: fake boltz failing this batch once, as asked", file=sys.stderr)
+        return 1
+
+    for yaml in sorted(source.glob("*.yaml")):
+        stem = yaml.stem
+        if stem in skip:
+            continue
+        predictions = root / "predictions" / stem
+        predictions.mkdir(parents=True, exist_ok=True)
+        (predictions / f"{stem}_model_0.cif").write_text(
+            f"data_{stem}\n_entry.id {stem}\n")
+        (predictions / f"confidence_{stem}_model_0.json").write_text(json.dumps({
+            "confidence_score": score(stem, "confidence"),
+            "ptm": score(stem, "ptm"),
+            "iptm": score(stem, "iptm"),
+            "complex_plddt": score(stem, "plddt"),
+        }))
+        records = root / "processed" / "records"
+        records.mkdir(parents=True, exist_ok=True)
+        (records / f"{stem}.json").write_text(json.dumps({"id": stem, "affinity": None}))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

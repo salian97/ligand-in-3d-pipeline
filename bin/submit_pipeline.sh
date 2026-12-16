@@ -8,8 +8,16 @@
 # Run on a login node (this is also what an external trigger, once it
 # exists, would invoke over SSH -- see external_trigger/README.md).
 #
+# With an executor that has no scheduler -- `local` or `parallel`, on a
+# workstation -- there is nothing to submit to, so this runs every stage
+# itself instead and stays in the foreground until the QA report is written. Start it
+# under nohup or tmux for anything long. Which executor is used is the
+# `executor` setting (LN3DP_EXECUTOR, or --executor here); `auto` picks
+# META-Farm, then plain Slurm, then local -- see ln3d_pipeline/executors.
+#
 # Usage: bin/submit_pipeline.sh <input-database> --label NAME [--max-rounds N]
 #                               [--sql-query FILE] [--output-format FORMAT]
+#                               [--executor auto|metafarm|slurm|local|parallel]
 #
 # --materialize-inputs makes each batch rebuild its own YAML inputs in
 # $SLURM_TMPDIR at run time instead of Stage A writing every case's up
@@ -50,12 +58,13 @@ while [[ $# -gt 0 ]]; do
     --sql-query) SQL_QUERY="$2"; shift 2 ;;
     --output-format) OUTPUT_FORMAT="$2"; shift 2 ;;
     --materialize-inputs) export LN3DP_MATERIALIZE_INPUTS=1; shift ;;
+    --executor) export LN3DP_EXECUTOR="$2"; shift 2 ;;
     *) INPUT_DB="$1"; shift ;;
   esac
 done
 
 if [[ -z "$INPUT_DB" || -z "$LABEL" ]]; then
-  echo "Usage: $0 <input-database> --label NAME [--max-rounds N] [--output-format sqlite|zip|files] [--materialize-inputs]" >&2
+  echo "Usage: $0 <input-database> --label NAME [--max-rounds N] [--output-format sqlite|zip|files] [--materialize-inputs] [--executor NAME]" >&2
   exit 1
 fi
 if [[ -n "$OUTPUT_FORMAT" ]]; then
@@ -94,12 +103,21 @@ if [[ -z "${MSA_PROVIDER_NAME:-}" ]]; then
   echo "[submit_pipeline] LN3DP_MSA_PROVIDER names a provider that cannot run here. Run ln3dp-doctor for the remedy." >&2
   exit 1
 fi
+# Likewise for the executor: empty means the one named, or every one `auto`
+# tried, cannot run here.
+if [[ -z "${EXECUTOR:-}" ]]; then
+  echo "[submit_pipeline] no usable executor (LN3DP_EXECUTOR=${LN3DP_EXECUTOR:-auto}). Run ln3dp-doctor to see what each needs." >&2
+  exit 1
+fi
 
 RUN_ID="${LABEL}-$(date +%Y%m%d-%H%M%S)"
 RUN_DIR="$(python3 -c "from ln3d_pipeline.config.cluster_settings import RUNS_ROOT; print(RUNS_ROOT)")/$RUN_ID"
 mkdir -p "$RUN_DIR"
 
-echo "[submit_pipeline] run_id=$RUN_ID run_dir=$RUN_DIR max_rounds=$MAX_ROUNDS output_format=$OUTPUT_FORMAT materialize_inputs=${LN3DP_MATERIALIZE_INPUTS:-0}" >&2
+echo "[submit_pipeline] run_id=$RUN_ID run_dir=$RUN_DIR max_rounds=$MAX_ROUNDS output_format=$OUTPUT_FORMAT materialize_inputs=${LN3DP_MATERIALIZE_INPUTS:-0} executor=$EXECUTOR" >&2
+if [[ "$EXECUTOR_HAS_SCHEDULER" != "1" ]]; then
+  echo "[submit_pipeline] $EXECUTOR has no scheduler: every stage runs here, in the foreground, until the QA report is written." >&2
+fi
 
 # --- Stage A: filter + generate YAMLs (blocks; short, CPU-only) ---
 # -o keeps SLURM's job output with the run it belongs to. Without it every
@@ -107,10 +125,18 @@ echo "[submit_pipeline] run_id=$RUN_ID run_dir=$RUN_DIR max_rounds=$MAX_ROUNDS o
 # happened in -- here the repository root, which then accumulates a stray
 # file per job, far from the run that produced it.
 mkdir -p "$RUN_DIR/logs"
-sbatch --wait \
-  -A "$SLURM_ACCOUNT" -t "$RUNTIME_STAGE_A" --mail-user="$MAIL_USER" --mail-type=FAIL \
-  -o "$RUN_DIR/logs/stage_a-%j.out" \
-  slurm/stage_a_generate_yamls.sh "$RUN_DIR" "$INPUT_DB" "$SQL_QUERY"
+if [[ "$EXECUTOR_HAS_SCHEDULER" == "1" ]]; then
+  sbatch --wait \
+    -A "$SLURM_ACCOUNT" -t "$RUNTIME_STAGE_A" --mail-user="$MAIL_USER" --mail-type=FAIL \
+    -o "$RUN_DIR/logs/stage_a-%j.out" \
+    slurm/stage_a_generate_yamls.sh "$RUN_DIR" "$INPUT_DB" "$SQL_QUERY"
+else
+  # The same script the job runs, run here. `|| true` so a failure reaches
+  # the check below and gets its message, rather than ending this script
+  # at the pipe with none.
+  bash slurm/stage_a_generate_yamls.sh "$RUN_DIR" "$INPUT_DB" "$SQL_QUERY" 2>&1 \
+    | tee "$RUN_DIR/logs/stage_a.out" || true
+fi
 
 if [[ ! -f "$RUN_DIR/stage_a.SUCCESS" ]]; then
   echo "[submit_pipeline] Stage A did not report success; aborting. Check $RUN_DIR/stage_a_stats.json and slurm logs." >&2
@@ -170,7 +196,10 @@ fi
 # because Stage B reads the failure log to decide which cases to exclude.
 # Everything after that point is submitted rather than run, so this script
 # exits with the run safely in the queue.
-if [[ "$MSA_NEEDS_COMPUTE_NODE" == "1" ]]; then
+#
+# With no scheduler there is no compute node to send it to: this machine is
+# the compute node, so the search runs here, below, like the web service.
+if [[ "$MSA_NEEDS_COMPUTE_NODE" == "1" && "$EXECUTOR_HAS_SCHEDULER" == "1" ]]; then
   echo "[submit_pipeline] MSA provider $MSA_PROVIDER_NAME needs a compute node: submitting the MSA stage as a job, with Stage B held behind it." >&2
 
   MSA_JOB_ID="$(sbatch --parsable \
@@ -194,11 +223,12 @@ if [[ "$MSA_NEEDS_COMPUTE_NODE" == "1" ]]; then
     -o "$RUN_DIR/logs/stage_b-%j.out" \
     slurm/stage_b_prepare_farm.sh --run-dir "$RUN_DIR" --max-rounds "$MAX_ROUNDS")"
 
-  RUN_ID="$RUN_ID" RUN_DIR="$RUN_DIR" MSA_JOB_ID="$MSA_JOB_ID" STAGE_B_JOB_ID="$STAGE_B_JOB_ID" python -c "
+  RUN_ID="$RUN_ID" RUN_DIR="$RUN_DIR" MSA_JOB_ID="$MSA_JOB_ID" STAGE_B_JOB_ID="$STAGE_B_JOB_ID" EXECUTOR="$EXECUTOR" python -c "
 import json, os
 print(json.dumps({
     'run_id': os.environ['RUN_ID'],
     'run_dir': os.environ['RUN_DIR'],
+    'executor': os.environ['EXECUTOR'],
     # Round 1's farm does not exist yet: Stage B builds and submits it once
     # the MSA job has finished. orchestration_state.json carries its job
     # ids from that point on, which is where a poller should read them.
@@ -209,6 +239,12 @@ print(json.dumps({
 }))
 "
   exit 0
+fi
+
+# A local search run here rather than as a job needs what the MSA job would
+# have loaded: mmseqs is a binary on PATH, not a wheel.
+if [[ "$MSA_NEEDS_COMPUTE_NODE" == "1" && -n "${MSA_MODULES:-}" ]]; then
+  module load $MSA_MODULES
 fi
 
 python -m ln3d_pipeline.framework.precompute_msas "$RUN_DIR" --workers "$MSA_PRECOMPUTE_WORKERS" --msa-server-url "$MSA_SERVER_URL" --msa-format "$MSA_FORMAT" || \
@@ -230,7 +266,13 @@ fi
 # behind them itself. It is the same sbatch either way, and keeping it in
 # one place is what lets Stage B also run as a job (above) with nothing on
 # a login node left to chain anything.
+#
+# With no scheduler this one line is the rest of the run: Stage B runs round
+# 1, then Stage C and every retry round, then Stage D, all in-process, with
+# their progress on stderr. Its stdout is still only the JSON line -- the
+# last line, read as such in case anything else ever prints.
 STAGE_B_OUTPUT="$(python -m ln3d_pipeline.prepare_farm --run-dir "$RUN_DIR" --max-rounds "$MAX_ROUNDS" --chain-stage-c)"
+STAGE_B_OUTPUT="$(printf '%s\n' "$STAGE_B_OUTPUT" | tail -n 1)"
 echo "[submit_pipeline] $STAGE_B_OUTPUT" >&2
 
 ROUND_1_JOB_IDS="$(python -c "import json,sys; print(' '.join(json.loads(sys.argv[1])['job_ids']))" "$STAGE_B_OUTPUT")"
@@ -239,11 +281,12 @@ if [[ -z "$ROUND_1_JOB_IDS" ]]; then
   exit 1
 fi
 
-RUN_ID="$RUN_ID" RUN_DIR="$RUN_DIR" ROUND_1_JOB_IDS="$ROUND_1_JOB_IDS" python -c "
+RUN_ID="$RUN_ID" RUN_DIR="$RUN_DIR" ROUND_1_JOB_IDS="$ROUND_1_JOB_IDS" EXECUTOR="$EXECUTOR" python -c "
 import json, os
 print(json.dumps({
     'run_id': os.environ['RUN_ID'],
     'run_dir': os.environ['RUN_DIR'],
+    'executor': os.environ['EXECUTOR'],
     'round_1_job_ids': os.environ['ROUND_1_JOB_IDS'].split(),
     # Present and empty: the MSA stage ran inline on this login node, so
     # there was no job to wait for and Stage B is already done.

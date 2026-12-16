@@ -23,11 +23,13 @@ RUN_DIR="$1"
 INPUT_DB="$2"
 SQL_QUERY="${3:-}"   # only set when INPUT_DB is a database connection string
 
-# NOT ${BASH_SOURCE[0]}-based: Slurm executes a COPY of this script from a
-# spool dir, so that would resolve to the wrong place. SLURM_SUBMIT_DIR is
-# set by Slurm to wherever sbatch was invoked from (always the repo root --
-# bin/submit_pipeline.sh and slurm_utils.submit_sbatch both cd there first).
-cd "$SLURM_SUBMIT_DIR"
+# NOT ${BASH_SOURCE[0]}-based under Slurm: Slurm executes a COPY of this
+# script from a spool dir, so that would resolve to the wrong place.
+# SLURM_SUBMIT_DIR is set by Slurm to wherever sbatch was invoked from
+# (always the repo root -- bin/submit_pipeline.sh and
+# slurm_utils.submit_sbatch both cd there first). Run directly, as an
+# executor with no scheduler does, there is no copy and BASH_SOURCE is right.
+cd "${SLURM_SUBMIT_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 
 # Captured first, then evaluated: `eval "$(cmd)"` discards cmd's exit
 # status, so a config file this cannot read would reach `module load
