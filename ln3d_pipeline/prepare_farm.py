@@ -314,6 +314,16 @@ def main() -> None:
     n_cases_total = 0
     per_backend = {}
 
+    # With no scheduler, submitting round 1 *is* running it, which can take
+    # hours; the state file has to exist meanwhile or bin/query_run_status.sh
+    # reports the run as UNKNOWN for all of them. With a scheduler it is
+    # written after submission, as it always was, so a submission that fails
+    # leaves no state claiming the run is under way.
+    state = None
+    if not executor.has_scheduler:
+        state = state_mod.init(run_dir, run_id=run_dir.name,
+                               max_rounds=args.max_rounds, executor=executor.name)
+
     for backend in sorted(by_backend, key=submission_order):
         predictor = PREDICTORS[backend]
         farm_dir = run_dir / "round_1" / predictor.farm_prefix
@@ -334,8 +344,9 @@ def main() -> None:
             "dependency": dependency or "",
         }
 
-    state = state_mod.init(run_dir, run_id=run_dir.name, max_rounds=args.max_rounds,
-                           executor=executor.name)
+    if state is None:
+        state = state_mod.init(run_dir, run_id=run_dir.name,
+                               max_rounds=args.max_rounds, executor=executor.name)
     state_mod.append_round(
         run_dir, state, round_num=1, farm_dirs=farm_dirs, job_ids=job_ids,
         n_cases=n_cases_total,

@@ -378,12 +378,13 @@ def run(run_dir: Path, round_num: int, max_rounds: int) -> None:
     )
 
 
-def main() -> None:
+def main(argv=None) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--run-dir", required=True, type=Path)
     parser.add_argument("--round", required=True, type=int)
     parser.add_argument("--max-rounds", required=True, type=int)
-    args = parser.parse_args()
+    # argv for an executor with no scheduler, which calls this in-process.
+    args = parser.parse_args(argv)
     run(args.run_dir, args.round, args.max_rounds)
 
 

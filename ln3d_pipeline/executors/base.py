@@ -200,3 +200,57 @@ class SchedulerExecutor(Executor):
         if job_ids:
             subprocess.run(["scancel", *job_ids], check=True,
                            capture_output=True, text=True)
+
+
+#: The stages an executor with no scheduler runs in-process, by the script a
+#: Slurm executor would have submitted. Only the two that are ever chained:
+#: Stage C after a farm, Stage D after the last round.
+INLINE_STAGES = {
+    "stage_c_orchestrate.sh": "ln3d_pipeline.orchestrate",
+    "stage_d_consolidate.sh": "ln3d_pipeline.consolidate_and_qa",
+}
+
+
+class NoSchedulerExecutor(Executor):
+    """The part every executor with no scheduler shares.
+
+    `submit` returns only once every case has run, so by the time anything
+    asks, every job is finished and there is nothing left to cancel. And the
+    next stage is simply called: Stage C in the same process as the farm it
+    classifies, Stage D in the same process as the last Stage C. A run is
+    one foreground process from Stage B to the QA report.
+    """
+
+    has_scheduler = False
+
+    def poll(self, job_ids) -> bool:
+        return True
+
+    def cancel(self, job_ids) -> None:
+        return None
+
+    def chain(self, script, args, *, after=None, dependency_type="afterany",
+              sbatch_overrides=None) -> str:
+        """Run the stage now, in this process, by calling its `main`.
+
+        Its stdout goes to stderr meanwhile. Stage B's stdout is one line of
+        JSON that bin/submit_pipeline.sh parses, and the stages chained
+        beneath it print progress -- which belongs on the terminal, live,
+        not appended to that line hours later.
+
+        `after`, `dependency_type` and `sbatch_overrides` mean nothing here:
+        the farm this follows has already finished.
+        """
+        import contextlib
+        import importlib
+        import sys
+
+        name = Path(script).name
+        if name not in INLINE_STAGES:
+            raise ExecutorError(
+                f"{self.name} cannot run {name} in-process; it knows "
+                f"{', '.join(sorted(INLINE_STAGES))}")
+        module = importlib.import_module(INLINE_STAGES[name])
+        with contextlib.redirect_stdout(sys.stderr):
+            module.main(list(args))
+        return "inline"

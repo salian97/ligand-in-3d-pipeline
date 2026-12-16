@@ -21,6 +21,7 @@ because a module was or was not loaded in the job that ran Stage C.
 from typing import Dict, List, Optional
 
 from ln3d_pipeline.executors.base import Executor, ExecutorError
+from ln3d_pipeline.executors.local import LocalExecutor
 from ln3d_pipeline.executors.metafarm import MetaFarmExecutor
 from ln3d_pipeline.executors.slurm import SlurmArrayExecutor
 
@@ -29,13 +30,15 @@ EXECUTORS: Dict[str, Executor] = {
     for executor in (
         MetaFarmExecutor(),
         SlurmArrayExecutor(),
+        LocalExecutor(),
     )
 }
 
 #: What `auto` tries, most capable first. META-Farm before plain Slurm
 #: because its load balancing is real and already proven on these runs;
-#: plain Slurm is what a cluster without it gets.
-AUTO_ORDER = ("metafarm", "slurm")
+#: plain Slurm is what a cluster without it gets; and a machine with no
+#: scheduler at all runs locally, which always works, so it is last.
+AUTO_ORDER = ("metafarm", "slurm", "local")
 
 AUTO = "auto"
 

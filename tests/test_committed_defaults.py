@@ -45,6 +45,8 @@ EXPECTED = {
     "EXECUTOR": "auto",
     "MAX_FARM_JOBS": 998,
     "ARRAY_CONCURRENCY": 0,
+    "LOCAL_WORKERS": 0,
+    "LOCAL_GPUS": "auto",
     "GPU_SPEC": "h100:1",
     "CPUS_PER_TASK": 14,
     "MEM_PER_TASK": "250G",
