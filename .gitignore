@@ -15,3 +15,9 @@ runs/
 # slurm_utils._log_destination and bin/submit_pipeline.sh), but a job
 # submitted by hand from the repo root still lands here.
 slurm-*.out
+
+# Per-clone settings (ln3d_pipeline/config/sources.py). It holds one
+# deployment's account, paths and sizing, which is the opposite of what the
+# committed defaults are for -- and committing one would also change what
+# the test suite reads.
+.ln3dp.toml

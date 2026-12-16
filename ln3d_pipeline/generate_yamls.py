@@ -25,7 +25,7 @@ from typing import Optional
 from ln3d_pipeline.framework.config import BoltzConfig
 from ln3d_pipeline.framework.yaml_generator import BoltzYAMLGenerator
 
-from ln3d_pipeline.config import cluster_settings
+from ln3d_pipeline.config import cluster_settings, sources
 from ln3d_pipeline import conformers
 from ln3d_pipeline.filtering import (
     apply_filters,
@@ -55,6 +55,14 @@ def run(
 ) -> dict:
     run_dir = Path(run_dir)
     run_dir.mkdir(parents=True, exist_ok=True)
+
+    # Before anything else, so that a run which fails here still says how
+    # it was configured -- which is when that question is asked. Written
+    # as a usable config file rather than a log line, so the answer to
+    # "what did this run use" is also the way to run it again: see
+    # sources.write_record.
+    sources.write_record(
+        run_dir / sources.RUN_RECORD_FILENAME, title=run_dir.name)
 
     # The one place a source database is read. load_source reads a file by
     # suffix or runs sql_query against a database, then folds the headings to

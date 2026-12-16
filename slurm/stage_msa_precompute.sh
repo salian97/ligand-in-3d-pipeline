@@ -35,8 +35,22 @@ MSA_FORMAT="${2:-files}"
 # set by Slurm to wherever sbatch was invoked from (always the repo root).
 cd "$SLURM_SUBMIT_DIR"
 
-eval "$(python3 -m ln3d_pipeline.print_settings)"
-module load $MODULES
+# Pin this stage to the configuration the run started with, before
+# anything reads a setting. See slurm/pin_run_settings.sh.
+source slurm/pin_run_settings.sh "$@"
+
+# Captured first, then evaluated: `eval "$(cmd)"` discards cmd's exit
+# status, so a config file this cannot read would reach `module load
+# $MODULES` with nothing set and fail there instead, naming a variable
+# rather than the file. Python has already said what is wrong on stderr.
+SETTINGS="$(python3 -m ln3d_pipeline.print_settings)" || exit 1
+eval "$SETTINGS"
+# Empty on a site with no module system, where MODULES is set to "" and
+# the environment is whatever the caller already has. Unguarded, `module
+# load` with no arguments fails and takes the whole script with it.
+if [[ -n "${MODULES:-}" ]]; then
+  module load $MODULES
+fi
 # mmseqs is a binary on PATH rather than a wheel, so colabfold_search
 # cannot find it without this. Empty on a site with no module system.
 if [[ -n "${MSA_MODULES:-}" ]]; then

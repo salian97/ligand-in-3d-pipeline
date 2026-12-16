@@ -14,15 +14,31 @@ is not, and what to run.
 
 Exits 0 whether or not anything is missing, because a report that fails is
 annoying to run. Pass --strict to exit 1 when something required is absent,
-which is what a job script wants.
+which is what a job script wants. The one exception is a config file this
+cannot read: then nothing could be checked at all, so it exits 1 either way
+and says what is wrong with the file.
+
+It also reports **every setting and where its value came from**, and says
+loudly which ones are still the committed defaults. That last part is the
+point: a value nobody chose is this project's least favourite kind of
+failure, and the config layer's one real trap is a sparse `$LN3DP_CONFIG`
+file silently reverting the rest to values sized for somebody else's run.
 """
 
 import argparse
+import os
 import sys
+from pathlib import Path
 from typing import List, Tuple
 
-from ln3d_pipeline import msa
-from ln3d_pipeline.connectors import all_connectors, distribution_version
+from ln3d_pipeline.config.sources import ConfigError, Source
+
+#: Placeholders whose committed value might, by luck, still be right --
+#: checked by seeing whether what it names exists. `~/envs/drugbank-in-3d`
+#: is a plausible place to have put a virtualenv, in a way that
+#: `your-slurm-account` is not a plausible account, so this one is reported
+#: as unset only when the directory is not there either.
+EXISTS_IF_SET = {"VENV_PATH"}
 
 #: Packages the pipeline needs for any run at all. Mirrors the `dependencies`
 #: list in pyproject.toml plus RDKit; tests/test_connectors.py asserts the two
@@ -35,6 +51,51 @@ CORE = [
     ("openpyxl", "Excel input"),
     ("rdkit", "Conformer generation, SMILES and InChI validation"),
 ]
+
+#: RDKit is the one core package that is not a pip install everywhere. On
+#: an Alliance cluster the wheelhouse ships a deliberate dummy wheel that
+#: refuses to install and tells you to load the module instead, and the
+#: module has to be loaded *before* the virtualenv is created, because
+#: that is when its presence is baked in. Everywhere else it is ordinary.
+RDKIT_REMEDY_MODULE = (
+    "module load rdkit/2024.09.6\n"
+    "The wheelhouse's rdkit wheel is a deliberate dummy that refuses to\n"
+    "install: RDKit comes from the module. Load it BEFORE creating the\n"
+    "virtualenv -- its presence is baked in at creation time."
+)
+RDKIT_REMEDY_PIP = "pip install 'ln3d-pipeline[rdkit]'"
+
+
+def _has_modules() -> bool:
+    """Whether this machine has an Lmod module system."""
+    return bool(os.environ.get("LMOD_CMD"))
+
+
+def core_remedies(missing: List[str]) -> List[Tuple[str, str]]:
+    """How to install the packages without which nothing runs.
+
+    These had none until now: the Core loop marked a package MISSING and
+    never added an instruction, so the one category that stops *every* run
+    was the one category with no way out of it.
+
+    The five declared dependencies share a single remedy, because they
+    come from one install and listing `pip install pandas` five times is
+    noise. RDKit gets its own, because it is the one that differs by site.
+    """
+    remedies = []
+    declared = [name for name in missing if name != "rdkit"]
+    if declared:
+        install = ("pip install --no-index -r requirements.txt"
+                   if _has_modules() else "pip install -e .")
+        remedies.append((
+            ", ".join(declared),
+            f"{install}\nAll of these are declared dependencies, so one "
+            f"install covers them."))
+    if "rdkit" in missing:
+        remedies.append((
+            "rdkit",
+            RDKIT_REMEDY_MODULE if _has_modules() else RDKIT_REMEDY_PIP))
+    return remedies
 
 #: Optional features and the extra that installs each. Mirrors
 #: pyproject.toml's [project.optional-dependencies]; same test guards it.
@@ -60,24 +121,139 @@ def _render(rows) -> List[str]:
     return lines
 
 
+def _display(value) -> str:
+    """One setting's value, as a person reads it."""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (list, tuple)):
+        return " ".join(str(v) for v in value) or "(none)"
+    text = str(value)
+    return text if text else "(empty)"
+
+
+def _never_set(resolved) -> bool:
+    """A placeholder still in use, and not accidentally correct."""
+    if not resolved.unset:
+        return False
+    if resolved.name in EXISTS_IF_SET:
+        return not Path(str(resolved.value)).expanduser().is_dir()
+    return True
+
+
+#: Widest the value column is allowed to make every *other* row. A handful
+#: of values are long paths -- the CVMFS database directories are 78
+#: characters -- and aligning on those would push every note out past
+#: column 100. Past the cap a value simply overflows and carries its own
+#: note right, which costs one row's tidiness instead of the whole table's.
+VALUE_COLUMN_CAP = 26
+
+
+def _settings_rows(rows) -> List[str]:
+    """Three columns: name, value, and a note. Aligned on what is there."""
+    if not rows:
+        return []
+    name_width = max(len(r[1]) for r in rows)
+    value_width = min(max(len(r[2]) for r in rows), VALUE_COLUMN_CAP)
+    return [
+        f"  {mark} {name:<{name_width}}  {value:<{value_width}}  {note}".rstrip()
+        for mark, name, value, note in rows
+    ]
+
+
+def settings_report() -> Tuple[List[str], List[str], bool]:
+    """Every setting, grouped by where its value came from.
+
+    Returns (lines, names_never_set, ok). Grouped rather than listed with a
+    provenance column, so that the committed defaults form one block with a
+    heading that can say what they are -- which is the part a person is
+    least likely to have thought about and most likely to be bitten by.
+    """
+    # Imported here, not at module scope: this import is what reads the
+    # config files, and a file that cannot be read must produce a report
+    # saying so rather than a traceback from somebody's import statement.
+    from ln3d_pipeline.config import sources
+    from ln3d_pipeline.config import cluster_settings  # noqa: F401  (registers)
+
+    lines = ["Settings -- where each value comes from"]
+    files = sources.files_in_use()
+    if files:
+        for path in files:
+            lines.append(f"  reading  {path}")
+    else:
+        lines.append("  reading  no config file -- run `ln3dp init` to write one")
+    lines.append("")
+
+    chosen, never_set, defaults = [], [], []
+    for resolved in sources.registry():
+        value = _display(resolved.value)
+        if resolved.source is not Source.DEFAULT:
+            chosen.append(("ok ", resolved.name, value, resolved.origin_brief))
+        elif _never_set(resolved):
+            missing = f"nothing sets {resolved.key} or {resolved.env}"
+            if resolved.name in EXISTS_IF_SET:
+                missing = f"no such directory, and {missing}"
+            never_set.append(("!! ", resolved.name, value, missing))
+        else:
+            defaults.append(("-- ", resolved.name, value, resolved.description))
+
+    if chosen:
+        lines.append("  Set for this deployment")
+        lines += _settings_rows(chosen)
+        lines.append("")
+
+    if never_set:
+        lines.append(
+            f"  NEVER SET -- {len(never_set)} committed placeholders. "
+            f"A run would use these as they stand, and fail.")
+        lines += _settings_rows(never_set)
+        lines.append("")
+
+    lines.append(
+        f"  COMMITTED DEFAULTS -- {len(defaults)} values nobody here chose. "
+        f"Sensible starting")
+    lines.append(
+        "  points, not measurements of your work; a config file changes any of them.")
+    lines += _settings_rows(defaults)
+
+    return lines, [row[1] for row in never_set], not never_set
+
+
 def report() -> Tuple[List[str], bool]:
     """Build the report. Returns (lines, everything_required_present)."""
+    from ln3d_pipeline import msa
+    from ln3d_pipeline.connectors import all_connectors, distribution_version
+
     lines: List[str] = ["Ln3DP environment check", ""]
     complete = True
 
+    settings_lines, never_set, settings_ok = settings_report()
+    if not settings_ok:
+        complete = False
+        lines += [
+            f"  !! {len(never_set)} settings have never been set here: "
+            f"{', '.join(never_set)}.",
+            "     A run would use the committed placeholders, which are not valid",
+            '     anywhere. See "Settings" at the end of this report.',
+            "",
+        ]
+
     lines.append("Core -- needed for any run")
     core_rows = []
+    core_missing = []
     for distribution, detail in CORE:
         found = distribution_version(distribution)
         if found is None:
             complete = False
+            core_missing.append(distribution)
         core_rows.append((distribution, detail, found or "MISSING", found is not None))
     lines += _render(core_rows)
     lines.append("")
 
     lines.append("Connectors -- external tools, installed separately")
     connector_rows = []
-    remedies = []
+    # Core first: without these nothing runs at all, so they belong at the
+    # top of the list of things to do, not after six optional tools.
+    remedies = core_remedies(core_missing)
     for connector in all_connectors():
         state = connector.availability()
         detail = connector.role
@@ -141,6 +317,12 @@ def report() -> Tuple[List[str], bool]:
         if not present:
             remedies.append((extra, f"pip install 'ln3d-pipeline[{extra}]'"))
     lines += _render(feature_rows)
+    lines.append("")
+
+    # Last of the sections, because it is the longest and because what
+    # comes before it answers "can this machine run Ln3DP at all", where
+    # this answers "and would it run *your* work".
+    lines += settings_lines
 
     if remedies:
         lines += ["", "To install what is missing:"]
@@ -167,7 +349,20 @@ def main() -> int:
     )
     args = parser.parse_args()
 
-    lines, complete = report()
+    try:
+        lines, complete = report()
+    except ConfigError as exc:
+        # Exits 1 even without --strict, unlike everything else here. A
+        # missing package leaves a report that is still worth reading; an
+        # unusable config file leaves no report at all, because every
+        # command reads those settings before it does anything.
+        print("Ln3DP environment check\n")
+        print("  !! The config file cannot be used as written:\n")
+        print("\n".join(f"     {line}" for line in str(exc).splitlines()))
+        print("\n  Nothing else could be checked. Fix the file, or point")
+        print("  LN3DP_CONFIG at a different one.")
+        return 1
+
     print("\n".join(lines))
     return 0 if complete or not args.strict else 1
 

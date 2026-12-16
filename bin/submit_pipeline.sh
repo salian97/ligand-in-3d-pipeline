@@ -79,7 +79,12 @@ fi
 # python3 here deliberately, not the venv's python: nothing before the
 # module load below needs the framework or its dependencies, only the
 # stdlib, and the venv/modules aren't loaded yet at this point.
-eval "$(python3 -m ln3d_pipeline.print_settings)"
+# Captured first, then evaluated: `eval "$(cmd)"` discards cmd's exit
+# status, so a config file this cannot read would reach `module load
+# $MODULES` with nothing set and fail there instead, naming a variable
+# rather than the file. Python has already said what is wrong on stderr.
+SETTINGS="$(python3 -m ln3d_pipeline.print_settings)" || exit 1
+eval "$SETTINGS"
 MAX_ROUNDS="${MAX_ROUNDS:-$DEFAULT_MAX_ROUNDS}"
 
 # An empty provider name means one was named explicitly and is not usable
@@ -112,6 +117,18 @@ if [[ ! -f "$RUN_DIR/stage_a.SUCCESS" ]]; then
   exit 1
 fi
 
+# From here the run is pinned to the settings Stage A recorded. This covers
+# two things at once: the login-node work below, each piece of which is a
+# fresh process that would otherwise resolve settings again; and every job
+# submitted from here, since Slurm exports the submitting environment by
+# default, so the pin reaches Stage B, the farm, and the stages those chain
+# in turn. Each of those scripts also pins itself, for when one is run by
+# hand -- see slurm/pin_run_settings.sh for why any of this is needed.
+if [[ -f "$RUN_DIR/settings.toml" ]]; then
+  export LN3DP_CONFIG="$RUN_DIR/settings.toml"
+  echo "[submit_pipeline] settings pinned to $LN3DP_CONFIG" >&2
+fi
+
 # --- Structure provisioning (login node: needs internet, and must run
 # --- BEFORE MSA precompute so the folding cases it writes get alignments) ---
 #
@@ -122,7 +139,12 @@ fi
 #
 # A no-op unless some row routes to a docking backend, so it costs nothing
 # for an ordinary run.
-module load $MODULES
+# Empty on a site with no module system, where MODULES is set to "" and
+# the environment is whatever the caller already has. Unguarded, `module
+# load` with no arguments fails and takes the whole script with it.
+if [[ -n "${MODULES:-}" ]]; then
+  module load $MODULES
+fi
 source "$VENV_PATH/bin/activate"
 
 python -m ln3d_pipeline.structure_provision --run-dir "$RUN_DIR" || \
