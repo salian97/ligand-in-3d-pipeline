@@ -30,7 +30,12 @@ from ln3d_pipeline.connectors.base import (
 
 class CleanEnvironmentTest(unittest.TestCase):
     def setUp(self):
-        self._saved = {k: os.environ.get(k) for k in ("PYTHONPATH", "VIRTUAL_ENV", "R_LIBS")}
+        # PATH too: test_our_virtualenv_bin_is_taken_off_the_path replaces it
+        # wholesale, and unrestored that left every later test in the suite
+        # running with PATH=/opt/ourvenv/bin:/usr/bin:/bin -- anything
+        # installed elsewhere, such as GNU parallel under /cvmfs, vanished.
+        self._saved = {k: os.environ.get(k)
+                       for k in ("PATH", "PYTHONPATH", "VIRTUAL_ENV", "R_LIBS")}
 
     def tearDown(self):
         for key, value in self._saved.items():

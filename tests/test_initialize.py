@@ -727,6 +727,13 @@ class ExtrasTest(unittest.TestCase):
 
 class PromptWordingTest(unittest.TestCase):
 
+    def setUp(self):
+        # Like WizardTestCase: collect() asks sacctmgr for accounts and
+        # diskusage_report for quotas, and a unit test must not.
+        quiet = mock.patch.object(initialize, "_probe", return_value=None)
+        quiet.start()
+        self.addCleanup(quiet.stop)
+
     def test_the_mail_question_says_it_wants_an_email_address(self):
         asked = []
         asker = initialize.Asker(True, out=io.StringIO())
@@ -749,6 +756,12 @@ class ReadBackTest(unittest.TestCase):
         self._tmp = TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         self.out = Path(self._tmp.name) / "config.toml"
+        # Nothing here should consult the real machine either -- these ran
+        # sacctmgr and diskusage_report for real, unnoticed while another
+        # test's PATH leak hid both tools from the rest of the suite.
+        quiet = mock.patch.object(initialize, "_probe", return_value=None)
+        quiet.start()
+        self.addCleanup(quiet.stop)
 
     def test_the_file_it_writes_configures_a_deployment(self):
         initialize.main([
