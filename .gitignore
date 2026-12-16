@@ -16,6 +16,11 @@ runs/
 # submitted by hand from the repo root still lands here.
 slurm-*.out
 
+# Left in the checkout by `pip install -e .`, which CONTRIBUTING.md asks
+# everyone to run: packaging metadata generated from pyproject.toml, never
+# edited by hand, and different on every machine.
+*.egg-info/
+
 # Per-clone settings (ln3d_pipeline/config/sources.py). It holds one
 # deployment's account, paths and sizing, which is the opposite of what the
 # committed defaults are for -- and committing one would also change what
