@@ -231,7 +231,9 @@ YAML_FILE=`echo "$LINE" | cut -d" " -f2-`
 YAML_STEM=`basename "$YAML_FILE"`
 YAML_STEM=${{YAML_STEM%.yaml}}
 
-METAJOB_ID=${{SLURM_ARRAY_JOB_ID}}_${{SLURM_ARRAY_TASK_ID}}
+# Names this worker's STATUSES, RESULTS and LOGS files: the array task
+# under Slurm, or LN3DP_WORKER_ID from an executor with no scheduler.
+METAJOB_ID=${{LN3DP_WORKER_ID:-${{SLURM_ARRAY_JOB_ID}}_${{SLURM_ARRAY_TASK_ID}}}}
 
 echo "Case $ID: Processing $YAML_FILE"
 '''
@@ -496,7 +498,9 @@ ID=`echo "$LINE" | cut -d" " -f1`
 SUBDIR=`echo "$LINE" | cut -d" " -f2-`
 SUBDIR_NAME=`basename "$SUBDIR"`
 
-METAJOB_ID=${{SLURM_ARRAY_JOB_ID}}_${{SLURM_ARRAY_TASK_ID}}
+# Names this worker's STATUSES, RESULTS and LOGS files: the array task
+# under Slurm, or LN3DP_WORKER_ID from an executor with no scheduler.
+METAJOB_ID=${{LN3DP_WORKER_ID:-${{SLURM_ARRAY_JOB_ID}}_${{SLURM_ARRAY_TASK_ID}}}}
 
 mkdir -p LOGS RESULTS STATUSES
 

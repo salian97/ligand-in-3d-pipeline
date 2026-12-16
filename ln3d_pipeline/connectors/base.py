@@ -305,6 +305,16 @@ class Predictor(Connector):
           `RESULTS/results.$METAJOB_ID.csv`, carrying at least `case` and a
           structure path, which is what Stage D consolidates.
 
+        `$METAJOB_ID` names one concurrent worker, and must be set as
+
+            METAJOB_ID=${LN3DP_WORKER_ID:-${SLURM_ARRAY_JOB_ID}_${SLURM_ARRAY_TASK_ID}}
+
+        so that a run with no scheduler still gives each worker its own
+        files: the executors in `ln3d_pipeline.executors` that have no array
+        task to name set `LN3DP_WORKER_ID` instead. Two workers appending to
+        one CSV interleave their rows. `tests/test_runner_contract.py` runs
+        every registered runner to check this.
+
         It must **not** end with `exit`. META-Farm's `task.run` invokes it
         with `source`, so an exit there ends the metajob's whole loop after
         one case rather than ending the case -- which once turned every one
