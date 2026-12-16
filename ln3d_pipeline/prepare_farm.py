@@ -142,6 +142,37 @@ def build_farm(
     return n_cases
 
 
+def submission_order(backend: str):
+    """Sort key putting every structure-producing backend before any
+    backend that docks their output.
+
+    Order matters, and not for tidiness. HADDOCK3 docks *coordinates*, which
+    a GPU folding farm produces and a CPU docking farm cannot produce for
+    itself. So every structure-producing backend is built and submitted
+    first, and the docking farm is held behind their jobs. Stage B and every
+    retry round Stage C builds use this same key.
+
+    `sorted` alone happened to put "boltz" before "haddock3", which is luck
+    rather than a guarantee: "alphafold2" sorts first and a backend named
+    "aardvark3" would break it. The order is stated here instead.
+    """
+    return (1 if PREDICTORS[backend].produces_structures_for_docking is False else 0, backend)
+
+
+def docking_dependency(predictor, structure_job_ids: List[str]) -> Optional[str]:
+    """The dependency holding a docking farm behind the farms submitted
+    before it, or None for a farm that produces structures itself.
+
+    afterok, not afterany: docking against structures that were never
+    written is not a degraded run, it is a meaningless one. None when no
+    structure farm was submitted ahead of it -- a retry round that re-runs
+    only docking cases docks the structures earlier rounds already wrote.
+    """
+    if predictor.produces_structures_for_docking is False and structure_job_ids:
+        return "afterok:" + ":".join(structure_job_ids)
+    return None
+
+
 def _read_subdirectory_key(run_dir: Path) -> Dict[str, str]:
     """subdir_code -> target_id, from BoltzYAMLGenerator's subdirectory_key.csv."""
     mapping = {}
@@ -283,27 +314,10 @@ def main() -> None:
     n_cases_total = 0
     per_backend = {}
 
-    # Order matters, and not for tidiness. HADDOCK3 docks *coordinates*,
-    # which a GPU folding farm produces, and a CPU docking farm cannot
-    # produce for itself. So every structure-producing backend is built and
-    # submitted first, and the docking farm is held behind their jobs with a
-    # Slurm dependency.
-    #
-    # `sorted` happened to put "boltz" before "haddock3" alphabetically,
-    # which is luck rather than a guarantee: "alphafold2" sorts first and a
-    # backend named "aardvark3" would break it. The order is stated here
-    # instead.
-    def submission_order(name):
-        return (1 if PREDICTORS[name].produces_structures_for_docking is False else 0, name)
-
     for backend in sorted(by_backend, key=submission_order):
         predictor = PREDICTORS[backend]
         farm_dir = run_dir / "round_1" / predictor.farm_prefix
-        dependency = None
-        if predictor.produces_structures_for_docking is False and job_ids:
-            # afterok, not afterany: docking against structures that were
-            # never written is not a degraded run, it is a meaningless one.
-            dependency = "afterok:" + ":".join(job_ids)
+        dependency = docking_dependency(predictor, job_ids)
         n_cases = build_farm(
             farm_dir, yaml_root, backend_output_dir(run_dir, backend),
             predictor=predictor, executor=executor,

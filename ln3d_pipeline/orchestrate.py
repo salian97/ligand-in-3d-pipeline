@@ -27,8 +27,6 @@ from ln3d_pipeline.framework.cleanup_batch_cache import already_consolidated_ste
 from ln3d_pipeline.config.cluster_settings import (
     MAIL_TYPE,
     MAIL_USER,
-    MEM_PER_TASK,
-    MEM_PER_TASK_OOM_RETRY,
     PROJECT_ROOT,
     RUNTIME_STAGE_C,
     RUNTIME_STAGE_D,
@@ -37,7 +35,14 @@ from ln3d_pipeline.config.cluster_settings import (
 from ln3d_pipeline.config.retry_policy import Decision, decide
 from ln3d_pipeline import executors
 from ln3d_pipeline import orchestration_state as state_mod
-from ln3d_pipeline.prepare_farm import build_farm
+from ln3d_pipeline.connectors import PREDICTORS
+from ln3d_pipeline.prepare_farm import (
+    backend_output_dir,
+    build_farm,
+    docking_dependency,
+    read_subdirectory_backends,
+    submission_order,
+)
 from ln3d_pipeline.schema import pairs_in_subdir, parse_case_stem
 
 STAGE_D_SCRIPT = PROJECT_ROOT / "slurm" / "stage_d_consolidate.sh"
@@ -214,6 +219,25 @@ def _permanent_fail_entries(
     return entries
 
 
+def backend_of(backends: Dict[str, str], subdir: str, run_dir: Path) -> str:
+    """The backend a batch belongs to, given subdirectory_key.csv as read by
+    prepare_farm.read_subdirectory_backends.
+
+    By the batch's code, which a retry copy keeps as its directory name
+    (materialize_retry_subdir), so this answers the same for round 1's
+    yamls/<code> and for round N's retry_yamls/<code>. A code the key does
+    not list is an error rather than a guess: guessing Boltz-2 is exactly
+    the bug this exists to close.
+    """
+    code = Path(subdir).name
+    if code not in backends:
+        raise RuntimeError(
+            f"batch {code} ({subdir}) is not in {Path(run_dir) / 'subdirectory_key.csv'}, "
+            f"so there is no telling which backend should retry it."
+        )
+    return backends[code]
+
+
 def run(run_dir: Path, round_num: int, max_rounds: int) -> None:
     run_dir = Path(run_dir)
     state = state_mod.load(run_dir)
@@ -289,38 +313,51 @@ def run(run_dir: Path, round_num: int, max_rounds: int) -> None:
     next_farm_dirs = []
     next_job_ids = []
     yaml_root = run_dir / "yamls"
-    out_dir = run_dir / "boltz_output"
 
-    retry_subdirs = [
-        materialize_retry_subdir(c["subdir"], retry_root, c["pending"], run_dir=run_dir)
-        for c in retry_cases
-    ]
-    retry_bumped_subdirs = [
-        materialize_retry_subdir(c["subdir"], retry_root, c["pending"], run_dir=run_dir)
-        for c in retry_bumped_cases
-    ]
+    # Each retried batch goes back to the backend it came from. This used to
+    # build every retry round as a Boltz-2 farm, writing into boltz_output,
+    # so a HADDOCK3 or AlphaFold2 batch killed by walltime was re-run in
+    # round 2 by `boltz predict` -- and for a protein complex AlphaFold2 was
+    # routed, that "retry" could well succeed and be reported as SUCCESS for
+    # a structure made by the wrong model. subdirectory_key.csv is the same
+    # authority Stage B split round 1 by, so the two cannot disagree.
+    backends = read_subdirectory_backends(run_dir)
+    groups: Dict[tuple, List[str]] = defaultdict(list)
+    for cases, bumped in ((retry_cases, False), (retry_bumped_cases, True)):
+        for case in cases:
+            backend = backend_of(backends, case["subdir"], run_dir)
+            groups[(backend, bumped)].append(materialize_retry_subdir(
+                case["subdir"], retry_root, case["pending"], run_dir=run_dir))
+    retry_subdirs = [s for (_, bumped), subs in groups.items() if not bumped for s in subs]
+    retry_bumped_subdirs = [s for (_, bumped), subs in groups.items() if bumped for s in subs]
 
-    # materialize_inputs=False on both retry farms, always. The directories
+    # Structure producers first and docking held behind them, by the same
+    # rule Stage B used for round 1.
+    #
+    # materialize_inputs=False on every retry farm, always. The directories
     # above already hold exactly the outstanding cases; a runner that rebuilt
     # its batch from the manifest would put the finished ones back and walk
     # straight into the affinity crash that filtering exists to prevent.
-    if retry_subdirs:
-        farm_dir = run_dir / f"round_{next_round}" / "boltz2_farm_standard"
-        n_cases = build_farm(farm_dir, yaml_root, out_dir, executor=executor,
-                             subdir_names=retry_subdirs,
-                             mem=MEM_PER_TASK, materialize_inputs=False)
-        next_job_ids.extend(executor.submit(farm_dir, n_cases))
-        next_farm_dirs.append(str(farm_dir))
-
-    if retry_bumped_subdirs:
-        farm_dir = run_dir / f"round_{next_round}" / "boltz2_farm_oom_retry"
-        n_cases = build_farm(
-            farm_dir, yaml_root, out_dir, executor=executor,
-            subdir_names=retry_bumped_subdirs,
-            mem=MEM_PER_TASK_OOM_RETRY, materialize_inputs=False,
-        )
-        next_job_ids.extend(executor.submit(farm_dir, n_cases))
-        next_farm_dirs.append(str(farm_dir))
+    structure_job_ids: List[str] = []
+    for backend in sorted({b for b, _ in groups}, key=submission_order):
+        predictor = PREDICTORS[backend]
+        dependency = docking_dependency(predictor, structure_job_ids)
+        for bumped, suffix in ((False, "standard"), (True, "oom_retry")):
+            subdirs = groups.get((backend, bumped))
+            if not subdirs:
+                continue
+            farm_dir = run_dir / f"round_{next_round}" / f"{predictor.farm_prefix}_{suffix}"
+            n_cases = build_farm(
+                farm_dir, yaml_root, backend_output_dir(run_dir, backend),
+                predictor=predictor, executor=executor, subdir_names=subdirs,
+                mem=predictor.oom_retry_mem() if bumped else None,
+                dependency=dependency, materialize_inputs=False,
+            )
+            ids = executor.submit(farm_dir, n_cases)
+            next_job_ids.extend(ids)
+            next_farm_dirs.append(str(farm_dir))
+            if predictor.produces_structures_for_docking:
+                structure_job_ids.extend(ids)
 
     state_mod.append_round(
         run_dir, state,

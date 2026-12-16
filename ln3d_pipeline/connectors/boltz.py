@@ -60,6 +60,11 @@ class BoltzPredictor(Predictor):
             gpu_spec=cluster_settings.GPU_SPEC,
         )
 
+    def oom_retry_mem(self) -> str:
+        # Its own setting, which predates the per-backend default and which a
+        # deployment may already have tuned.
+        return cluster_settings.MEM_PER_TASK_OOM_RETRY
+
     def write_runner(self, farm_dir, out_dir, **options) -> None:
         """The batch runner this pipeline has always used.
 

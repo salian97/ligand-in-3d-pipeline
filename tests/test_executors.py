@@ -146,6 +146,8 @@ class OrchestrateUsesTheRunsExecutorTest(unittest.TestCase):
         batch = self.run_dir / "yamls" / "0000"
         batch.mkdir(parents=True)
         (batch / "0_DB00001_P00001.yaml").write_text("version: 1\n")
+        (self.run_dir / "subdirectory_key.csv").write_text(
+            "subdir_code,target_id,backend\n0000,P00001,boltz\n")
         self.farm = self.run_dir / "round_1" / "boltz2_farm"
         (self.farm / "STATUSES").mkdir(parents=True)
         (self.farm / "table.dat").write_text(f"1 {batch}\n")
