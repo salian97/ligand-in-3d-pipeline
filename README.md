@@ -253,18 +253,26 @@ to set it up:
 | Mode | Isolates | Tools |
 |---|---|---|
 | in-process | nothing — shares our interpreter | Boltz-2, PoseBusters, DockQ, PRODIGY |
-| `[venv]` | Python packages | **HADDOCK3** |
-| `[container]` | OS libraries **and the interpreter** | **proABC-2** |
+| `[venv]` | Python packages | **HADDOCK3**, **AlphaFold2**, **proABC-2** |
 
 **HADDOCK3 needs its own virtualenv** because it requires numpy ≥ 2, while
 Boltz-2 here runs on 1.26 and DockQ pins numpy < 2. Same interpreter,
 incompatible packages — so `pip install 'ln3d-pipeline[antibody]'` goes into a
 *separate* venv, never the one running Boltz.
 
-**proABC-2 cannot use a virtualenv at all.** It pins TensorFlow 1.14 and
-Python 3.7; this cluster has no Python 3.7, so there is no interpreter to
-build a venv around. Its published container is the only route, and it must be
-pulled on a login node since compute nodes have no internet.
+**AlphaFold2 needs its own virtualenv** because jaxlib ships its own CUDA 12
+runtime and cannot share an interpreter with Boltz-2's torch. It takes two
+installs, both required — see
+[Choosing a prediction backend](#choosing-a-prediction-backend).
+
+**proABC-2 needs its own virtualenv** for an ordinary reason: it caps pandas
+below 3, and this project runs pandas 3. Version 1.0.1 runs on Python
+3.10–3.13 with no TensorFlow. Install it from git rather than PyPI, which
+still serves 0.1.2 — the old TensorFlow 1.14 / Python 3.7 release that could
+only run from a container. It also needs HMMER and IgBLAST; IgBLAST has no
+module on this cluster, so stage NCBI's release tarball from a login node,
+since compute nodes have no internet. `ln3dp-doctor` prints the exact
+commands.
 
 This is the same arrangement every workflow system of this kind uses —
 Nextflow declares a container per process, Snakemake an environment per rule —
