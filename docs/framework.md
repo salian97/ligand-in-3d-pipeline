@@ -73,7 +73,8 @@ from ln3d_pipeline.framework import BoltzConfig
 config = BoltzConfig.from_json("config.json")
 ```
 
-See `examples/config_template.json` for a complete configuration example.
+The keys are `BoltzConfig`'s field names. To start from a complete file,
+build a config in Python and save it with `config.to_json("config.json")`.
 
 ## Core Modules
 
@@ -454,11 +455,12 @@ affinity hasn't run yet is deliberately left in place (see
 file.
 
 To clear an *already*-accumulated backlog (e.g. a farm that's been hitting
-this for a while), run the sweep across a whole farm from the repo root:
+this for a while), run the sweep across a whole farm from the repo root,
+with `-m` rather than by file path so that `ln3d_pipeline` is importable:
 
 ```bash
-python cleanup_boltz_cache.py --out-dir /path/to/shared/out_dir --results-dir /path/to/farm/RESULTS
-python cleanup_boltz_cache.py --out-dir /path/to/shared/out_dir --results-dir /path/to/farm/RESULTS --execute
+python -m scripts.cleanup_boltz_cache --out-dir /path/to/shared/out_dir --results-dir /path/to/farm/RESULTS
+python -m scripts.cleanup_boltz_cache --out-dir /path/to/shared/out_dir --results-dir /path/to/farm/RESULTS --execute
 ```
 
 Defaults to a dry run (reports what it would rescue/free) - pass `--execute`
@@ -562,17 +564,12 @@ config = BoltzConfig(
 
 ## Examples
 
-See the `examples/` directory for:
-- `01_basic_usage.py` - Simple, minimal example
-- `02_advanced_with_metafarm.py` - Advanced with MSA and meta-farm
-- `config_template.json` - Example configuration file
-
-Run examples from the framework directory:
-
-```bash
-python examples/01_basic_usage.py
-python examples/02_advanced_with_metafarm.py
-```
+The example scripts from the standalone framework repository were not
+brought in with it. The working example now is Ln3DP's own Stage A,
+`ln3d_pipeline/generate_yamls.py`, which builds a `BoltzConfig` and drives
+`BoltzYAMLGenerator` end to end. The repository's top-level `examples/`
+directory holds input databases for the whole pipeline, not framework
+scripts.
 
 ## Integration with Meta-Farm
 
@@ -627,8 +624,9 @@ Make sure output directory is writable and meta-farm scripts are executable.
 
 ## License
 
-[Add your license information here]
+Part of Ln3DP, and covered by its MIT licence. See [`LICENSE`](../LICENSE).
 
 ## Support
 
-For issues or questions about the framework, please refer to the examples or create an issue.
+The framework is maintained as part of Ln3DP. See
+[`CONTRIBUTING.md`](../CONTRIBUTING.md) for how to raise an issue.

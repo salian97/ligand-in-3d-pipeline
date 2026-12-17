@@ -16,7 +16,7 @@ This module is the shared fix, used two ways:
 1. Defensively, called by single_case.sh itself right before each batch
    attempt, to sweep up any cache orphaned by a *previous* crashed attempt
    on that same subdir before trying again.
-2. In bulk, via the repo-root `cleanup_boltz_cache.py`, to sweep an entire
+2. In bulk, via `scripts/cleanup_boltz_cache.py`, to sweep an entire
    farm's out_dir and clear an already-accumulated backlog.
 
 What it does, conservatively:
