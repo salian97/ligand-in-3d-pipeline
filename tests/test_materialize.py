@@ -191,6 +191,48 @@ class RetryLoopTest(RunFixture):
                          "the basename is what consolidation looks results up by")
 
 
+class QaReportTest(RunFixture):
+    """The same silent listing, one stage later.
+
+    The QA report finds which pairs were in an MSA-excluded or permanently
+    failed batch by listing that batch's YAMLs. With inputs materialised per
+    batch there are none, so those pairs came out UNRESOLVED instead of with
+    the reason they failed.
+    """
+
+    def test_a_batch_with_no_yamls_is_read_from_the_manifest(self):
+        from ln3d_pipeline.schema import pairs_in_subdir
+
+        pairs = sorted(c.pair for c in pairs_in_subdir(self.run_dir / "yamls", "00"))
+        self.assertEqual(pairs, [("DB1", "T1"), ("DB2", "T1")])
+
+    def test_yamls_on_disk_still_win(self):
+        """A retry directory holds only what is outstanding; the manifest
+        would name the whole batch."""
+        from ln3d_pipeline.schema import pairs_in_subdir
+
+        subdir = self.run_dir / "yamls" / "00"
+        subdir.mkdir(parents=True)
+        (subdir / "1_DB2_T1.yaml").write_text("sequences: []\n")
+        pairs = [c.pair for c in pairs_in_subdir(self.run_dir / "yamls", "00")]
+        self.assertEqual(pairs, [("DB2", "T1")])
+
+    def test_a_run_with_no_manifest_keeps_the_old_answer(self):
+        from ln3d_pipeline.schema import pairs_in_subdir
+
+        (self.run_dir / "case_manifest.csv").unlink()
+        self.assertEqual(list(pairs_in_subdir(self.run_dir / "yamls", "00")), [])
+
+    def test_msa_excluded_pairs_keep_their_reason(self):
+        from ln3d_pipeline.consolidate_and_qa import _read_msa_excluded
+
+        _write(self.run_dir / "msa_excluded_subdirs.csv",
+               [("01", "T2")], ["subdir_code", "target_id"])
+        entries = _read_msa_excluded(self.run_dir)
+        self.assertEqual(list(entries), [("DB3", "T2")])
+        self.assertEqual(entries[("DB3", "T2")]["status"], "FAILED_MSA_PRECOMPUTE")
+
+
 class MsaContainerTest(RunFixture):
     """One <msa_key>.csv per distinct sequence is cheap for 2,790 targets
     and ruinous for 400,000 single-sequence folds, where the cache
