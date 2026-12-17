@@ -282,8 +282,17 @@ def quota_exhausted_at(cases: int, per_case: int, limit: int,
 
 def render(bands: Sequence[Band], projections: Sequence[Projection],
            cases: int, exhausted_at: Optional[int] = None,
-           quota_limit: Optional[int] = None) -> List[str]:
-    """The estimate as printable lines."""
+           quota_limit: Optional[int] = None,
+           quota_used: Optional[int] = None,
+           files_needed: Optional[int] = None) -> List[str]:
+    """The estimate as printable lines.
+
+    The quota section is always present, and says which of three things is
+    true: the run fails at a stated case, the run fits, or the limit could
+    not be read. Printing nothing in the last two cases made them look the
+    same, and "you are fine" is not a conclusion to leave someone to draw
+    from a check that never ran.
+    """
     lines = [f"Ln3DP estimate: {cases} cases", ""]
 
     lines.append("Length bands (equal counts, not equal widths)")
@@ -310,8 +319,13 @@ def render(bands: Sequence[Band], projections: Sequence[Projection],
                 )
         lines.append("")
 
-    if exhausted_at is not None:
-        lines.append("Quota")
+    lines.append("Quota")
+    if quota_limit is None:
+        lines.append(
+            "  could not read this filesystem's file limit; check it yourself "
+            "before a large run"
+        )
+    elif exhausted_at is not None:
         if exhausted_at == 0:
             lines.append("  the filesystem is already at its file limit")
         else:
@@ -322,9 +336,14 @@ def render(bands: Sequence[Band], projections: Sequence[Projection],
             lines.append(
                 "  split the run, or enable output aggregation, before starting"
             )
-        if quota_limit:
-            lines.append(f"  (limit {quota_limit:,} files)")
-        lines.append("")
+        lines.append(f"  (limit {quota_limit:,} files)")
+    else:
+        free = quota_limit - (quota_used or 0)
+        need = f"about {files_needed:,} files" if files_needed else "this run"
+        lines.append(
+            f"  fits: {need}, with {free:,} of {quota_limit:,} still free"
+        )
+    lines.append("")
 
     return lines
 
@@ -374,12 +393,21 @@ def filesystem_inode_limit(path) -> Optional[tuple]:
     Read live from the filesystem rather than from a cached site quota
     report. A quota report can be hours stale, and the whole value of this
     warning is that it reflects the state the run will actually meet.
+
+    A path that does not exist yet is answered for its nearest existing
+    parent, which is on the same filesystem. On a new machine the runs
+    directory has never been made, and `df` on it fails -- so without this
+    the check skipped itself exactly when someone is deciding whether to
+    start.
     """
     import subprocess
 
+    path = Path(path).expanduser()
+    while not path.exists() and path != path.parent:
+        path = path.parent
     try:
         finished = subprocess.run(
-            ["df", "--output=iused,itotal", str(Path(path))],
+            ["df", "--output=iused,itotal", str(path)],
             capture_output=True, text=True, check=False, timeout=20,
         )
     except (OSError, subprocess.SubprocessError):
@@ -432,9 +460,18 @@ def estimate(source, run_dir=None, n_bands: int = DEFAULT_BANDS,
     ) if report.backends else inodes_per_case()
     per_case = max(1, per_case // max(sum((report.backends or {"boltz": 1}).values()), 1))
 
+    # The runs root by default, because that is where a run's files go. This
+    # used to default to the input file's directory, which says nothing about
+    # the run: an input on /project and runs on /scratch are different
+    # filesystems with different quotas.
+    if target_path is None:
+        from ln3d_pipeline.config import cluster_settings
+        target_path = cluster_settings.RUNS_ROOT
+
     exhausted_at = None
     limit = None
-    usage = filesystem_inode_limit(target_path or Path(source).parent)
+    used = None
+    usage = filesystem_inode_limit(target_path)
     if usage:
         used, limit = usage
         exhausted_at = quota_exhausted_at(report.would_run, per_case, limit, used)
@@ -446,6 +483,8 @@ def estimate(source, run_dir=None, n_bands: int = DEFAULT_BANDS,
         "inodes_per_case": per_case,
         "exhausted_at": exhausted_at,
         "quota_limit": limit,
+        "quota_used": used,
+        "files_needed": per_case * report.would_run,
     }
 
 
@@ -478,6 +517,10 @@ def main(argv=None) -> int:
             "cases": result["cases"],
             "inodes_per_case": result["inodes_per_case"],
             "exhausted_at": result["exhausted_at"],
+            # Without these, a null exhausted_at means either "fits" or
+            # "could not check"; quota_limit is null only in the second.
+            "quota_limit": result["quota_limit"],
+            "quota_used": result["quota_used"],
             "bands": [{"low": b.low, "high": b.high, "population": b.population}
                       for b in result["bands"]],
         }, indent=2))
@@ -486,6 +529,8 @@ def main(argv=None) -> int:
             result["bands"], result["projections"], result["cases"],
             exhausted_at=result["exhausted_at"],
             quota_limit=result["quota_limit"],
+            quota_used=result["quota_used"],
+            files_needed=result["files_needed"],
         )))
     return 0
 

@@ -204,10 +204,33 @@ class RenderTest(unittest.TestCase):
         self.assertIn("250,000", text)
         self.assertIn("aggregation", text)
 
-    def test_a_run_that_fits_gets_no_quota_section(self):
+    def test_a_run_that_fits_says_so(self):
+        """Silence here used to look identical to a check that never ran."""
+        bands = E.length_bands(SKEWED, n_bands=4)
+        text = "\n".join(E.render(bands, [], cases=1000, quota_limit=1_000_000,
+                                  quota_used=100, files_needed=4000))
+        self.assertIn("fits", text)
+        self.assertIn("4,000", text)
+        self.assertIn("999,900", text)
+
+    def test_an_unread_limit_is_reported_not_omitted(self):
         bands = E.length_bands(SKEWED, n_bands=4)
         text = "\n".join(E.render(bands, [], cases=1000))
-        self.assertNotIn("quota", text.lower())
+        self.assertIn("could not read", text)
+        self.assertNotIn("fits", text)
+
+
+class FilesystemLimitTest(unittest.TestCase):
+    def test_a_path_not_made_yet_is_answered_for_its_parent(self):
+        """A new machine's runs directory does not exist until the first
+        run makes it, and `df` fails on a missing path."""
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as tmp:
+            missing = Path(tmp) / "ln3dp-runs" / "not-yet"
+            self.assertEqual(E.filesystem_inode_limit(missing),
+                             E.filesystem_inode_limit(tmp))
 
     def test_bands_are_shown_with_their_share(self):
         bands = E.length_bands(SKEWED, n_bands=4)
