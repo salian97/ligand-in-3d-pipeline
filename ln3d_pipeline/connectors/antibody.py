@@ -399,7 +399,7 @@ class ProABC2Tool(Connector):
     Registered as a plain Connector rather than a Predictor or a Validator,
     because it is neither: it produces no structure and assesses none. It
     feeds HADDOCK3. Keeping it visible in its own right means `ln3dp-doctor`
-    can report it, instead of a missing container surfacing as a HADDOCK3
+    can report it, instead of a missing virtualenv surfacing as a HADDOCK3
     failure halfway through a run.
     """
 

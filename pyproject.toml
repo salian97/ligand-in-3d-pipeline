@@ -83,10 +83,11 @@ validation = ["posebusters>=0.6", "DockQ>=2", "prodigy-prot>=2,<2.5", "biopython
 # for linux-x86_64 and CNS is free for non-profit use, so no licence request is
 # needed; commercial use does need one.
 #
-# proABC-2 is deliberately NOT here. It pins TensorFlow 1.14 and Python 3.7,
-# its repository was archived in January 2026, and its web service is
-# discontinued, so the published container is the only route:
-#     apptainer pull ghcr.io/haddocking/proabc-2:latest
+# proABC-2 is deliberately NOT here. It caps pandas below 3 and this project
+# runs pandas 3, so it needs a virtualenv of its own. Version 1.0.1 also
+# installs only from git: PyPI still serves 0.1.2, the old TensorFlow 1.14 /
+# Python 3.7 release that could only run from a container. `ln3dp-doctor`
+# prints the install commands.
 #
 # WARNING: haddock3 and prodigy-prot both require numpy>=2, while Boltz-2 in
 # the Alliance wheelhouse runs on numpy 1.26. Install this extra in a SEPARATE

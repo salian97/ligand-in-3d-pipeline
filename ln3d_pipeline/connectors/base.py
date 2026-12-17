@@ -51,12 +51,15 @@ class ExecutionEnvironment(str, Enum):
 
     #: Its own virtualenv, invoked as a subprocess. For a conflict that is
     #: only about Python package versions -- HADDOCK3 needs numpy >= 2 while
-    #: Boltz-2 runs on 1.26, but both are happy on Python 3.11.
+    #: Boltz-2 runs on 1.26, but both are happy on Python 3.11. AlphaFold2
+    #: (jaxlib against torch) and ProABC-2 (pandas < 3 against our pandas 3)
+    #: are the same kind of conflict.
     VENV = "venv"
 
     #: A container. For a conflict a virtualenv cannot fix, because it is not
-    #: only about packages: ProABC-2 pins Python 3.7, and this cluster has no
-    #: Python 3.7 at all, so there is no interpreter to build a venv around.
+    #: only about packages: the tool needs an interpreter or system libraries
+    #: the cluster does not have. No connector uses it now. ProABC-2 did until
+    #: v1.0.1, because v0.1.2 pinned Python 3.7 and this cluster has none.
     CONTAINER = "container"
 
 
