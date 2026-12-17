@@ -1,17 +1,20 @@
 """
 Boltz-2, behind the Predictor protocol.
 
-This adapter changes no behaviour. Boltz-2 remains what every stage actually
-runs; what is new is that the pipeline can now *ask* about it -- its version,
-whether it is installed, which ligand types it covers, and where its farms
-live -- instead of having those facts spelled out as literals in half a dozen
+When it was added, this adapter changed no behaviour. What it gave the
+pipeline was the ability to *ask* about Boltz-2 -- its version, whether it
+is installed, which ligand types it covers, and where its farms live --
+instead of having those facts spelled out as literals in half a dozen
 modules.
 
 The paper describes Boltz-2 in sections 2.8 (small-molecule--protein blind
 docking) and 2.9 (protein--protein complexes). Section 2.9 also says
 antibodies are modelled with HADDOCK3 and nucleic-acid complexes with
-AlphaFold3; neither is implemented yet, so Boltz-2 currently handles all five
-ligand types. That gap is tracked as item 1 of the manuscript edit list.
+AlphaFold3. HADDOCK3 now takes paired antibodies whose epitope is known
+(connectors/antibody.py), and AlphaFold2 takes protein complexes when a row
+asks for it (connectors/alphafold.py). AlphaFold3 is not implemented, so
+Boltz-2 handles nucleic-acid complexes and stays the default for every
+ligand type.
 """
 
 from ln3d_pipeline.config import cluster_settings

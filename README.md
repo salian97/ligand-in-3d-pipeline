@@ -3,24 +3,29 @@
 [![tests](https://github.com/salian97/ligand-in-3d-pipeline/actions/workflows/tests.yml/badge.svg)](https://github.com/salian97/ligand-in-3d-pipeline/actions/workflows/tests.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-Automated Boltz-2 structure and binding-affinity prediction for
-ligand-target complexes at database scale -- on Digital Research Alliance of
-Canada clusters, on any other Slurm cluster, or on one workstation with no
-scheduler at all. Supply a ligand/target database as CSV, TSV, JSON, XML or
-Excel, or read one straight out of MySQL, with at least
-`Ligand ID`, `Target ID` and `Target Sequence`
-columns; the pipeline reads whichever format it is into one canonical
-table (`ln3d_pipeline/parsers.py`), filters it, generates Boltz-2
-YAML inputs, runs them -- through META-Farm, a plain Slurm job array, or a
-pool of workers on one machine -- retries reason-code-classified
-failures automatically (bounded by a round cap), and produces a
-consolidated results CSV, an organized structure directory, and a QA report --
-without further manual intervention.
+Automated structure and binding-affinity prediction for ligand-target
+complexes at database scale, with Boltz-2, AlphaFold2 and HADDOCK3 -- on
+Digital Research Alliance of Canada clusters, on any other Slurm cluster, or
+on one workstation with no scheduler at all. Supply a ligand/target database
+as CSV, TSV, JSON, XML or Excel, or read one straight out of MySQL, with at
+least `Ligand ID`, `Target ID` and `Target Sequence` columns; the pipeline
+reads whichever format it is into one canonical table
+(`ln3d_pipeline/parsers.py`), filters it, sends each pair to a predictor,
+writes that predictor's inputs, runs them -- through META-Farm, a plain
+Slurm job array, or a pool of workers on one machine -- retries
+reason-code-classified failures automatically (bounded by a round cap), and
+produces a consolidated results CSV, an organized structure directory, and a
+QA report -- without further manual intervention.
 
 Five classes of complex are modelled -- small-molecule, protein-protein,
-antibody, protein-DNA and protein-RNA. Binding affinity is predicted for
-small-molecule ligands only, because a Boltz-2 affinity binder must be a
-`ligand` chain.
+antibody, protein-DNA and protein-RNA. Boltz-2 is the default for all five.
+A paired antibody whose epitope is known is docked with HADDOCK3 instead,
+guided by paratope restraints from ProABC-2 when the row does not supply
+them, and a protein target or protein-protein complex can be sent to
+AlphaFold2 by choice, per row (see
+[Choosing a prediction backend](#choosing-a-prediction-backend)). Binding
+affinity is predicted for small-molecule ligands only, because a Boltz-2
+affinity binder must be a `ligand` chain.
 
 DrugBank is the database this pipeline was built and validated against, not
 a requirement of it. The bundled examples in `examples/` contain no DrugBank
@@ -40,20 +45,27 @@ This repository is the **core** of the workflow the paper describes:
 - reading a ligand/target database as CSV, TSV, JSON, XML, Excel or SQL and
   normalising it to one canonical schema
 - free-ligand conformer generation (ETKDGv3 embedding, MMFF94 minimisation)
-- Boltz-2 input generation for five classes of complex
+- routing five classes of complex to Boltz-2, AlphaFold2 or HADDOCK3
+  docking, and writing that predictor's inputs
 - unattended execution through META-Farm or plain Slurm arrays on a
   cluster, or a pool of workers on a workstation, with reason-coded retries,
   consolidation and a QA report -- the same results whichever runs it (see
   [Where the cases run](#where-the-cases-run))
 
-**It does not install or implement the external predictors.** Boltz-2
-itself, AlphaFold2 and AlphaFold3, SWISS-MODEL, trRosettaRNA/SimRNA,
-HADDOCK3, ProABC-2, AutoDock Vina, and the validation tools (PoseBusters,
-DockQ, PRODIGY) are each installed and licensed separately by whoever runs
-the pipeline -- AlphaFold3 in particular requires a licence from Google
-DeepMind. Where one of them is used, it runs outside this pipeline and its
-output is supplied back as an ordinary input, through the same canonical
-schema as everything else.
+**It does not install the tools it drives.** Boltz-2, AlphaFold2, HADDOCK3
+with ProABC-2, and the validation tools (PoseBusters, DockQ, PRODIGY) are
+each installed and licensed separately by whoever runs the pipeline, which
+then runs them from wherever they are installed (see
+[How each tool is reached](#how-each-tool-is-reached)); `ln3dp-doctor` says
+which are present. Existing structures are fetched from RCSB PDB, the
+AlphaFold Protein Structure Database and the SWISS-MODEL Repository over
+their public APIs (see
+[Finding an existing structure](#finding-an-existing-structure-instead-of-predicting-one)).
+The other tools the paper uses -- AlphaFold3, trRosettaRNA/SimRNA and
+AutoDock Vina -- are not driven by the pipeline at all: where one is used,
+it runs outside this pipeline and its output is supplied back as an
+ordinary input, through the same canonical schema as everything else.
+AlphaFold3 in particular requires a licence from Google DeepMind.
 
 That boundary is deliberate: it keeps the orchestration layer independent
 of any single predictor's installation, licensing and hardware demands.

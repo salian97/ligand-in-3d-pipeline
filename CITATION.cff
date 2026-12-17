@@ -20,12 +20,14 @@ abstract: >-
   An automated pipeline for predicting three-dimensional ligand-target
   complex structures and binding affinities at database scale. It reads a
   ligand-target database in CSV, TSV, JSON, XML or Excel, or straight out of
-  MySQL, normalises it to a single canonical schema, and generates Boltz-2
-  inputs for small-molecule, protein-protein, antibody, protein-DNA and
-  protein-RNA complexes. It runs them unattended through META-Farm or a
-  plain Slurm job array on an HPC cluster, or on a single workstation with
-  no scheduler, with automatic reason-coded retries and a consolidated
-  results and QA report.
+  MySQL, and normalises it to a single canonical schema. Small-molecule,
+  protein-protein, antibody, protein-DNA and protein-RNA complexes are
+  modelled with Boltz-2 by default; paired antibodies with a known epitope
+  are docked with HADDOCK3, guided by ProABC-2 paratope predictions, and
+  protein complexes can be sent to AlphaFold2 instead. It runs them
+  unattended through META-Farm or a plain Slurm job array on an HPC
+  cluster, or on a single workstation with no scheduler, with automatic
+  reason-coded retries and a consolidated results and QA report.
 type: software
 authors:
   - family-names: Afkhami
@@ -64,4 +66,7 @@ keywords:
   - protein-ligand complexes
   - binding affinity prediction
   - Boltz-2
+  - AlphaFold2
+  - HADDOCK3
+  - antibody-antigen docking
   - high-performance computing

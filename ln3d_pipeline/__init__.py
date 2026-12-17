@@ -1,4 +1,4 @@
-"""Driver code for the drugbank-in-3d Boltz-2 pipeline.
+"""Driver code for the Ligand-in-3D Pipeline (Ln3DP).
 
 The Boltz-2 YAML generation and META-Farm orchestration layer lives in the
 `ln3d_pipeline.framework` subpackage, vendored from the

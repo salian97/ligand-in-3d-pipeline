@@ -22,7 +22,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "ln3d-pipeline"
 version = "2.0.0"
-description = "Automated Boltz-2 ligand-target structure and binding-affinity prediction at database scale"
+description = "Automated ligand-target structure and binding-affinity prediction at database scale, with Boltz-2, AlphaFold2 and HADDOCK3"
 readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT"
