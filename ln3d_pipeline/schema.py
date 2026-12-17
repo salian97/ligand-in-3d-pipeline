@@ -462,12 +462,31 @@ def pairs_in_subdir(yaml_root: Path, subdir: str) -> Iterator[CaseId]:
     Used wherever a whole subdirectory (one META-Farm batch case) needs to
     be attributed back to its underlying (Ligand ID, Target ID) pairs —
     e.g. reporting every pair in a permanently-failed or MSA-excluded
-    subdirectory in the final QA report."""
+    subdirectory in the final QA report.
+
+    A run started with --materialize-inputs has no YAMLs here: each batch
+    builds its own on the compute node at run time. Listing the directory
+    would then yield nothing, and every pair in an MSA-excluded or
+    permanently failed batch would reach the QA report as UNRESOLVED instead
+    of with its real status. So when the directory holds no YAMLs, the
+    batch's cases are read from case_manifest.csv, which Stage A writes
+    beside `yamls/` -- the same fallback orchestrate.pending_yamls makes. A
+    run with no manifest predates it, and keeps the old empty answer.
+
+    YAMLs on disk still win when there are any. A retry directory holds only
+    the cases still outstanding, and the manifest would name the whole
+    batch."""
     subdir_path = Path(yaml_root) / subdir
-    if not subdir_path.is_dir():
-        return
-    for yaml_file in subdir_path.glob("*.yaml"):
-        case_id = parse_case_stem(yaml_file.stem)
+    stems = [y.stem for y in subdir_path.glob("*.yaml")] if subdir_path.is_dir() else []
+    if not stems:
+        from ln3d_pipeline.materialize import MaterializeError, case_stems
+
+        try:
+            stems = case_stems(Path(yaml_root).parent, subdir_path.name)
+        except MaterializeError:
+            stems = []
+    for stem in stems:
+        case_id = parse_case_stem(stem)
         if case_id is not None:
             yield case_id
 
