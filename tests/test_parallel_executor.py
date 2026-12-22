@@ -122,19 +122,27 @@ class XargsFanOutTest(FanOutFixture):
         self.assertEqual(sorted(g for gs in gpu_of.values() for g in gs), ["0", "1"],
                          "each slot keeps one GPU, and the two slots differ")
 
+    #: Each case claims its worker's marker for as long as it runs. `mkdir`
+    #: is atomic and fails if the directory exists, so a second case in the
+    #: same slot at the same moment cannot miss the first -- no clock is
+    #: involved, which matters: comparing `date` stamps flaked once on WSL2
+    #: when the clock stepped backwards between two of them.
+    CLAIMS = ('if mkdir "busy.$LN3DP_WORKER_ID" 2>/dev/null; then '
+              'echo "$2 $LN3DP_WORKER_ID claimed" >> ran.log; sleep 0.5; '
+              'rmdir "busy.$LN3DP_WORKER_ID"; '
+              'else echo "$2 $LN3DP_WORKER_ID OVERLAP" >> ran.log; fi')
+
     def test_a_slot_never_holds_two_cases_at_once(self):
         """The whole reason for the lock: two cases on one card both run
         out of its memory, and two cases in one worker's files interleave."""
-        self.make_farm(6, self.TIMED)
+        self.make_farm(6, self.CLAIMS)
         self.run_farm(6)
 
-        spans = {}
-        for case, worker, _, what, when in self.log():
-            spans.setdefault(worker, {}).setdefault(case, {})[what] = float(when)
-        for worker, cases in spans.items():
-            intervals = sorted((c["start"], c["end"]) for c in cases.values())
-            for (_, end), (start, _) in zip(intervals, intervals[1:]):
-                self.assertLessEqual(end, start, f"{worker} overlapped: {intervals}")
+        rows = self.log()
+        self.assertEqual(sorted(int(r[0]) for r in rows), list(range(1, 7)))
+        overlaps = [r for r in rows if r[2] == "OVERLAP"]
+        self.assertEqual(overlaps, [], "a slot held two cases at once")
+        self.assertEqual(len({r[1] for r in rows}), 2, "both slots were used")
 
     def test_a_case_exiting_255_does_not_stop_the_rest(self):
         """xargs stops altogether when a command exits 255. The wrapper
