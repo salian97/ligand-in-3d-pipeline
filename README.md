@@ -644,7 +644,10 @@ Everything else is optional: `Ligand Name`, `Ligand InChIKey`,
 `Target Structure` (paths to coordinates you already have, which take
 precedence over retrieving or folding that partner), and — for antibody
 rows — `Epitope Residues` and `Paratope Residues`, which take selections like
-`31-35,50,52-56`. Those two are not merely metadata: `Epitope Residues`
+`31-35,50,52-56`, and `Ligand Modifications` / `Target Modifications`, which
+name chemically modified residues as `3:OMU` or `1-19:UPS` (see
+[`examples/README.md`](examples/README.md) — they matter for nucleic-acid
+drugs, which are almost never unmodified). Those two are not merely metadata: `Epitope Residues`
 **changes which backend runs the row**, because HADDOCK3 is only worth using
 when the interface is known. See the routing table above. `Ligand Type` is
 itself optional and inferred from whichever representation a row carries --

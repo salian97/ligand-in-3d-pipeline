@@ -51,6 +51,93 @@ POLYMER_ENTITY_KEYS = ("protein", "dna", "rna")
 #: Boltz supports an MSA on protein entities only.
 MSA_ENTITY_KEYS = ("protein",)
 
+#: The longest CCD code Boltz's component cache holds. Three characters was
+#: the PDB's rule for decades; five-character codes (`A1AAZ`) arrived when
+#: three ran out, and the cache carries both.
+MAX_CCD_CODE_LENGTH = 5
+
+
+def normalise_modifications(modifications, sequence_length: int):
+    """Validate modified residues and put them in Boltz's own shape.
+
+    Accepts `{"position": 3, "ccd": "OMU"}` mappings or `(3, "OMU")` pairs and
+    returns the mappings Boltz reads, sorted by position so that the same
+    input always writes the same file.
+
+    A modification swaps one residue of a polymer for a named CCD component:
+    `boltz/data/parse/schema.py` does `seq[position - 1] = ccd` inside a
+    branch guarded by `{"protein", "dna", "rna"}`. That is how an
+    oligonucleotide drug's real chemistry -- 2'-O-methyl, LNA, a
+    phosphorothioate linkage -- reaches the model at all, instead of being
+    folded as though it were unmodified RNA.
+
+    Every rule below exists because Boltz would otherwise accept the input
+    and quietly model something else:
+
+    * a **position outside the sequence** raises IndexError deep inside the
+      parser for a negative index, or silently modifies the wrong residue;
+    * **two modifications on one position** are not both applied -- the
+      second assignment overwrites the first, so one of them vanishes with
+      no message. That is a differently-modified drug, not a smaller one;
+    * a **modification on a `ligand`** is meaningless: the field is read
+      only for polymers, so Boltz ignores it entirely.
+
+    What this deliberately does **not** check is whether the code names a
+    component that exists, or one whose base matches the residue it
+    replaces. Both need Boltz's component cache, which is not present on
+    every machine that generates inputs -- a laptop preparing a run has no
+    GPU and no cache. `ln3d_pipeline.check` makes that check where the cache
+    is available, which is early enough to matter and optional enough to
+    skip.
+    """
+    cleaned = []
+    seen = {}
+    for item in modifications:
+        if isinstance(item, dict):
+            try:
+                position, code = item["position"], item["ccd"]
+            except KeyError as exc:
+                raise ValueError(
+                    f"a modification needs 'position' and 'ccd'; {item!r} has no {exc}"
+                ) from None
+        else:
+            try:
+                position, code = item
+            except (TypeError, ValueError):
+                raise ValueError(
+                    f"cannot read {item!r} as a modification; expected "
+                    f"{{'position': int, 'ccd': str}} or (position, ccd)"
+                ) from None
+
+        try:
+            position = int(position)
+        except (TypeError, ValueError):
+            raise ValueError(f"modification position {position!r} is not a number") from None
+
+        code = str(code or "").strip().upper()
+        if not code or not code.isalnum() or len(code) > MAX_CCD_CODE_LENGTH:
+            raise ValueError(
+                f"{code!r} is not a CCD code: expected 1-{MAX_CCD_CODE_LENGTH} "
+                f"letters or digits, as in OMU or A1AAZ"
+            )
+        # 1-based, and Boltz subtracts one -- so 0 would reach seq[-1] and
+        # modify the LAST residue instead of failing.
+        if position < 1 or position > sequence_length:
+            raise ValueError(
+                f"modification at position {position} ({code}) falls outside a "
+                f"sequence of {sequence_length} residues; positions count from 1"
+            )
+        if position in seen and seen[position] != code:
+            raise ValueError(
+                f"position {position} is modified twice, as {seen[position]} and "
+                f"{code}; Boltz would apply only the second"
+            )
+        seen[position] = code
+        cleaned.append({"position": position, "ccd": code})
+
+    unique = {entry["position"]: entry for entry in cleaned}
+    return [unique[position] for position in sorted(unique)]
+
 
 class YAMLBuilder:
     """
@@ -109,6 +196,7 @@ class YAMLBuilder:
         smiles: Optional[str] = None,
         ccd: Optional[str] = None,
         msa_path: Optional[str] = None,
+        modifications: Optional[Sequence] = None,
     ) -> Dict[str, Any]:
         """
         Build one `sequences:` entry, e.g. {"protein": {...}} or
@@ -117,6 +205,10 @@ class YAMLBuilder:
         Exactly one representation must be given, and it must suit the entity:
         a polymer takes `sequence`, a `ligand` takes `smiles` or `ccd` (Boltz
         rejects an entry carrying both).
+
+        `modifications` names residues to replace with CCD components -- see
+        `normalise_modifications`. Polymers only, because that is the only
+        place Boltz reads them.
         """
         if entity_key not in POLYMER_ENTITY_KEYS + ("ligand",):
             raise ValueError(
@@ -130,7 +222,15 @@ class YAMLBuilder:
             entry: Dict[str, Any] = {"id": chain_id, "sequence": sequence}
             if msa_path and entity_key in MSA_ENTITY_KEYS:
                 entry["msa"] = msa_path
+            if modifications:
+                entry["modifications"] = normalise_modifications(
+                    modifications, len(sequence))
         else:
+            if modifications:
+                raise ValueError(
+                    f"a {entity_key} entity cannot carry modifications: Boltz reads "
+                    f"them for polymers only, so these would be silently ignored."
+                )
             if bool(smiles) == bool(ccd):
                 raise ValueError(
                     "A ligand entity needs exactly one of smiles or ccd; "

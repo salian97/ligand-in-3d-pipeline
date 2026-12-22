@@ -157,6 +157,28 @@ class BoltzYAMLGenerator:
         parts = text.split(separator) if separator else [text]
         return [part.strip() for part in parts if part.strip()]
 
+    def _modifications(self, row: Any, column: str, n_chains: int) -> List[List]:
+        """One list of modified residues per chain, for `column`.
+
+        Padded to the chain count so a cell naming only the first chain's
+        modifications -- every single-chain case -- needs no special handling
+        downstream. More groups than chains is an error rather than a silent
+        truncation: it means the curator and the sequence column disagree
+        about how many chains this molecule has, and guessing which is right
+        would model the wrong molecule.
+        """
+        from ln3d_pipeline.schema import modifications_by_chain
+
+        groups = modifications_by_chain(
+            self._cell(row, column), self.config.chain_separator)
+        if len(groups) > n_chains:
+            raise ValueError(
+                f"{column} describes {len(groups)} chains but the sequence has "
+                f"{n_chains}; separate a chain's modifications with "
+                f"{self.config.chain_separator!r}, as the sequence does"
+            )
+        return groups + [[] for _ in range(n_chains - len(groups))]
+
     def _build_case(
         self, row: Any, msa_lookup: Callable[[str], Optional[str]]
     ) -> Dict[str, Any]:
@@ -170,13 +192,21 @@ class BoltzYAMLGenerator:
         if not target_sequences:
             raise ValueError(f"no {self.config.protein_seq_column} in row")
 
+        from ln3d_pipeline.schema import (
+            LIGAND_MODIFICATIONS_COLUMN, TARGET_MODIFICATIONS_COLUMN,
+        )
+
         target_ids = YAMLBuilder.chain_ids(len(target_sequences))
+        target_mods = self._modifications(
+            row, TARGET_MODIFICATIONS_COLUMN, len(target_sequences))
         targets = [
             YAMLBuilder.build_entity(
                 "protein", chain_id, sequence=sequence,
                 msa_path=self._note_protein_chain(sequence, msa_lookup),
+                modifications=modifications,
             )
-            for chain_id, sequence in zip(target_ids, target_sequences)
+            for chain_id, sequence, modifications
+            in zip(target_ids, target_sequences, target_mods)
         ]
 
         declared = self._cell(row, self.config.ligand_type_column)
@@ -220,11 +250,17 @@ class BoltzYAMLGenerator:
             chain_id = YAMLBuilder.chain_ids(1, start=start)[0]
             # A row carrying both is taken at its SMILES: it is the more
             # specific of the two, and Boltz rejects an entry with both.
+            # Passed rather than dropped so that modifications on a
+            # small-molecule row are refused: Boltz reads the field for
+            # polymers only, so ignoring them here would model the drug
+            # unmodified without saying so.
             ligands = [
                 YAMLBuilder.build_entity(
                     "ligand", chain_id,
                     smiles=smiles or None,
                     ccd=None if smiles else ccd,
+                    modifications=self._modifications(
+                        row, LIGAND_MODIFICATIONS_COLUMN, 1)[0],
                 )
             ]
         else:
@@ -235,6 +271,8 @@ class BoltzYAMLGenerator:
                     f"{self.config.ligand_sequence_column}"
                 )
             chain_ids = YAMLBuilder.chain_ids(len(sequences), start=start)
+            ligand_mods = self._modifications(
+                row, LIGAND_MODIFICATIONS_COLUMN, len(sequences))
             ligands = [
                 YAMLBuilder.build_entity(
                     entity_key, chain_id, sequence=sequence,
@@ -245,8 +283,10 @@ class BoltzYAMLGenerator:
                         self._note_protein_chain(sequence, msa_lookup)
                         if entity_key == "protein" else None
                     ),
+                    modifications=modifications,
                 )
-                for chain_id, sequence in zip(chain_ids, sequences)
+                for chain_id, sequence, modifications
+                in zip(chain_ids, sequences, ligand_mods)
             ]
 
         return YAMLBuilder.build_complex(

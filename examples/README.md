@@ -50,6 +50,40 @@ make that filename impossible to read back.
 | `Ligand Structure`, `Target Structure` | Paths to structures you already have. Used as given — nothing is retrieved or predicted for that partner |
 | `Paratope Residues` | Antibody residues that contact the antigen, e.g. `31-35,50,52-56` |
 | `Epitope Residues` | Antigen residues that contact the antibody, same format |
+| `Ligand Modifications`, `Target Modifications` | Chemically modified residues, e.g. `3:OMU` or `1-19:UPS` — see below |
+
+#### Modified residues, and why nucleic-acid drugs need them
+
+Approved antisense and siRNA drugs are almost never plain RNA. They carry
+2′-O-methyl sugars, locked (LNA) bridges and phosphorothioate backbones, and
+those modifications are most of what makes them drugs — a phosphorothioate
+gapmer folded as ordinary RNA is not a rougher model of the drug, it is a
+model of a different molecule.
+
+Write each modified position as `position:CODE`, where the code names a
+component in the PDB's Chemical Component Dictionary:
+
+```
+3:OMU                 one 2′-O-methyluridine, at position 3
+1-19:UPS              a phosphorothioate backbone across positions 1 to 19
+1:OMC, 5:A2M, 9:OMU   several at once
+1-19:UPS | 1-19:UPS   a two-strand siRNA, each strand given separately
+```
+
+Positions count from 1. Chains are separated by `|`, exactly as in the
+sequence column, so the second group modifies the second chain. Ranges exist
+because real drugs are modified in runs, not one position at a time.
+
+Common codes: `OMC`, `OMU`, `A2M` (2′-O-methyl C, U, A), `LCA`, `LCG` (LNA),
+`PSU` (pseudouridine), and `AS`, `SC`, `GS`, `TS`, `UPS` (phosphorothioate).
+**Check the code before relying on it** — not every plausible one exists. The
+dictionary lists `OMG` for 2′-O-methylguanosine, but Boltz's component cache
+does not carry it, and a code it cannot find will fail the case rather than
+quietly fold an unmodified residue.
+
+Protein rows may use the column too, for a phosphoserine (`SEP`) or similar.
+Small molecules may not: the field applies to polymers only, and a row that
+tries is dropped with a reason rather than modelled unmodified.
 
 #### Supplying your own structures
 

@@ -70,6 +70,23 @@ TARGET_STRUCTURE_COLUMN = "Target Structure"
 PARATOPE_COLUMN = "Paratope Residues"
 EPITOPE_COLUMN = "Epitope Residues"
 
+#: Chemically modified residues, as `position:CCD` items -- `"3:OMU"`, or
+#: `"1-5:UPS, 10:A2M"`. Chains are separated by the same `|` that separates
+#: them in the sequence column, so the third group modifies the third chain.
+#:
+#: These matter far more for nucleic acids than the column count suggests.
+#: Approved antisense and siRNA drugs are almost never plain RNA: they carry
+#: 2'-O-methyl sugars, locked bridges and phosphorothioate backbones, and
+#: those modifications are most of what makes them drugs. Without this column
+#: every such drug was folded as though it were unmodified -- not a rougher
+#: model of the drug, a model of a different molecule. Boltz has always
+#: accepted them; the pipeline simply never said so.
+#:
+#: Protein rows may use them too (a phosphoserine is the same mechanism),
+#: which is why the names are not nucleic-acid specific.
+LIGAND_MODIFICATIONS_COLUMN = "Ligand Modifications"
+TARGET_MODIFICATIONS_COLUMN = "Target Modifications"
+
 # Every row needs a ligand, a target, and enough to identify both. What
 # counts as "enough" for the ligand depends on its type -- see
 # required_ligand_columns.
@@ -125,6 +142,7 @@ CANONICAL_COLUMNS = [
     LIGAND_MW_COLUMN, LIGAND_FORMULA_COLUMN, TARGET_ID_COLUMN, TARGET_SEQUENCE_COLUMN,
     PREDICTION_BACKEND_COLUMN, PARATOPE_COLUMN, EPITOPE_COLUMN,
     LIGAND_STRUCTURE_COLUMN, TARGET_STRUCTURE_COLUMN,
+    LIGAND_MODIFICATIONS_COLUMN, TARGET_MODIFICATIONS_COLUMN,
 ]
 
 #: Folded heading -> canonical heading. Includes each canonical name itself,
@@ -163,6 +181,13 @@ COLUMN_ALIASES.update({
         "Ligand PDB": LIGAND_STRUCTURE_COLUMN,
         "Antigen Structure": TARGET_STRUCTURE_COLUMN,
         "Target PDB": TARGET_STRUCTURE_COLUMN,
+        # Modified residues. "Modifications" alone is deliberately NOT
+        # aliased: like "Binding Site", it names neither side, and putting a
+        # drug's chemistry on its target would model both molecules wrongly.
+        "Ligand Modified Residues": LIGAND_MODIFICATIONS_COLUMN,
+        "Drug Modifications": LIGAND_MODIFICATIONS_COLUMN,
+        "Target Modified Residues": TARGET_MODIFICATIONS_COLUMN,
+        "Protein Modifications": TARGET_MODIFICATIONS_COLUMN,
     }.items()
 })
 
@@ -278,6 +303,22 @@ def sequence_chains(value) -> list:
     return [part.strip() for part in parts if part.strip()]
 
 
+def cell_text(value) -> str:
+    """One input cell as stripped text, with every flavour of empty as "".
+
+    pandas hands back the float NaN for an empty cell unless it is told
+    otherwise. `str(nan)` is "nan", and `nan or ""` keeps the nan because a
+    float NaN is truthy -- so a parser that writes `str(value or "")` reads an
+    empty cell as the literal text "nan" and then refuses it as malformed.
+
+    The file loaders pass `keep_default_na=False`, so a CSV or spreadsheet
+    cannot produce one; a frame built anywhere else can.
+    """
+    if value is None or (isinstance(value, float) and value != value):
+        return ""
+    return str(value).strip()
+
+
 def parse_residue_selection(value) -> list:
     """Residue numbers from an input cell: `"31-35, 50, 52-56"` -> [31,...].
 
@@ -289,7 +330,7 @@ def parse_residue_selection(value) -> list:
     silently dropped residue is a differently-docked complex, not a smaller
     one -- the restraints are the whole point of using HADDOCK3 at all.
     """
-    text = str(value or "").strip()
+    text = cell_text(value)
     if not text:
         return []
     residues = set()
@@ -312,6 +353,63 @@ def parse_residue_selection(value) -> list:
             f"cannot read {token!r} as a residue number or range in {text!r}"
         )
     return sorted(residues)
+
+
+def parse_modifications(value) -> list:
+    """Modified residues from one chain's cell: `"1-5:UPS, 10:A2M"` ->
+    [(1,'UPS'), ..., (5,'UPS'), (10,'A2M')].
+
+    A range exists because real oligonucleotide drugs are modified in runs,
+    not at single positions: a phosphorothioate gapmer carries PS across most
+    of its backbone, and `"1-19:UPS"` is what a curator would otherwise have
+    to write nineteen times.
+
+    Separators inside a chain are commas, semicolons or whitespace. The `|`
+    that separates chains is deliberately not one of them -- the caller
+    splits on that first, so that a cell describing a two-chain siRNA cannot
+    silently collapse into one chain's worth of modifications.
+
+    Raises ValueError on anything it cannot read, like
+    `parse_residue_selection` and for the same reason: a silently dropped
+    modification is a different molecule, not a simpler one. Whether the code
+    names a component that exists is checked later, where Boltz's component
+    cache is available -- see `ln3d_pipeline.check`.
+    """
+    text = cell_text(value)
+    if not text:
+        return []
+    out = []
+    for token in re.split(r"[,;\s]+", text):
+        if not token:
+            continue
+        match = re.fullmatch(r"(\d+)(?:\s*-\s*(\d+))?\s*:\s*([A-Za-z0-9]{1,5})", token)
+        if not match:
+            raise ValueError(
+                f"cannot read {token!r} as a modification in {text!r}; expected "
+                f"position:CCD such as 3:OMU, or a range such as 1-5:UPS"
+            )
+        low = int(match.group(1))
+        high = int(match.group(2)) if match.group(2) else low
+        code = match.group(3).upper()
+        if high < low:
+            raise ValueError(
+                f"modification range {token!r} runs backwards; expected low-high")
+        out.extend((position, code) for position in range(low, high + 1))
+    return out
+
+
+def modifications_by_chain(value, separator: str = "|") -> list:
+    """One list of modifications per chain, in the order the chains appear.
+
+    The cell is split on the same separator as the sequence column, so a
+    two-chain siRNA writes `"1-19:UPS | 1-19:UPS"`. A cell naming no chain
+    separator modifies the first chain, which is every single-chain case.
+    """
+    text = cell_text(value)
+    if not text:
+        return []
+    groups = text.split(separator) if separator else [text]
+    return [parse_modifications(group) for group in groups]
 
 
 def epitope_residues(row: dict) -> list:
