@@ -89,6 +89,17 @@ def _is_invalid_smiles(smiles) -> bool:
     return Chem.MolFromSmiles(str(smiles)) is None
 
 
+def _unreadable_modifications(cell) -> bool:
+    """Whether a modifications cell cannot be read at all."""
+    from ln3d_pipeline.schema import modifications_by_chain
+
+    try:
+        modifications_by_chain(cell)
+    except ValueError:
+        return True
+    return False
+
+
 def apply_filters(
     data_processor: DataProcessor,
     *,
@@ -119,6 +130,26 @@ def apply_filters(
     # anything can be built from it. Checked here, with a reason, rather than
     # left to fail in the YAML generator, where it would be a crash.
     _drop_without_ligand_representation(data_processor)
+
+    # Modified residues, for exactly that reason. An unreadable cell is a
+    # curator's typo in one row, and the YAML generator has no per-row
+    # recovery: raising there would stop Stage A for every other row in the
+    # file. Only the *shape* is checked here -- whether a position fits its
+    # sequence depends on the sequence, so the generator still checks that.
+    from ln3d_pipeline.schema import (
+        LIGAND_MODIFICATIONS_COLUMN, TARGET_MODIFICATIONS_COLUMN,
+    )
+    for column in (LIGAND_MODIFICATIONS_COLUMN, TARGET_MODIFICATIONS_COLUMN):
+        # Guarded: drop_where raises on a column that is not there, and these
+        # two are optional -- almost no input carries either.
+        if column not in data_processor.df.columns:
+            continue
+        data_processor.drop_where(
+            column,
+            _unreadable_modifications,
+            f"{column} is not readable as position:CCD items "
+            f"(e.g. '3:OMU', '1-5:UPS', or '3:OMU | 1:OMC' for two chains)",
+        )
 
     # Only rows that actually use a SMILES are asked to have a parseable one:
     # a protein, nucleic-acid or CCD ligand has no SMILES to parse.
