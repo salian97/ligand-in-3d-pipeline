@@ -213,8 +213,16 @@ class AvailabilityTest(unittest.TestCase):
     def test_the_remedy_warns_against_the_shared_venv(self):
         """The conflict is real and not obvious: alphafold pins numpy~=1.21
         and Boltz-2 here runs on 1.26. Someone installing it into this
-        project's venv would break Boltz."""
-        remedy = AlphaFold2Predictor().availability().remedy
+        project's venv would break Boltz.
+
+        On a cluster, stated rather than assumed: the wheelhouse recipe is
+        what a module system gets, and a runner with none -- GitHub's --
+        gets the PyPI one, which tests/test_site_guidance.py checks."""
+        import os
+        from unittest import mock
+
+        with mock.patch.dict(os.environ, {"LMOD_CMD": "/usr/share/lmod/lmod/libexec/lmod"}):
+            remedy = AlphaFold2Predictor().availability().remedy
         self.assertIn("numpy", remedy)
         self.assertIn("--no-index", remedy, "it is wheelhouse-only, not on PyPI")
 

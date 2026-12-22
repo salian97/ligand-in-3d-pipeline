@@ -15,6 +15,7 @@ import sys
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest import mock
 
 from ln3d_pipeline.config import cluster_settings
 from ln3d_pipeline.connectors import PREDICTORS, TOOLS
@@ -155,7 +156,10 @@ class AntibodyConnectorTest(unittest.TestCase):
 
     def test_a_missing_haddock_venv_is_reported_with_the_command_to_make_one(self):
         cluster_settings.HADDOCK3_VENV = str(self.work / "absent")
-        state = PREDICTORS["haddock3"].availability()
+        # On a cluster, stated: off one the command is `python3 -m venv`
+        # (tests/test_site_guidance.py), and CI is off one.
+        with mock.patch.dict(os.environ, {"LMOD_CMD": "/usr/share/lmod/lmod/libexec/lmod"}):
+            state = PREDICTORS["haddock3"].availability()
         self.assertFalse(state.installed)
         self.assertIn("virtualenv", state.remedy)
         self.assertIn("numpy", state.remedy, "the reason it must be separate")
