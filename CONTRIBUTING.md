@@ -133,8 +133,14 @@ The unit tests need no GPU, no Slurm allocation and no network. They are
 short enough to run on a login node:
 
 ```sh
-python -m unittest discover -s tests
+python -m unittest discover -s tests -t .
 ```
+
+`-t .` is not optional. Without it unittest imports the test files as
+top-level modules, `tests/__init__.py` never runs, and your own
+`~/.config/ln3dp/config.toml` reaches every test -- which is how the suite
+passed for weeks on machines whose config happened not to matter.
+`tests/test_isolation.py` fails if it is left off.
 
 Run them before every push. They cover the input parsers across every
 supported source including SQL, the canonical schema, multi-entity YAML
@@ -161,10 +167,14 @@ To check that before pushing rather than after:
 python scripts/run_tests_without_boltz.py
 ```
 
-It blocks the import at the finder level, so it is safe to run inside the
-real venv and changes nothing on disk. This has already caught a red badge
-once, after the fact; the point of having it in the repository is to catch
-the next one before the push.
+It also hides the cluster, because that is the other half of what CI does
+not have: no Slurm, no Lmod, no `~/scratch` and no config of yours. The
+Phase 23 merge went red on exactly that -- tests that had silently assumed a
+cluster met code that now adapts to the machine. It blocks the import at the
+finder level and changes the environment only for its own process, so it is
+safe to run inside the real venv and changes nothing on disk. It has caught
+two red badges after the fact; the point of having it in the repository is
+to catch the next one before the push.
 
 Anything that genuinely needs a GPU, Slurm or Boltz is **not** covered by
 them. That gap is deliberate — see [Changes that need a real
@@ -226,7 +236,7 @@ Two conventions this repository holds to:
 Then open a pull request on Bitbucket against `main`. Before you do:
 
 ```sh
-python -m unittest discover -s tests   # all must pass
+python -m unittest discover -s tests -t .   # all must pass
 git diff --staged                      # read your own diff first
 git status                             # nothing stray, no account names
 ```
@@ -264,7 +274,7 @@ suite runs anywhere:
 ```sh
 python -m venv .venv && source .venv/bin/activate
 pip install -e ".[rdkit,dev]"
-python -m unittest discover -s tests
+python -m unittest discover -s tests -t .
 ```
 
 Open an issue on the GitHub mirror to discuss a change before writing it.

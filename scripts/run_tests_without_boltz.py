@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Run the test suite the way CI runs it: with no `boltz` installed.
+"""Run the test suite the way CI runs it: with no `boltz` installed, and
+no cluster.
 
 Boltz-2 is installed separately rather than declared as a dependency --
 from the Alliance wheelhouse on a cluster, see docs/environment.md -- so
@@ -27,14 +28,34 @@ It blocks the import at the finder level rather than uninstalling anything,
 so it is safe to run inside the real venv and changes nothing on disk.
 Exit status is the suite's: 0 if everything passed.
 
-**It is not a full CI simulation.** CI also installs the rdkit, mysql and
-validation extras and has neither Slurm nor meta-farm. This covers the one
-difference that has actually bitten, cheaply. The rest of the pre-push
-checklist is in CONTRIBUTING.md.
+## And with no cluster
+
+The second difference that has bitten, on the Phase 23 merge: GitHub's
+runner has no Slurm, no Lmod and no `~/scratch`, and code that now asks
+those questions -- `ln3dp-init` skips the account and mail prompts where
+there is no `sbatch` -- met a test that had silently assumed the answers.
+Green here, red on the mirror. So before running anything this also hides
+the cluster from the suite (`hide_the_cluster`):
+
+* every PATH directory holding a scheduler or cluster tool is dropped --
+  Slurm's, META-Farm's, `diskusage_report`'s;
+* LMOD_CMD, CC_CLUSTER, every SLURM_* variable, the exported `module`
+  shell functions and BASH_ENV are removed, so a child shell has no module
+  system -- BASH_ENV especially: Lmod points it at its own init script, so
+  every non-interactive bash a test starts would set LMOD_CMD up again;
+* HOME becomes an empty temporary directory: no `~/scratch`, and no
+  `~/.config/ln3dp/config.toml` of anybody's.
+
+What it cannot hide: tools that live in /usr/bin beside bash itself
+(`nvidia-smi` on Nibi's login nodes), and Python packages, which still come
+from this venv rather than from PyPI. Tests that care about GPUs fake them.
+The rest of the pre-push checklist is in CONTRIBUTING.md.
 """
 
 import os
+import shutil
 import sys
+import tempfile
 import unittest
 
 #: Imported for its side effect: a test run must resolve `ln3d_pipeline`
@@ -59,8 +80,41 @@ class BlockBoltz:
         return None
 
 
+#: Anything whose presence says "this is a cluster". A directory on PATH
+#: holding one of these is dropped whole.
+CLUSTER_TOOLS = ("sbatch", "squeue", "sacctmgr", "scontrol", "submit.run",
+                 "diskusage_report")
+
+#: Never dropped, whatever they hold: without them there is no bash.
+ESSENTIAL_DIRS = {"/bin", "/usr/bin", "/usr/local/bin"}
+
+
+def hide_the_cluster(home: str) -> list:
+    """Make this process look like a machine with no cluster: see the
+    module docstring. Returns the PATH directories it dropped."""
+    kept, dropped = [], []
+    for entry in os.environ.get("PATH", "").split(os.pathsep):
+        clustered = entry and entry.rstrip("/") not in ESSENTIAL_DIRS and any(
+            os.path.exists(os.path.join(entry, tool)) for tool in CLUSTER_TOOLS)
+        (dropped if clustered else kept).append(entry)
+    os.environ["PATH"] = os.pathsep.join(kept)
+    for name in list(os.environ):
+        if (name in ("LMOD_CMD", "CC_CLUSTER", "BASH_ENV") or name.startswith("SLURM_")
+                or name.startswith("BASH_FUNC_")):
+            del os.environ[name]
+    os.environ["HOME"] = home
+    return dropped
+
+
 def main(argv=None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
+
+    home = tempfile.mkdtemp(prefix="ln3dp-ci-home-")
+    dropped = hide_the_cluster(home)
+    still_here = [tool for tool in CLUSTER_TOOLS if shutil.which(tool)]
+    print(f"[ci] no Boltz; no cluster (dropped {len(dropped)} PATH entries; "
+          f"HOME={home})" + (f"; STILL VISIBLE: {still_here}" if still_here else ""),
+          file=sys.stderr)
 
     sys.meta_path.insert(0, BlockBoltz())
     # Anything already imported would bypass the finder entirely, since
@@ -69,8 +123,14 @@ def main(argv=None) -> int:
         del sys.modules[name]
 
     loader = unittest.defaultTestLoader
-    suite = loader.loadTestsFromNames(argv) if argv else loader.discover("tests")
-    result = unittest.TextTestRunner(verbosity=1).run(suite)
+    # top_level_dir: import the modules as the `tests` package, so that
+    # tests/__init__.py -- which isolates the suite -- runs, as with `-t .`.
+    suite = (loader.loadTestsFromNames(argv) if argv
+             else loader.discover("tests", top_level_dir=os.getcwd()))
+    try:
+        result = unittest.TextTestRunner(verbosity=1).run(suite)
+    finally:
+        shutil.rmtree(home, ignore_errors=True)
     return 0 if result.wasSuccessful() else 1
 
 
