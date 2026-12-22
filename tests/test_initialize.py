@@ -737,6 +737,17 @@ class PromptWordingTest(unittest.TestCase):
         quiet = mock.patch.object(initialize, "_probe", return_value=None)
         quiet.start()
         self.addCleanup(quiet.stop)
+        # And a machine with Slurm, stated rather than assumed. The mail
+        # question is only asked where there is a scheduler to send mail,
+        # so on a runner with no sbatch -- GitHub's -- this test used to
+        # find no question at all and fail, while passing on the cluster.
+        real_which = initialize.shutil.which
+        slurm = mock.patch.object(
+            initialize.shutil, "which",
+            side_effect=lambda name, *a, **kw:
+                "/usr/bin/sbatch" if name == "sbatch" else real_which(name, *a, **kw))
+        slurm.start()
+        self.addCleanup(slurm.stop)
 
     def test_the_mail_question_says_it_wants_an_email_address(self):
         asked = []

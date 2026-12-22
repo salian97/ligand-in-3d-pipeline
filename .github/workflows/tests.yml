@@ -63,5 +63,8 @@ jobs:
       - name: Run tests
         # Invoked with `python -m` from the repository root so that both
         # `ln3d_pipeline` and `config` resolve from the checkout, which is
-        # how every slurm/*.sh script runs the pipeline too.
-        run: python -m unittest discover -s tests -v
+        # how every slurm/*.sh script runs the pipeline too. `-t .` makes the
+        # test modules import as the `tests` package, so tests/__init__.py --
+        # which isolates the suite from any user config -- actually runs;
+        # tests/test_isolation.py fails without it.
+        run: python -m unittest discover -s tests -t . -v

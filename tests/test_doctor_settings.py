@@ -43,10 +43,18 @@ _SECTION = (
 
 
 def _env(config: Path = None, **extra):
-    """A shell that has been told only what the test says."""
+    """A shell that has been told only what the test says.
+
+    Including which executor, because the placeholders reported depend on
+    it: with no scheduler, SLURM_ACCOUNT and MAIL_USER are not needed at
+    all (tests/test_site_guidance.py). These tests describe a cluster
+    deployment, and `auto` on a runner with no Slurm -- GitHub's -- would
+    pick `local` and quietly make them describe something else.
+    """
     env = {k: v for k, v in os.environ.items() if not k.startswith("LN3DP_")}
     if config is not None:
         env["LN3DP_CONFIG"] = str(config)
+    env["LN3DP_EXECUTOR"] = "slurm"
     env.update(extra)
     return env
 
