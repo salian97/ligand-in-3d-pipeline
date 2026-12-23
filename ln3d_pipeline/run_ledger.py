@@ -12,10 +12,10 @@ ad hoc locking here.
 """
 
 import csv
-import os
-import tempfile
 from pathlib import Path
 from typing import Dict, Iterable, Optional
+
+from ln3d_pipeline.atomic import atomic_write
 
 from ln3d_pipeline.schema import (
     LIGAND_ID_COLUMN,
@@ -95,27 +95,11 @@ class PairRegistry:
         all_fields = ["pair_key", LIGAND_ID_COLUMN, TARGET_ID_COLUMN] + [
             f for f in self.fieldnames if f not in ("pair_key", LIGAND_ID_COLUMN, TARGET_ID_COLUMN)
         ]
-        # Same directory, so the rename cannot cross a filesystem boundary.
-        fd, tmp_name = tempfile.mkstemp(
-            dir=str(self.path.parent), prefix=f".{self.path.name}.", suffix=".tmp"
-        )
-        tmp_path = Path(tmp_name)
-        try:
-            with os.fdopen(fd, "w", newline="") as f:
-                writer = csv.DictWriter(f, fieldnames=all_fields)
-                writer.writeheader()
-                for row in self._rows.values():
-                    writer.writerow({k: row.get(k, "") for k in all_fields})
-                # The rename is only as durable as the bytes behind it.
-                f.flush()
-                os.fsync(f.fileno())
-            os.replace(tmp_path, self.path)
-        except BaseException:
-            # Including KeyboardInterrupt and SystemExit: a half-written
-            # temp file left in the state directory would be read as a
-            # stray by anything globbing it.
-            tmp_path.unlink(missing_ok=True)
-            raise
+        with atomic_write(self.path, "w", newline="") as f:
+            writer = csv.DictWriter(f, fieldnames=all_fields)
+            writer.writeheader()
+            for row in self._rows.values():
+                writer.writerow({k: row.get(k, "") for k in all_fields})
 
     def __len__(self) -> int:
         return len(self._rows)
