@@ -55,16 +55,36 @@ def kind_of(container) -> str:
     return aggregate.container_format(container)
 
 
+def sniff_msa_format(data: bytes) -> str:
+    """`a3m` or `csv`, from the bytes themselves.
+
+    A container has no room for a suffix. For structures that is harmless --
+    `cif` and `pdb` are told apart the same way -- but an alignment's format
+    is not cosmetic: Boltz chooses its parser from the file's extension, so
+    an a3m written back out as `.csv` is a parse error at best and a silent
+    misread at worst.
+
+    An a3m is FASTA, so its first non-blank byte is `>`. ColabFold's csv
+    begins with a header row.
+    """
+    return "a3m" if data.lstrip()[:1] == b">" else "csv"
+
+
 def pack(container, kind: str, msa_key: str, path) -> None:
     """Move one computed MSA into the container.
 
     Write, read back, then delete -- the same order consolidation uses, and
     for the same reason: the loose file is the only copy until the container
     has verifiably taken it.
+
+    The format is taken from the file being packed rather than assumed to be
+    csv: the ColabFold server writes csv and the local MMseqs2 search writes
+    a3m, and a cache may hold both if a run changed provider.
     """
     path = Path(path)
+    fmt = path.suffix.lstrip(".").lower() or "csv"
     with aggregate.open_aggregator(kind, container) as store:
-        stored = store.write(key_for(msa_key), path, structure_format="csv")
+        stored = store.write(key_for(msa_key), path, structure_format=fmt)
         if len(store.read(key_for(msa_key))) != stored.bytes:
             raise aggregate.AggregateError(
                 f"MSA {msa_key} did not read back intact; leaving {path} in place"
@@ -94,7 +114,10 @@ def extract(container, kind: str, keys: Iterable[str], destination) -> Dict[str,
             pair = key_for(msa_key)
             if not store.contains(pair):
                 continue
-            path = destination / f"{msa_key}.csv"
-            path.write_bytes(store.read(pair))
+            blob = store.read(pair)
+            # Named from its own contents, so the file that comes out is the
+            # one `precomputed_msa_path` will go on to find.
+            path = destination / f"{msa_key}.{sniff_msa_format(blob)}"
+            path.write_bytes(blob)
             written[msa_key] = path
     return written
