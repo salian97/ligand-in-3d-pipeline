@@ -89,7 +89,7 @@ fi
 # its own at run time, by which point this cache exists, so the real path
 # is written the first time. Same reasoning as bin/submit_pipeline.sh,
 # which owns this step when precompute runs on the login node.
-if [[ "${LN3DP_MATERIALIZE_INPUTS:-0}" == "1" ]]; then
+if [[ "${MATERIALIZE_INPUTS:-0}" == "1" ]]; then
   echo "[stage_msa] skipping MSA patch: inputs are built per batch, with MSAs resolved at that point." >&2
 else
   python -m ln3d_pipeline.framework.patch_msa_references "$RUN_DIR"

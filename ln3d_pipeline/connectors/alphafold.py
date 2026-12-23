@@ -372,7 +372,7 @@ for YAML_FILE in "$SUBDIR"/*.yaml; do
   # alignments and knows the a3m conversion.
   PREP_OUT=$( python3 {runner} prepare --yaml "$YAML_FILE" --work-dir "$WORK_DIR" 2>&1 )
   if [ $? -ne 0 ]; then
-    CASE_REASON=`echo "$PREP_OUT" | grep -o 'REASON=[A-Z_]*' | head -1 | cut -d= -f2`
+    CASE_REASON=`echo "$PREP_OUT" | grep -o 'REASON=[A-Z0-9_]*' | head -1 | cut -d= -f2`
     [ -z "$CASE_REASON" ] && CASE_REASON="EXCEPTION"
     echo -e "$STEM\\t$CASE_REASON" >> RESULTS/skipped.$METAJOB_ID.log
     echo "$PREP_OUT" >> LOGS/log.$METAJOB_ID
@@ -397,7 +397,7 @@ for YAML_FILE in "$SUBDIR"/*.yaml; do
   if [ $FOLD_STATUS -eq 0 ]; then
     N_FOLDED=$((N_FOLDED + 1))
   else
-    CASE_REASON=`echo "$FOLD_OUT" | grep -o 'REASON=[A-Z_]*' | head -1 | cut -d= -f2`
+    CASE_REASON=`echo "$FOLD_OUT" | grep -o 'REASON=[A-Z0-9_]*' | head -1 | cut -d= -f2`
     [ -z "$CASE_REASON" ] && CASE_REASON="EXCEPTION"
     echo -e "$STEM\\t$CASE_REASON" >> RESULTS/skipped.$METAJOB_ID.log
     LAST_REASON="$CASE_REASON"

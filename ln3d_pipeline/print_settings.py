@@ -45,12 +45,22 @@ _EXPORTED = [
     # value the pipeline will actually use -- including when it came from
     # LN3DP_OUTPUT_FORMAT in the environment rather than the command line.
     "OUTPUT_FORMAT",
+    # Same reasoning, and for a while it was the counter-example: the shell
+    # branched on LN3DP_MATERIALIZE_INPUTS straight from the environment, so a
+    # value set in a config file reached Python and not the shell. The two
+    # then disagreed silently -- Python built inputs per batch while the shell
+    # left the MSA cache unpacked and patched a directory that never existed.
+    "MATERIALIZE_INPUTS",
 ]
 
 
 def main() -> None:
     for name in _EXPORTED:
         value = getattr(cluster_settings, name)
+        if isinstance(value, bool):
+            # `[[ "$X" == "1" ]]` is how the shell asks. Printing True/False
+            # would make every boolean read as set, because both are non-empty.
+            value = 1 if value else 0
         print(f"{name}={value}")
     print(f"MODULES=\"{' '.join(cluster_settings.MODULES)}\"")
     print(f"MSA_MODULES=\"{' '.join(cluster_settings.MSA_MODULES)}\"")
