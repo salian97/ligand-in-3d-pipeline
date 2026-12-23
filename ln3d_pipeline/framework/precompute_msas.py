@@ -41,6 +41,7 @@ import argparse
 import csv
 import sys
 import time
+import traceback
 from pathlib import Path
 from typing import Dict, Optional, Tuple
 
@@ -192,5 +193,35 @@ def main() -> int:
     return 1 if n_failed else 0
 
 
+def run_cli() -> int:
+    """`main`, with an uncaught exception reported as "could not run at all".
+
+    The exit contract this stage is held to:
+
+    ``0``  every sequence has an alignment.
+    ``1``  some sequences failed; the run continues and Stage B excludes them.
+    ``2+`` the stage could not run; the ``afterok`` dependency keeps Stage B
+           from starting against an empty cache.
+
+    An unhandled traceback makes Python exit **1** -- indistinguishable from
+    "a few sequences failed". A crash that produced *zero* alignments would
+    therefore satisfy ``afterok``, the farm would be submitted anyway, and the
+    whole run would fold with no alignment while every stage reported success.
+    Over a holiday closure that silently spends the entire GPU allocation.
+    """
+    try:
+        return main()
+    except SystemExit:
+        # argparse's --help and its usage errors already carry a code.
+        raise
+    except BaseException:
+        traceback.print_exc()
+        sys.stderr.write(
+            "\nprecompute_msas: crashed before it could finish. Exiting 2 so "
+            "the folding farm is NOT submitted against an incomplete cache.\n"
+        )
+        return 2
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(run_cli())
