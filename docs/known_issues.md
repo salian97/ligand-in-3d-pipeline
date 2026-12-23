@@ -182,10 +182,32 @@ After D-09 drops a row, every later case is built from the **wrong input row
 under the right filename** — the worst shape a defect can take, because the
 output looks correct.
 
-### D-19 · XML parsing destroys `NA`-like identifiers · `OPEN` · [reproduced]
+### D-19 · XML parsing destroys `NA`-like identifiers · `FIXED` · [reproduced]
 
 `read_xml` re-enables NA sniffing, so identifiers `NA`, `NULL`, `None` survive
 in CSV and are destroyed in XML.
+
+**The obvious fix does not exist.** Every other reader here passes
+`keep_default_na=False`; `pd.read_xml` has no such parameter — not in pandas
+3, which is what this project runs — so the XML path had no way to say it.
+Anyone reaching for the one-line change will find `TypeError: read_xml() got
+an unexpected keyword argument`.
+
+**Fixed** by walking the element tree directly instead. ElementTree was
+already the chosen parser, for the security reason in the docstring, so this
+takes the values straight from it rather than letting pandas re-interpret
+them. A field a record omits becomes an empty string, matching what the other
+readers produce and staying distinct from NaN.
+
+Checked against the shipped example before and after: same shape, same
+columns, **zero differing cells**, and all four formats still report the same
+12 rows read and 10 modelled.
+
+One thing the tests pinned that was not in the original report: `N/A` is still
+refused, and correctly — an identifier becomes part of a case filename and a
+slash cannot go there. The defect was never that `N/A` was rejected, it was
+that it was rejected *silently and for the wrong reason*. It now says which
+value and why.
 
 ### D-20 · Two headings folding to one canonical name collapse silently · `OPEN` · [reproduced]
 

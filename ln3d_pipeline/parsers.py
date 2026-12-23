@@ -39,6 +39,7 @@ import os
 import re
 import sys
 from pathlib import Path
+from xml.etree import ElementTree
 from typing import List, Optional
 
 import pandas as pd
@@ -153,15 +154,50 @@ def _read_xml(path: Path) -> pd.DataFrame:
     standard library, so the pipeline gains no dependency, and it does not
     resolve external entities, so a hostile input file cannot make the
     parser read other files off the machine.
+
+    The elements are walked here rather than handed to `pd.read_xml` because
+    of what that function does to text. Every other reader in this module
+    passes `keep_default_na=False`, so that an identifier spelled `NA`,
+    `NULL` or `None` stays the string somebody wrote. `read_xml` has no such
+    argument -- not in pandas 3, which is what this project runs -- so there
+    was no way to ask, and those identifiers silently became NaN. The row
+    then survived with an empty id, which goes on to form part of a case
+    filename, so one database read as CSV and as XML produced different
+    cases with nothing to say which was right.
+
+    Walking the tree keeps every value exactly as written. A field a record
+    omits becomes an empty string, which is the same answer the other
+    readers give, and is deliberately distinct from NaN.
     """
     try:
-        return pd.read_xml(path, parser="etree", dtype=str)
-    except Exception as error:
+        root = ElementTree.parse(path).getroot()
+    except ElementTree.ParseError as error:
         raise InputFormatError(
             f"{path} could not be read as XML records: {error}\n"
             f"  Expected one element per ligand/target pair, each wrapping the "
             f"field elements, inside a single root element."
         ) from error
+
+    records = []
+    for record in root:
+        row = {
+            field.tag: (field.text if field.text is not None else "")
+            for field in record
+        }
+        if row:
+            records.append(row)
+
+    if not records:
+        raise InputFormatError(
+            f"{path} could not be read as XML records: no record elements "
+            f"with fields were found.\n"
+            f"  Expected one element per ligand/target pair, each wrapping the "
+            f"field elements, inside a single root element."
+        )
+
+    # fillna covers a field some records carry and others omit; every value
+    # that was present is already a string and is left untouched.
+    return pd.DataFrame(records, dtype=str).fillna("")
 
 
 def _read_by_suffix(path: Path) -> pd.DataFrame:
