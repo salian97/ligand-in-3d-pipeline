@@ -58,9 +58,15 @@ class MSAChainTest(unittest.TestCase):
     def _yamls(self):
         return sorted((self.run_dir / "yamls").rglob("*.yaml"))
 
-    def _write_fake_msas(self, sequences):
+    def _write_fake_msas(self, sequences, fmt="csv"):
+        """Put an alignment in the cache in the format a provider would write.
+
+        ColabFold writes `.csv`; the local MMseqs2 search writes `.a3m`. The
+        patcher has to find either, which is the whole of D-06.
+        """
+        body = "fake,msa\n" if fmt == "csv" else ">query\nMKV\n"
         for sequence in sequences:
-            (self.msa_dir / f"{msa_key(sequence)}.csv").write_text("fake,msa\n")
+            (self.msa_dir / f"{msa_key(sequence)}.{fmt}").write_text(body)
 
     def test_the_generator_records_every_protein_chain_including_the_ligand(self):
         """A protein ligand needs an MSA as much as a target does, and it has
@@ -97,6 +103,45 @@ class MSAChainTest(unittest.TestCase):
                 Path(chain["msa"]).name, f"{msa_key(chain['sequence'])}.csv"
             )
         self.assertNotEqual(proteins[0]["msa"], proteins[1]["msa"])
+
+    def test_an_a3m_cache_is_patched_just_like_a_csv_one(self):
+        """D-06: the local MMseqs2 search writes .a3m, not .csv.
+
+        Looking only for .csv made every case report `missing_msa`, which is a
+        benign status, so the stage exited 0 and the entire run folded with no
+        alignment at all -- the one provider that exists *for* large runs lost
+        100% of every run, with every stage reporting green.
+        """
+        self._write_fake_msas([TARGET_A, TARGET_B, LIGAND_PROTEIN], fmt="a3m")
+
+        statuses = [patch_yaml_file(y, self.msa_dir, dry_run=False) for y in self._yamls()]
+        self.assertEqual(set(statuses), {"patched"})
+
+        for y in self._yamls():
+            data = pyyaml.safe_load(y.read_text())
+            for entry in data["sequences"]:
+                if "protein" not in entry:
+                    continue
+                chain = entry["protein"]
+                self.assertEqual(
+                    Path(chain["msa"]).name, f"{msa_key(chain['sequence'])}.a3m"
+                )
+
+    def test_a_cache_holding_both_formats_still_patches_each_chain_once(self):
+        """A cache can hold both if a run changed provider; either is valid."""
+        self._write_fake_msas([TARGET_A, TARGET_B, LIGAND_PROTEIN], fmt="csv")
+        self._write_fake_msas([TARGET_A], fmt="a3m")
+
+        statuses = [patch_yaml_file(y, self.msa_dir, dry_run=False) for y in self._yamls()]
+        self.assertEqual(set(statuses), {"patched"})
+
+        for y in self._yamls():
+            text = y.read_text()
+            self.assertEqual(
+                text.count("msa:"),
+                len(protein_sequence_lines(text.splitlines(keepends=True))),
+                "each protein chain gets exactly one msa line",
+            )
 
     def test_patching_is_idempotent(self):
         self._write_fake_msas([TARGET_A, TARGET_B, LIGAND_PROTEIN])
