@@ -30,6 +30,8 @@ import json
 from pathlib import Path
 from typing import Optional
 
+from ln3d_pipeline.atomic import write_text_atomic
+
 
 def state_path(run_dir: Path) -> Path:
     return Path(run_dir) / "orchestration_state.json"
@@ -64,7 +66,15 @@ def executor_name(state: dict) -> str:
 
 
 def save(run_dir: Path, state: dict) -> None:
-    state_path(run_dir).write_text(json.dumps(state, indent=2))
+    """Replace the run's state file, atomically.
+
+    This is what Stage C reads to find the farms it must classify and the
+    jobs it must chain behind, and it *grows* with every round. A torn write
+    does not lose one update -- it leaves a JSON file that will not parse, so
+    the run stalls with no way to resume it, or a shorter valid one in which
+    earlier rounds never happened.
+    """
+    write_text_atomic(state_path(run_dir), json.dumps(state, indent=2))
 
 
 def append_round(

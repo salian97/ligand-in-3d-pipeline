@@ -266,5 +266,137 @@ class LedgerAtomicWriteTest(unittest.TestCase):
         self.assertEqual(siblings, ["run_ledger.csv"])
 
 
+class OrchestrationStateAtomicityTest(unittest.TestCase):
+    """The run's own state file, which Stage C reads to resume the run.
+
+    Unlike the ledger this is recreated per run, so losing it costs one run
+    rather than the project's history -- but it *grows* with every round, and
+    a torn write leaves JSON that will not parse at all. Stage C then cannot
+    find the farms it must classify or the jobs it must chain behind, and the
+    run stalls with no way to resume it.
+    """
+
+    def setUp(self):
+        self._tmp = TemporaryDirectory()
+        self.run_dir = Path(self._tmp.name) / "run"
+        self.run_dir.mkdir(parents=True)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def _state(self, rounds):
+        from ln3d_pipeline import orchestration_state as state_mod
+
+        state = state_mod.init(self.run_dir, run_id="a-run", max_rounds=3)
+        for n in range(rounds):
+            state_mod.append_round(
+                self.run_dir, state,
+                round_num=n + 1,
+                farm_dirs=[f"round_{n + 1}/boltz2_farm"],
+                job_ids=[str(1000 + n)],
+                n_cases=10,
+            )
+        return state
+
+    def test_a_write_that_dies_midway_leaves_the_previous_state(self):
+        from ln3d_pipeline import orchestration_state as state_mod
+
+        state = self._state(2)
+        before = state_mod.state_path(self.run_dir).read_text()
+
+        state["rounds"].append({"round": 3, "farm_dirs": [], "job_ids": []})
+
+        # Injected at the publish step. This distinguishes the two
+        # implementations in both directions: the old one never called
+        # os.replace, so it would not raise here at all -- and by the time
+        # it could have, it had already truncated the destination.
+        # The truncation window itself is covered at the helper level, in
+        # AtomicWriteTest below.
+        def die(*_args, **_kwargs):
+            raise OSError(28, "No space left on device")
+
+        with mock.patch("ln3d_pipeline.atomic.os.replace", side_effect=die):
+            with self.assertRaises(OSError):
+                state_mod.save(self.run_dir, state)
+
+        self.assertEqual(
+            state_mod.state_path(self.run_dir).read_text(), before,
+            "an interrupted save left the run's state unreadable",
+        )
+
+    def test_a_completed_save_replaces_the_file(self):
+        from ln3d_pipeline import orchestration_state as state_mod
+
+        self._state(1)
+        state = state_mod.load(self.run_dir)
+        self.assertEqual(len(state["rounds"]), 1)
+
+        state_mod.append_round(
+            self.run_dir, state,
+            round_num=2, farm_dirs=["round_2/boltz2_farm"],
+            job_ids=["2000"], n_cases=5,
+        )
+
+        self.assertEqual(len(state_mod.load(self.run_dir)["rounds"]), 2)
+
+    def test_no_stray_temporary_file_is_left_behind(self):
+        from ln3d_pipeline import orchestration_state as state_mod
+
+        self._state(2)
+        strays = [p.name for p in self.run_dir.iterdir() if p.name.endswith(".tmp")]
+        self.assertEqual(strays, [])
+
+
+class AtomicWriteTest(unittest.TestCase):
+    """The shared helper both of the above now go through."""
+
+    def setUp(self):
+        self._tmp = TemporaryDirectory()
+        self.path = Path(self._tmp.name) / "nested" / "file.txt"
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_it_creates_the_parent_directory(self):
+        from ln3d_pipeline.atomic import write_text_atomic
+
+        write_text_atomic(self.path, "hello")
+        self.assertEqual(self.path.read_text(), "hello")
+
+    def test_a_failure_leaves_no_file_where_there_was_none(self):
+        from ln3d_pipeline.atomic import atomic_write
+
+        with self.assertRaises(ValueError):
+            with atomic_write(self.path) as f:
+                f.write("partial")
+                raise ValueError("boom")
+
+        self.assertFalse(self.path.exists())
+        self.assertEqual(list(self.path.parent.iterdir()), [])
+
+    def test_a_failure_leaves_an_existing_file_untouched(self):
+        from ln3d_pipeline.atomic import atomic_write, write_text_atomic
+
+        write_text_atomic(self.path, "original")
+
+        with self.assertRaises(ValueError):
+            with atomic_write(self.path) as f:
+                f.write("replacement")
+                raise ValueError("boom")
+
+        self.assertEqual(self.path.read_text(), "original")
+
+    def test_a_keyboard_interrupt_also_cleans_up(self):
+        """BaseException, not Exception: a Ctrl-C mid-write is the common case."""
+        from ln3d_pipeline.atomic import atomic_write
+
+        with self.assertRaises(KeyboardInterrupt):
+            with atomic_write(self.path) as f:
+                f.write("partial")
+                raise KeyboardInterrupt
+
+        self.assertFalse(self.path.exists())
+
+
 if __name__ == "__main__":
     unittest.main()
