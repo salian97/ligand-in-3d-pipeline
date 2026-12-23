@@ -191,10 +191,28 @@ in CSV and are destroyed in XML.
 
 The two halves of Stage A then disagree about which value survived.
 
-### D-21 · Multi-chain nucleic acids are inferred as protein · `OPEN` · [reproduced]
+### D-21 · Multi-chain nucleic acids are inferred as protein · `FIXED` · [reproduced]
 
 The `|` chain separator defeats the alphabet test in `ln3d_pipeline/schema.py`, so the case
 is modelled as a different molecule entirely.
+
+Worth stating how ordinary the broken case is: **double-stranded DNA is two
+chains.** The separator is not a nucleotide letter, so the alphabet test
+failed on essentially every real nucleic acid and the row fell through to the
+protein fallback. Nothing reported it, because inference has no way to be
+unsure — it just returns the fallback.
+
+**Fixed** by joining the chains before testing the alphabet. The length rule
+is kept and now applies to the chains together: it exists so a short protein
+of alanine, cysteine, glycine and threonine is not read as DNA, and that is
+an argument about total evidence, not about how it is divided between chains.
+
+Pooling the letters rather than deciding per chain also gives a hybrid the
+right answer without a special case — DNA beside RNA yields `{A,C,G,T,U}`,
+which is a subset of neither alphabet, so nothing is inferred and the
+molecule has to be declared. The tests pin that, along with the cases a
+careless widening would break: a multi-chain protein, and one nucleotide
+chain sitting beside a protein chain.
 
 ### D-22 · SQL `bytes` columns stringify as `b'...'` · `OPEN` · [read]
 
