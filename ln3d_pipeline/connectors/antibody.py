@@ -310,7 +310,7 @@ for YAML_FILE in "$SUBDIR"/*.yaml; do
   if [ $DOCK_STATUS -eq 0 ]; then
     N_DOCKED=$((N_DOCKED + 1))
   else
-    CASE_REASON=`echo "$DOCK_OUT" | grep -o 'REASON=[A-Z_]*' | head -1 | cut -d= -f2`
+    CASE_REASON=`echo "$DOCK_OUT" | grep -o 'REASON=[A-Z0-9_]*' | head -1 | cut -d= -f2`
     [ -z "$CASE_REASON" ] && CASE_REASON="EXCEPTION"
     echo -e "$STEM\\t$CASE_REASON" >> RESULTS/skipped.$METAJOB_ID.log
     LAST_REASON="$CASE_REASON"
