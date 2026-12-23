@@ -562,10 +562,36 @@ def verify_keys() -> None:
     )
 
 
+#: Spellings accepted for a boolean environment value. Both sets are listed
+#: in full and nothing falls through to a default, because the whole point is
+#: that an unrecognised value is a mistake rather than a third meaning.
+_TRUE_WORDS = frozenset({"1", "true", "yes", "y", "on", "t"})
+_FALSE_WORDS = frozenset({"0", "false", "no", "n", "off", "f", ""})
+
+
 def as_bool(text: str) -> bool:
     """The environment's idea of truth. TOML has a real boolean, so this is
-    only ever applied to a string that came from a variable."""
-    return str(text).strip().lower() in ("1", "true", "yes", "on")
+    only ever applied to a string that came from a variable.
+
+    Anything outside the two lists raises. It used to return False, which
+    meant a value nobody recognised was indistinguishable from a deliberate
+    "off" -- and with `GENERATE_CONFORMERS` defaulting to true, that made
+    `LN3DP_GENERATE_CONFORMERS=y` quietly switch a stage off and produce a
+    run that was wrong rather than one that stopped.
+
+    `_from_text` turns the ValueError into a ConfigError naming the setting,
+    so the person who typed it is told which one and what they typed.
+    """
+    word = str(text).strip().lower()
+    if word in _TRUE_WORDS:
+        return True
+    if word in _FALSE_WORDS:
+        return False
+    raise ValueError(
+        f"{text!r} is not a yes or a no. Use one of "
+        f"{', '.join(sorted(w for w in _TRUE_WORDS if w))} "
+        f"or {', '.join(sorted(w for w in _FALSE_WORDS if w))}."
+    )
 
 
 def as_list(text: str) -> List[str]:
