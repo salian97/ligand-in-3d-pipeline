@@ -114,7 +114,7 @@ RUN_ID="${LABEL}-$(date +%Y%m%d-%H%M%S)"
 RUN_DIR="$(python3 -c "from ln3d_pipeline.config.cluster_settings import RUNS_ROOT; print(RUNS_ROOT)")/$RUN_ID"
 mkdir -p "$RUN_DIR"
 
-echo "[submit_pipeline] run_id=$RUN_ID run_dir=$RUN_DIR max_rounds=$MAX_ROUNDS output_format=$OUTPUT_FORMAT materialize_inputs=${LN3DP_MATERIALIZE_INPUTS:-0} executor=$EXECUTOR" >&2
+echo "[submit_pipeline] run_id=$RUN_ID run_dir=$RUN_DIR max_rounds=$MAX_ROUNDS output_format=$OUTPUT_FORMAT materialize_inputs=${MATERIALIZE_INPUTS:-0} executor=$EXECUTOR" >&2
 if [[ "$EXECUTOR_HAS_SCHEDULER" != "1" ]]; then
   echo "[submit_pipeline] $EXECUTOR has no scheduler: every stage runs here, in the foreground, until the QA report is written." >&2
 fi
@@ -183,7 +183,7 @@ python -m ln3d_pipeline.structure_provision --run-dir "$RUN_DIR" || \
 # away would leave every case pointing at a path that is not there -- and
 # boltz would run them with no alignment at all rather than fail.
 MSA_FORMAT=files
-if [[ "${LN3DP_MATERIALIZE_INPUTS:-0}" == "1" ]]; then
+if [[ "${MATERIALIZE_INPUTS:-0}" == "1" ]]; then
   case "$OUTPUT_FORMAT" in
     zip) MSA_FORMAT=zip ;;
     *)   MSA_FORMAT=sqlite ;;
@@ -255,7 +255,7 @@ python -m ln3d_pipeline.framework.precompute_msas "$RUN_DIR" --workers "$MSA_PRE
 # its own at run time, by which point the cache above already exists, so the
 # real path is written the first time. The stage is not merely skipped as an
 # optimisation -- it has nothing to do.
-if [[ "${LN3DP_MATERIALIZE_INPUTS:-0}" == "1" ]]; then
+if [[ "${MATERIALIZE_INPUTS:-0}" == "1" ]]; then
   echo "[submit_pipeline] skipping MSA patch: inputs are built per batch, with MSAs resolved at that point." >&2
 else
   python -m ln3d_pipeline.framework.patch_msa_references "$RUN_DIR"
