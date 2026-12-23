@@ -73,7 +73,7 @@ a filesystem. A failure now leaves the previous file untouched and removes the
 temporary.
 
 **Still open** for `ln3d_pipeline/orchestration_state.py` and
-`ln3d_pipeline/upload_stage.py`, which write the same way. The underlying
+`ln3d_pipeline/uploader/upload_stage.py`, which write the same way. The underlying
 design question — two concurrent Stage Ds still race, because there is no
 lock — is deliberately deferred: atomic writes first, a lock protocol is a
 larger decision.
@@ -91,7 +91,7 @@ container can read it back.
 
 ### D-04 · Upload registry saved only at the end · `OPEN` · [read]
 
-`ln3d_pipeline/upload_stage.py` saves its registry after the whole loop. A
+`ln3d_pipeline/uploader/upload_stage.py` saves its registry after the whole loop. A
 killed Stage E has really uploaded N structures and recorded none, so a re-run
 uploads them all again.
 
@@ -129,7 +129,7 @@ local MMseqs2 search writes `.a3m`. Every case therefore reported
 the entire run folded with no alignment at all — every stage reporting green.
 The provider that exists *for* large runs lost 100% of every run.
 
-Two other consumers (`materialize.py`, `yaml_generator.py`) already went
+Two other consumers (`ln3d_pipeline/materialize.py`, `ln3d_pipeline/framework/yaml_generator.py`) already went
 through `precomputed_msa_path`, which handles both suffixes. This one was
 missed.
 
@@ -166,7 +166,7 @@ where the cache is written.
 
 ### D-08 · Blank-required-cell filter is a no-op under pandas 3 · `OPEN` · [reproduced]
 
-`ln3d_pipeline/data_processor.py` tests `dtype == 'object'`, which is False for
+`ln3d_pipeline/framework/data_processor.py` tests `dtype == 'object'`, which is False for
 `StringDtype`. A blank target id then yields an unparseable filename, and a
 blank sequence stops Stage A without naming the row.
 
@@ -177,7 +177,7 @@ no log entry. Compounds D-10.
 
 ### D-10 · Row index means two different things · `OPEN` · [read]
 
-`materialize.py` resolves a pandas position as a `csv.DictReader` position.
+`ln3d_pipeline/materialize.py` resolves a pandas position as a `csv.DictReader` position.
 After D-09 drops a row, every later case is built from the **wrong input row
 under the right filename** — the worst shape a defect can take, because the
 output looks correct.
@@ -193,7 +193,7 @@ The two halves of Stage A then disagree about which value survived.
 
 ### D-21 · Multi-chain nucleic acids are inferred as protein · `OPEN` · [reproduced]
 
-The `|` chain separator defeats the alphabet test in `schema.py`, so the case
+The `|` chain separator defeats the alphabet test in `ln3d_pipeline/schema.py`, so the case
 is modelled as a different molecule entirely.
 
 ### D-22 · SQL `bytes` columns stringify as `b'...'` · `OPEN` · [read]
@@ -213,7 +213,7 @@ antigen and a foreign Fab into a single chain.
 
 ### D-12 · Match and coverage are computed and never consulted · `OPEN` · [read]
 
-`structure_provision.py` writes `query_match`/`query_coverage` to CSV and never
+`ln3d_pipeline/structure_provision.py` writes `query_match`/`query_coverage` to CSV and never
 reads them, so a hit covering less than half the query is docked as the target.
 
 ### D-13 · The fit check is dead where it matters · `OPEN` · [read]
@@ -298,11 +298,23 @@ submitted against an empty cache, and the whole run folded with no alignment.
 **Fixed:** an uncaught exception now exits 2, which the job script already
 handles correctly. See `tests/test_msa_job.py`.
 
-### D-32 · Reason codes lose their digits · `OPEN` · [reproduced]
+### D-32 · Reason codes lose their digits · `FIXED` · [reproduced]
 
 `grep -o 'REASON=[A-Z_]*'` has no digit class, so `AF2_IMPORT_FAILURE` becomes
 `AF`. The systemic-stop check never fires, and `AF` reaches the retry policy,
 which raises — killing Stage C and the run's whole orchestration.
+
+**Fixed** by admitting digits, in all **three** extraction sites — the review
+found two, in AlphaFold2's runner; HADDOCK3's runner had the same line.
+
+The regression is written as an invariant rather than as a check for this one
+code: `tests/test_reason_code_roundtrip.py` takes every code in the retry
+policy table, pushes it through the extraction pipeline lifted out of the
+*real* generated runner, and requires it back unchanged. A code added later
+containing a character the pattern cannot match fails there, before it can
+fail in a run. The test guards itself too — one case asserts the runners still
+contain an extraction at all, so the round-trip cannot pass vacuously if the
+runners are rewritten.
 
 ### D-33 · State is written only after every farm is submitted · `OPEN` · [read]
 
@@ -384,6 +396,55 @@ No CSV and no QA report, for every other farm too.
 
 And then stops Stage A.
 
+### D-81 · Some bare metal ligands cannot be folded, and are retried anyway · `OPEN` · [reproduced]
+
+A ligand whose only representation is a bare metal passes every filter —
+`[Fe]` is perfectly valid SMILES and parses cleanly. For *some* metals Boltz-2
+then produces nothing, the case returns `NO_OUTPUT`, the retry policy reads
+that as transient, and the case is resubmitted to a GPU every round until
+`max_rounds` is exhausted. It ends as `PERMANENT_FAIL_MAX_ROUNDS` with a
+reason that says nothing about why.
+
+On a real 610-pair run, **every one of the 10 failures was a bare metal or a
+metal complex, and nothing else failed at all.** That observation is what put
+this entry here. It is also, on its own, misleading:
+
+| Ligand | SUCCESS | failed |
+|---|---|---|
+| `DB01593` Zinc | **18** | 0 |
+| `DB01592` Iron | 0 | 6 |
+| `DB09130` Copper | 0 | 2 |
+| `DB06757` Manganese | 0 | 1 |
+| `DB00515` Cisplatin | 0 | 1 |
+
+**Being a metal does not predict failure.** 18 of the 28 metal-only rows in
+that run succeeded — all of them zinc — and the split is perfectly clean by
+element, 100 % one way or the other. The plausible reading is that Boltz-2
+places the ions it has seen often enough (zinc is the commonest metal ion in
+the PDB) and not the others, but that is a hypothesis about the model, not an
+established rule.
+
+**A filter was written for this and then reverted.** The obvious rule — "has a
+metal and no carbon" — is wrong: on this evidence it would have silently
+dropped 18 pairs that genuinely produced structures. That is a worse defect
+than the one it fixes, and it is exactly the failure this register's
+provenance note warns about, caught only by checking the proposed rule against
+the completed run rather than against reasoning.
+
+**What a fix needs first:** evidence of which ligands a predictor can actually
+place, across more than one run and more than seven elements. A per-element
+allowlist drawn from a single run would be overfitting. Two cheaper changes
+stand on their own and do not need that evidence:
+
+1. Report the reason honestly — `PERMANENT_FAIL_MAX_ROUNDS`/`NO_OUTPUT` tells
+   a user nothing about a ligand the model cannot place.
+2. Stop spending four rounds on it. The waste is real (three redundant GPU
+   attempts per such ligand), even though the drop rule is not yet knowable.
+
+Regression inputs when that work is done — **must be dropped**: `DB01592`,
+`DB09130`, `DB06757`, `DB00515`. **Must survive**: `DB01593` (zinc), and any
+metal centre inside an organic ligand such as haem.
+
 ---
 
 ## S4 — Shell, injection, portability
@@ -449,15 +510,38 @@ now placeholders, and the opportunistic alignment tests read their roots from
 `LN3DP_TEST_MSA_ROOT` instead of a hardcoded path that meant nothing on
 anyone else's machine.
 
-Note this fixes the working tree only. Whether to rewrite the published
-history is a separate decision.
+The published history was rewritten separately, on 2026-12-23, so the same
+identifiers are gone from all 183 commits on both remotes rather than only
+from the current tree. Note what that does and does not achieve: a force-push
+makes the old objects unreachable, it does not delete them, and both hosts
+keep them fetchable by their old hash until asked to collect them.
 
-### D-60 · A real setting the shell cannot see · `OPEN` · [traced]
+### D-60 · A real setting the shell cannot see · `FIXED` · [traced]
 
 The materialisation flag is tested by the shell as a raw environment variable
 and never exported by the settings bridge. Set it in a config file and Python
 materialises while the shell never packs the MSA cache and patches a directory
 that does not exist.
+
+**Fixed** by exporting `MATERIALIZE_INPUTS` and reading it, rather than
+`LN3DP_MATERIALIZE_INPUTS`, in the shell. Two things turned up while fixing it
+that the original entry did not have:
+
+- The review found the raw read in `bin/submit_pipeline.sh`. It is also in
+  `slurm/stage_msa_precompute.sh`, which evaluates the settings already and so
+  had the answer available all along — meaning the MSA *job*, on a compute
+  node, had the same split brain.
+- `materialize_inputs` is a boolean, and `print_settings` printed values with
+  `str()`. The shell asks `[[ "$X" == "1" ]]`, so simply exporting it would
+  have emitted `False` — a non-empty string, and the first boolean ever
+  exported. Booleans now print as `1`/`0`.
+
+`tests/test_exported_settings.py` keeps it shut as an invariant rather than a
+single assertion: no shell script may branch on a `LN3DP_` variable that is a
+real setting, every exported name must exist, every exported boolean must
+print as `1`/`0`, and the whole output must survive `sh -c` — since the shell
+consumes it with `eval`, an unparseable value takes the stage down before it
+starts.
 
 ### D-61 · `--all` writes placeholders as chosen values · `OPEN` · [read]
 
@@ -506,7 +590,7 @@ Leaking a password tail.
 
 All of these concern a run at database scale — hundreds of thousands of cases.
 None has been measured against a real large dataset; that is gated on the
-scale run in [`test_campaign.md`](test_campaign.md).
+scale run in [`docs/test_campaign.md`](test_campaign.md).
 
 - **D-72** Stage D holds every result row in memory, including full
   per-residue confidence arrays, plus two full copies of the input. `OPEN`
