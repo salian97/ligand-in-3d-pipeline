@@ -12,6 +12,8 @@ ad hoc locking here.
 """
 
 import csv
+import os
+import tempfile
 from pathlib import Path
 from typing import Dict, Iterable, Optional
 
@@ -80,15 +82,40 @@ class PairRegistry:
         return pair_key(ligand_id, target_id) in self._rows
 
     def save(self) -> None:
+        """Replace the registry on disk, atomically.
+
+        Written to a sibling and renamed rather than rewritten in place:
+        ``os.replace`` is atomic within a filesystem, so an interruption --
+        a kill, a full filesystem, an exhausted inode quota -- leaves the
+        *previous* file untouched. Rewriting in place would leave a shorter
+        but perfectly valid CSV, and every pair past the cut would silently
+        read as "never attempted" on the next run.
+        """
         self.path.parent.mkdir(parents=True, exist_ok=True)
         all_fields = ["pair_key", LIGAND_ID_COLUMN, TARGET_ID_COLUMN] + [
             f for f in self.fieldnames if f not in ("pair_key", LIGAND_ID_COLUMN, TARGET_ID_COLUMN)
         ]
-        with open(self.path, "w", newline="") as f:
-            writer = csv.DictWriter(f, fieldnames=all_fields)
-            writer.writeheader()
-            for row in self._rows.values():
-                writer.writerow({k: row.get(k, "") for k in all_fields})
+        # Same directory, so the rename cannot cross a filesystem boundary.
+        fd, tmp_name = tempfile.mkstemp(
+            dir=str(self.path.parent), prefix=f".{self.path.name}.", suffix=".tmp"
+        )
+        tmp_path = Path(tmp_name)
+        try:
+            with os.fdopen(fd, "w", newline="") as f:
+                writer = csv.DictWriter(f, fieldnames=all_fields)
+                writer.writeheader()
+                for row in self._rows.values():
+                    writer.writerow({k: row.get(k, "") for k in all_fields})
+                # The rename is only as durable as the bytes behind it.
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp_path, self.path)
+        except BaseException:
+            # Including KeyboardInterrupt and SystemExit: a half-written
+            # temp file left in the state directory would be read as a
+            # stray by anything globbing it.
+            tmp_path.unlink(missing_ok=True)
+            raise
 
     def __len__(self) -> int:
         return len(self._rows)
