@@ -26,3 +26,12 @@ slurm-*.out
 # committed defaults are for -- and committing one would also change what
 # the test suite reads.
 .ln3dp.toml
+
+# Real input data. DrugBank is licensed, and this repository is mirrored
+# publicly: an export of it must never be committed, however small or however
+# convenient it would be as a fixture. Put any real extract here.
+#
+# The shipped examples in examples/mini_databases/ are the opposite -- small,
+# synthetic, and safe to publish -- and they are what tests and documentation
+# use. Nothing in the repository should ever read from this directory.
+private-data/
