@@ -39,12 +39,26 @@ import argparse
 import os
 import sys
 from pathlib import Path
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Tuple
 
-from .msa_handler import msa_key
+from .msa_handler import MSA_SUFFIXES, msa_key, precomputed_msa_path
 
 # Statuses that mean "nothing to worry about" - not written to the failure log.
 _BENIGN_STATUSES = {"patched", "already_patched", "would_patch", "missing_msa"}
+
+
+def find_msa(msa_dir: Path, sequence: str) -> Optional[Path]:
+    """This sequence's alignment in the cache, whichever format wrote it.
+
+    Goes through `precomputed_msa_path`, the single lookup every other
+    consumer already used. This module did not, and built its path as
+    `<msa_key>.csv` by hand -- so when the local MMseqs2 search began
+    writing `.a3m`, every case here reported `missing_msa`. That status is
+    treated as benign, so the stage exited 0 and the entire run folded with
+    no alignment at all, with every stage reporting green.
+    """
+    candidate = Path(precomputed_msa_path(str(msa_dir), sequence))
+    return candidate if candidate.is_file() else None
 
 
 def _yaml_files(root: Path) -> List[Path]:
@@ -99,8 +113,8 @@ def patch_yaml_file(yaml_path: Path, msa_dir: Path, dry_run: bool) -> str:
     for index, indent, sequence in chains:
         if _already_patched(lines, index):
             continue
-        msa_path = Path(msa_dir) / f"{msa_key(sequence)}.csv"
-        if not msa_path.exists():
+        msa_path = find_msa(msa_dir, sequence)
+        if msa_path is None:
             # Patching the other chains would produce a file that looks done
             # but still auto-generates an MSA for this one.
             return "missing_msa"
@@ -124,7 +138,7 @@ def patch_yaml_file(yaml_path: Path, msa_dir: Path, dry_run: bool) -> str:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("run_dir", help="Run directory containing yamls/")
-    parser.add_argument("--msa-dir", default=None, help="Directory of <msa_key>.csv MSA files (default: <run_dir>/msa_cache)")
+    parser.add_argument("--msa-dir", default=None, help="Directory of <msa_key>.{csv,a3m} MSA files (default: <run_dir>/msa_cache)")
     parser.add_argument("--dry-run", action="store_true", help="Report what would be patched without writing anything")
     args = parser.parse_args()
 
@@ -155,6 +169,31 @@ def main() -> int:
             f"{counts['missing_msa']} cases are waiting on an MSA that is not in "
             f"{msa_dir} yet; re-run precompute_msas.py, then this, to pick them up."
         )
+
+    # A few cases waiting on an alignment is ordinary: those sequences failed
+    # and Stage B excludes them. *Every* case waiting, with none patched, is
+    # not -- it means the cache and this patcher disagree about what is in
+    # there, and carrying on would fold the entire run with no alignment while
+    # every stage reported success. Fail loudly instead: the callers run under
+    # `set -e`, so this stops the submission before any GPU time is spent.
+    patched_any = sum(
+        counts.get(status, 0)
+        for status in ("patched", "already_patched", "would_patch")
+    )
+    if counts.get("missing_msa") and not patched_any:
+        cached = sorted({p.suffix.lstrip(".") for p in Path(msa_dir).glob("*.*")})
+        print(
+            f"\nERROR: not one case could be patched, yet {counts['missing_msa']} "
+            f"need an alignment.\n"
+            f"  Cache:     {msa_dir}\n"
+            f"  Holds:     {', '.join(cached) if cached else '(nothing)'}\n"
+            f"  Looked for: {', '.join(s.lstrip('.') for s in MSA_SUFFIXES)}\n"
+            "This is a systemic mismatch, not a few failed sequences. Folding "
+            "now would silently produce a whole run with no alignments.",
+            file=sys.stderr,
+        )
+        return 2
+
     if problem_files:
         print(f"\n{len(problem_files)} files need attention (see {fail_log}):")
         for f, s in problem_files[:10]:

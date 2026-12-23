@@ -179,7 +179,7 @@ python -m ln3d_pipeline.structure_provision --run-dir "$RUN_DIR" || \
 # --- MSA precompute + patch (login node has internet; compute nodes don't) ---
 # The MSA cache is packed into a container only when inputs are
 # materialised, and never otherwise. Without materialisation the YAMLs on
-# disk are patched to point at loose <msa_key>.csv files, so packing them
+# disk are patched to point at loose <msa_key>.{csv,a3m} files, so packing them
 # away would leave every case pointing at a path that is not there -- and
 # boltz would run them with no alignment at all rather than fail.
 MSA_FORMAT=files

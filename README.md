@@ -834,7 +834,8 @@ external_trigger/         contract + stub client for the future DrugBank-watcher
 examples/                 mini databases in four formats + the SQL extraction template
 scripts/                  migrate_legacy_run.py, cleanup_boltz_cache.py,
                           run_tests_without_boltz.py
-docs/                     environment.md, framework.md
+docs/                     environment.md, framework.md, known_issues.md,
+                          test_campaign.md
 tests/                    parsers, schema, MSA, consolidation, Stage A-D smoke
                           test, and a run of every executor end to end
                           (a stand-in boltz lives in tests/fixtures/)

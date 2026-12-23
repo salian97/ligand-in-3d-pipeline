@@ -13,6 +13,7 @@ which is the silent-loss failure this project keeps finding.
     python -m unittest tests.test_msa_job -v
 """
 
+import io
 import json
 import os
 import subprocess
@@ -172,6 +173,71 @@ class SubmitScriptTest(unittest.TestCase):
             path = REPO_ROOT / "slurm" / name
             self.assertTrue(path.is_file(), f"{name} is missing")
             self.assertTrue(os.access(path, os.X_OK), f"{name} is not executable")
+
+
+class PrecomputeExitContractTest(unittest.TestCase):
+    """What the MSA stage's exit code promises the rest of the run.
+
+    The whole chain hangs off this. ``afterok`` holds Stage B behind the MSA
+    job, so an exit the shell forgives is an exit that lets a GPU farm start
+    against whatever happens to be in the cache.
+
+        0   every sequence has an alignment
+        1   some failed; carry on, Stage B excludes them
+        2+  could not run; Stage B must not start
+    """
+
+    def test_a_crash_is_not_reported_as_some_sequences_failing(self):
+        """D-36: an unhandled traceback makes Python exit 1.
+
+        1 is the one code that means "carry on". A crash that produced zero
+        alignments would satisfy afterok, the farm would be submitted, and the
+        entire run would fold with no MSA while every stage reported success.
+        """
+        from ln3d_pipeline.framework import precompute_msas
+
+        def explode():
+            raise RuntimeError("the database went away mid-search")
+
+        with mock.patch.object(precompute_msas, "main", explode):
+            with mock.patch("sys.stderr", new=io.StringIO()):
+                code = precompute_msas.run_cli()
+
+        self.assertGreaterEqual(
+            code, 2,
+            "a crash must not be indistinguishable from a few failed sequences",
+        )
+
+    def test_a_clean_run_still_exits_zero(self):
+        from ln3d_pipeline.framework import precompute_msas
+
+        with mock.patch.object(precompute_msas, "main", lambda: 0):
+            self.assertEqual(precompute_msas.run_cli(), 0)
+
+    def test_some_sequences_failing_still_exits_one(self):
+        """The forgiving code must stay forgiving: these runs should continue."""
+        from ln3d_pipeline.framework import precompute_msas
+
+        with mock.patch.object(precompute_msas, "main", lambda: 1):
+            self.assertEqual(precompute_msas.run_cli(), 1)
+
+    def test_an_explicit_exit_code_is_passed_through(self):
+        """argparse exits via SystemExit; swallowing it would mask --help."""
+        from ln3d_pipeline.framework import precompute_msas
+
+        def argparse_style_exit():
+            raise SystemExit(2)
+
+        with mock.patch.object(precompute_msas, "main", argparse_style_exit):
+            with self.assertRaises(SystemExit) as caught:
+                precompute_msas.run_cli()
+        self.assertEqual(caught.exception.code, 2)
+
+    def test_the_job_script_treats_two_as_fatal_and_one_as_survivable(self):
+        """The Python side is only half the contract; the shell reads it."""
+        script = (REPO_ROOT / "slurm" / "stage_msa_precompute.sh").read_text()
+        self.assertIn('-ge 2', script)
+        self.assertIn('exit "$PRECOMPUTE_RC"', script)
 
 
 if __name__ == "__main__":

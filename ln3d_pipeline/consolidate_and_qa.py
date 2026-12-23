@@ -26,7 +26,7 @@ from ln3d_pipeline import aggregate
 from ln3d_pipeline.config import cluster_settings
 from ln3d_pipeline.connectors import farm_directories
 from ln3d_pipeline import orchestration_state as state_mod
-from ln3d_pipeline.run_ledger import RunLedger
+from ln3d_pipeline.run_ledger import TERMINAL_STATUSES, RunLedger
 from ln3d_pipeline.schema import (
     LIGAND_ID_COLUMN,
     TARGET_ID_COLUMN,
@@ -375,16 +375,52 @@ def write_qa_report(
             })
 
 
+#: QA statuses that mean "this run produced no outcome for this pair", as
+#: opposed to a result it is entitled to record. `FILTERED_OUT` is what a pair
+#: dropped *because the ledger already settled it* comes back as, so writing
+#: one of these over an existing terminal status would erase the very record
+#: that caused the pair to be skipped.
+NON_OUTCOME_STATUSES = {"FILTERED_OUT", "UNRESOLVED"}
+
+
 def update_run_ledger(run_dir: Path, qa_report_path: Path, ledger: RunLedger, cif_paths: Dict[tuple, str]) -> None:
+    """Record this run's QA report in the cross-run ledger.
+
+    The ledger spans every run, so this must only ever *add* to what earlier
+    runs established. Two guards, both about pairs this run did not attempt:
+
+    * A pair already holding a terminal status is left alone when this run has
+      no outcome for it. Stage A drops such pairs precisely *because* the
+      ledger settled them, and they return as ``FILTERED_OUT``.
+    * A recorded ``cif_path`` is never blanked by a run that produced no file,
+      which can happen even for a status this run may legitimately write.
+
+    Anything this run really did still overwrites freely -- a retry turning a
+    previous ``PERMANENT_FAIL_OOM`` into ``SUCCESS`` is the point of retrying.
+    """
     with open(qa_report_path, newline="") as f:
         for row in csv.DictReader(f):
             pair = (row[LIGAND_ID_COLUMN], row[TARGET_ID_COLUMN])
+            status = row["status"]
+            existing = ledger.get(*pair)
+
+            if (
+                status in NON_OUTCOME_STATUSES
+                and existing
+                and existing.get("status") in TERMINAL_STATUSES
+            ):
+                continue
+
+            cif_path = cif_paths.get(pair, "")
+            if not cif_path and existing:
+                cif_path = existing.get("cif_path", "")
+
             ledger.set(
                 *pair,
-                status=row["status"],
+                status=status,
                 reason=row["reason"],
                 round=row["round"],
-                cif_path=cif_paths.get(pair, ""),
+                cif_path=cif_path,
                 run_id=run_dir.name,
             )
     ledger.save()

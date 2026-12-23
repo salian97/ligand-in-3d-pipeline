@@ -18,6 +18,8 @@ from typing import Dict, List, Optional
 
 from ln3d_pipeline import executors
 from ln3d_pipeline.connectors import PREDICTORS
+from ln3d_pipeline.framework.msa_handler import msa_key
+from ln3d_pipeline.framework.patch_msa_references import protein_sequence_lines
 
 from ln3d_pipeline.config.cluster_settings import (
     MAIL_USER,
@@ -217,6 +219,33 @@ def _read_msa_failure_uids(run_dir: Path) -> set:
     return uids
 
 
+def _subdir_msa_keys(run_dir: Path) -> Dict[str, set]:
+    """subdir_code -> the msa_key of every protein chain in its cases.
+
+    Read from the YAMLs themselves, the same way the patcher reads them, so
+    the gate and the patcher cannot disagree about which alignment a chain
+    needs. A case may hold more than one protein chain -- a protein-protein
+    complex has one for its target and another for its ligand -- and both
+    must be checked.
+
+    Empty for a run built with --materialize-inputs, which has no YAMLs to
+    read: those cases resolve their own MSAs when the batch builds them.
+    """
+    keys: Dict[str, set] = {}
+    yaml_root = Path(run_dir) / "yamls"
+    if not yaml_root.is_dir():
+        return keys
+
+    for subdir in sorted(p for p in yaml_root.iterdir() if p.is_dir()):
+        found = set()
+        for yaml_file in sorted(subdir.glob("*.yaml")) + sorted(subdir.glob("*.yml")):
+            lines = yaml_file.read_text().splitlines(keepends=True)
+            for _, _, sequence in protein_sequence_lines(lines):
+                found.add(msa_key(sequence))
+        keys[subdir.name] = found
+    return keys
+
+
 def gate_msa_failures(run_dir: Path) -> List[str]:
     """
     Return the subdirectory names to EXCLUDE from round 1 because their
@@ -226,19 +255,33 @@ def gate_msa_failures(run_dir: Path) -> List[str]:
     --use_msa_server fallback (this pipeline runs Mode 2 exclusively), so
     they're excluded up front rather than submitted to fail unpredictably.
 
+    Matched on **msa_key**, the hash of the chain's own sequence, because
+    that is what the failure log records. Matching on the subdirectory's
+    target id instead compared two disjoint namespaces -- a UniProt
+    accession against a sequence hash -- so the gate excluded nothing, ever,
+    and every case with a failed alignment was folded anyway. A target id
+    could not work in any case: it names one chain, and a protein ligand has
+    no entry in that column at all.
+
     Writes run_dir/msa_excluded_subdirs.csv (subdir_code, target_id) so
     Stage D can attribute these to a FAILED_MSA_PRECOMPUTE status per pair.
     """
     run_dir = Path(run_dir)
     subdir_to_uniprot = _read_subdirectory_key(run_dir)
     failed_uids = _read_msa_failure_uids(run_dir)
-    excluded = sorted(subdir for subdir, uid in subdir_to_uniprot.items() if uid in failed_uids)
+    subdir_keys = _subdir_msa_keys(run_dir)
+    excluded = sorted(
+        subdir for subdir, keys in subdir_keys.items()
+        if keys & failed_uids
+    )
 
     with open(run_dir / "msa_excluded_subdirs.csv", "w", newline="") as f:
         writer = csv.writer(f)
         writer.writerow(["subdir_code", "target_id"])
         for subdir in excluded:
-            writer.writerow([subdir, subdir_to_uniprot[subdir]])
+            # .get: a subdirectory with YAMLs but no key-file row would
+            # otherwise take the whole stage down over a reporting column.
+            writer.writerow([subdir, subdir_to_uniprot.get(subdir, "")])
     return excluded
 
 

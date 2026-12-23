@@ -16,6 +16,7 @@ Run from the repository root, inside this project's venv:
     python -m unittest tests.test_alphafold -v
 """
 
+import os
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -31,6 +32,23 @@ from ln3d_pipeline.connectors.alphafold import (
     a3m_is_lossless,
     msa_csv_to_a3m,
 )
+
+
+def cached_msa_roots():
+    """Directories that may hold real cached alignments, from the environment.
+
+    These tests are opportunistic: given real alignments they check a
+    conversion against thousands of rows, and without them they skip. The
+    roots used to be a hardcoded path naming one site's project allocation,
+    which meant nothing on anyone else's machine and does not belong in a
+    public repository.
+
+    Set ``LN3DP_TEST_MSA_ROOT`` to one or more directories, separated the way
+    ``PATH`` is, to point them at real data.
+    """
+    raw = os.environ.get("LN3DP_TEST_MSA_ROOT", "")
+    return [Path(p).expanduser() for p in raw.split(os.pathsep) if p]
+
 
 # A query plus two homologues. The second homologue carries lowercase
 # insertions, which is the detail the round-trip test exists for.
@@ -142,7 +160,7 @@ class RealCacheTest(unittest.TestCase):
     """
 
     def test_a_real_alignment_survives_the_round_trip(self):
-        roots = [Path.home() / "projects/your-slurm-account/Serag/envs/boltz"]
+        roots = cached_msa_roots()
         found = None
         for root in roots:
             if not root.is_dir():
@@ -367,10 +385,21 @@ class RealPairedCacheTest(unittest.TestCase):
     a collision or an off-by-one.
     """
 
-    BASE = Path.home() / "projects/your-slurm-account/Serag/envs/boltz/test/boltz_results_multimer/msa"
+    #: Relative to each root in LN3DP_TEST_MSA_ROOT -- see cached_msa_roots().
+    SUBPATH = "test/boltz_results_multimer/msa"
+
+    def base(self):
+        for root in cached_msa_roots():
+            candidate = root / self.SUBPATH
+            if candidate.is_dir():
+                return candidate
+        return None
 
     def chains(self):
-        first, second = self.BASE / "multimer_0.csv", self.BASE / "multimer_1.csv"
+        base = self.base()
+        if base is None:
+            self.skipTest("no cached multimer alignment on this machine")
+        first, second = base / "multimer_0.csv", base / "multimer_1.csv"
         if not (first.is_file() and second.is_file()):
             self.skipTest("no cached multimer alignment on this machine")
         return read_msa_csv(first), read_msa_csv(second)

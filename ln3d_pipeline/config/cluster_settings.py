@@ -301,8 +301,9 @@ CONFORMER_SEED = setting("CONFORMER_SEED", 42)
 #     virtualenv ~/envs/haddock3 && source ~/envs/haddock3/bin/activate
 #     pip install haddock3            # ships a pre-built CNS for linux-x86_64
 #
-# Put it somewhere with inode headroom: a venv is 10-20k files, and
-# your-slurm-account is at ~90% of its file quota.
+# Put it somewhere with inode headroom: a venv is 10-20k files, and a
+# project allocation can sit close to its file quota. `diskusage_report`
+# shows both space and file counts.
 HADDOCK3_VENV = setting("HADDOCK3_VENV", "~/envs/haddock3")
 
 # ProABC-2 is optional: it predicts the antibody paratope that becomes
