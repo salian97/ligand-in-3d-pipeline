@@ -187,9 +187,28 @@ output looks correct.
 `read_xml` re-enables NA sniffing, so identifiers `NA`, `NULL`, `None` survive
 in CSV and are destroyed in XML.
 
-### D-20 · Two headings folding to one canonical name collapse silently · `OPEN` · [reproduced]
+### D-20 · Two headings folding to one canonical name collapse silently · `FIXED` · [reproduced]
 
 The two halves of Stage A then disagree about which value survived.
+
+Folding is forgiving on purpose — `Ligand ID`, `ligand_id` and `Ligand-ID`
+all name one column, which is what lets someone else's database be read
+without editing it first. The cost is that one file can carry two headings
+that fold together; renaming both leaves two columns with the same name,
+which pandas permits, so nothing fails at the time. `frame["Ligand ID"]` then
+stops being a column and becomes a two-column frame.
+
+**The observed symptom was worse than "silent".** The file was refused with
+`Ligand ID may only contain letters, digits, '.' and '-' … Rejected: 'Ligand
+ID'` — the *heading* reported as an invalid identifier value. True in its own
+terms, and impossible to act on.
+
+**Fixed** by detecting the collision while the headings are being mapped and
+refusing the file, naming every heading involved and what they folded to.
+Nothing tries to choose between the columns, because nothing could: the file
+does not say which was meant. Unrecognised headings are unaffected — extra
+metadata is still passed through untouched, so it cannot be mistaken for a
+collision.
 
 ### D-21 · Multi-chain nucleic acids are inferred as protein · `OPEN` · [reproduced]
 

@@ -18,7 +18,7 @@ import re
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import Dict, Iterable, Iterator, Optional
+from typing import Dict, Iterable, Iterator, Optional, List
 
 # --- Canonical column names ---
 LIGAND_ID_COLUMN = "Ligand ID"
@@ -202,12 +202,43 @@ def canonical_heading(name: str) -> Optional[str]:
 
 
 def canonicalize_headings(names: Iterable[str]) -> Dict[str, str]:
-    """{original heading: canonical heading} for the headings we recognise."""
-    mapping = {}
+    """{original heading: canonical heading} for the headings we recognise.
+
+    Raises ValueError if two headings fold to the same canonical name.
+
+    Folding is deliberately forgiving -- `Ligand ID`, `ligand_id` and
+    `Ligand-ID` all mean the same column, which is what lets someone else's
+    database be read without editing it first. The cost is that one file can
+    carry two headings that fold together, and renaming both leaves a frame
+    with two columns of the same name. pandas allows that, so nothing fails
+    at the time; `frame["Ligand ID"]` then quietly stops being a column and
+    becomes a two-column frame, and which value survives depends on which
+    code reaches it first.
+
+    There is no defensible way to choose between them, so this does not try.
+    The caller turns this into an error naming the file.
+    """
+    mapping: Dict[str, str] = {}
+    claimed: Dict[str, List[str]] = {}
     for name in names:
         canonical = canonical_heading(name)
-        if canonical is not None:
-            mapping[name] = canonical
+        if canonical is None:
+            continue
+        mapping[name] = canonical
+        claimed.setdefault(canonical, []).append(name)
+
+    collisions = {c: originals for c, originals in claimed.items()
+                  if len(originals) > 1}
+    if collisions:
+        detail = "; ".join(
+            f"{', '.join(repr(o) for o in originals)} all mean {canonical!r}"
+            for canonical, originals in sorted(collisions.items())
+        )
+        raise ValueError(
+            f"two or more headings mean the same column: {detail}. "
+            f"Keep one of each and remove or rename the others -- which value "
+            f"was meant cannot be guessed from the file."
+        )
     return mapping
 
 
