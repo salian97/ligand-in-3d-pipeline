@@ -316,10 +316,6 @@ class HttpPolicyTest(_FakeRequests, unittest.TestCase):
         self.assertNotIn("@", agent, "no contact address goes to a public service")
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class RangeBasedFitTest(unittest.TestCase):
     """Judging fit when the service sends a range instead of a sequence.
 
@@ -622,3 +618,7 @@ class UniProtPrefetchTest(unittest.TestCase):
         uniprot._cache["P00698"] = "MKTAYIAK"
         uniprot.prefetch(["P00698", "P00519"])
         self.assertNotIn("P00698", http.queries[0])
+
+
+if __name__ == "__main__":
+    unittest.main()

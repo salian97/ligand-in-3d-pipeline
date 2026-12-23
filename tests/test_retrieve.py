@@ -277,10 +277,6 @@ class CachedStructureTest(unittest.TestCase):
         self.assertIsNone(cached_structure(self.cache, "P1"))
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class NoDownloadTest(unittest.TestCase):
     """Surveying what exists without fetching it."""
 
@@ -379,3 +375,7 @@ class QuerySourceTest(unittest.TestCase):
         self.assertEqual(result.status, "found")
         self.assertEqual(result.query_source, "")
         self.assertEqual(manifest_row(result)["query_match"], "unchecked")
+
+
+if __name__ == "__main__":
+    unittest.main()

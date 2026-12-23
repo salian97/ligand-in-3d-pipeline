@@ -612,19 +612,19 @@ scale run in [`docs/test_campaign.md`](test_campaign.md).
 
 ## S7 — Defects in the test suite
 
-- **T-01** **Ten** test files call `unittest.main()` mid-file, so everything
-  defined below that line is never reached when the module is run as
-  `__main__`. Measured: **193 tests run that way against 374 discovered —
-  181 hidden, 48 % of those files.** Worst are `test_connectors` (33 hidden),
-  `test_alphafold` (31) and `test_structures` (26). The review found two files
-  and inferred the consequence; the count and the proportion come from running
-  both ways and differencing.
+- **T-01** `FIXED`. Ten test files called `unittest.main()` mid-file, so
+  everything below that line was unreachable when the module ran as
+  `__main__`. Measured before the fix: **193 of 374 tests reached — 181
+  hidden, 48 %.** Worst were `test_connectors` (33), `test_alphafold` (31) and
+  `test_structures` (26). The review found two files and inferred the
+  consequence; the count came from running both ways and differencing.
 
-  It does not bite in CI, which uses discovery, so the suite's headline number
-  is honest. It bites a developer narrowing in on one file — exactly when the
-  feedback is trusted most. Note `python tests/<file>.py` fails outright with
-  `ModuleNotFoundError` (the repo root is not on the path), so the reachable
-  form is `python -m tests.<file>`, which is what was measured. `OPEN`
+  It never affected CI, which uses discovery, so the suite's headline number
+  was always honest. It affected whoever was narrowing in on a single file —
+  which is when a green result is trusted most. Each stray block moved to the
+  end of its file; after the fix both routes reach all 374, and the full suite
+  is unchanged at 1001.
+
 - **T-02** No CLI entry point is ever invoked, not even `--help`. `OPEN`
 - **T-03** `scripts/` and `external_trigger/` have no tests. `OPEN`
 - **T-04** CI runs one Python version although the package claims a range.

@@ -650,10 +650,6 @@ class LigandTypeStageDMatrixTest(unittest.TestCase):
         self.assertTrue(reloaded.is_uploaded("DB1", "P1"))
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class BackendGroupingTest(unittest.TestCase):
     """A subdirectory must never mix backends.
 
@@ -988,3 +984,7 @@ class ApoFoldThroughStageATest(unittest.TestCase):
         cases = [parse_case_stem(p.stem) for p in (run_dir / "yamls").rglob("*.yaml")]
         self.assertEqual(len(cases), 2)
         self.assertEqual(sorted(c.is_apo for c in cases), [False, True])
+
+
+if __name__ == "__main__":
+    unittest.main()

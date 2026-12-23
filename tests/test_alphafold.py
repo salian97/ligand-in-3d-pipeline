@@ -293,10 +293,6 @@ class ResourcesTest(unittest.TestCase):
             cluster_settings.MEM_PER_TASK = saved
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class PairingKeyTest(unittest.TestCase):
     """Multimer pairing -- the question step 1 left open.
 
@@ -740,3 +736,7 @@ class PredictionUnpackingTest(unittest.TestCase):
 
         _, used = unpack_prediction(({"plddt": []}, 3))
         self.assertLessEqual(used, 3)
+
+
+if __name__ == "__main__":
+    unittest.main()
