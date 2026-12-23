@@ -612,9 +612,19 @@ scale run in [`docs/test_campaign.md`](test_campaign.md).
 
 ## S7 — Defects in the test suite
 
-- **T-01** Two test files call `unittest.main()` mid-file, so running either
-  directly silently skips everything below — including the only coverage of
-  SQL input and prefold ingestion. `OPEN`
+- **T-01** **Ten** test files call `unittest.main()` mid-file, so everything
+  defined below that line is never reached when the module is run as
+  `__main__`. Measured: **193 tests run that way against 374 discovered —
+  181 hidden, 48 % of those files.** Worst are `test_connectors` (33 hidden),
+  `test_alphafold` (31) and `test_structures` (26). The review found two files
+  and inferred the consequence; the count and the proportion come from running
+  both ways and differencing.
+
+  It does not bite in CI, which uses discovery, so the suite's headline number
+  is honest. It bites a developer narrowing in on one file — exactly when the
+  feedback is trusted most. Note `python tests/<file>.py` fails outright with
+  `ModuleNotFoundError` (the repo root is not on the path), so the reachable
+  form is `python -m tests.<file>`, which is what was measured. `OPEN`
 - **T-02** No CLI entry point is ever invoked, not even `--help`. `OPEN`
 - **T-03** `scripts/` and `external_trigger/` have no tests. `OPEN`
 - **T-04** CI runs one Python version although the package claims a range.
@@ -637,6 +647,8 @@ scale run in [`docs/test_campaign.md`](test_campaign.md).
 | `tests/test_msa_store.py` | D-07, and its join with D-06 |
 | `tests/test_msa.py` (extended) | D-06 |
 | `tests/test_msa_job.py` (extended) | D-36 |
+| `tests/test_reason_code_roundtrip.py` | D-32, and invariant 2 |
+| `tests/test_exported_settings.py` | D-60, and invariant 8 |
 
 Each was written to fail against the code as it stood, then pass — the same
 discipline the rest of this register expects of anything taken off it.

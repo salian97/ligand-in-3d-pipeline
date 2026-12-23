@@ -49,17 +49,17 @@ Two rows need more than it provides:
 
 | ID | Run | Resources | Walltime to request | Status | Result |
 |---|---|---|---|---|---|
-| **C1** | Default path, META-Farm | GPU farm: 1 MIG, 4 cores, 32 GB. Stage A 4c/8 GB. Stage C 1c/2 GB. Stage D 2c/8 GB | 2 h farm, 30 m A, 10 m C, 1 h D | ☐ not run | |
+| **C1** | Default path, META-Farm | GPU farm: 1 MIG, 4 cores, 32 GB. Stage A 4c/8 GB. Stage C 1c/2 GB. Stage D 2c/8 GB | 2 h farm, 30 m A, 10 m C, 1 h D | ◐ mostly, via C11 | C11 exercised this path at 462 tasks: Stage A → farm → **four** Stage C rounds → Stage D, 483/483 jobs COMPLETED. Not run at the 12-row size, and the MIG profile was not used — C11 took whole H100s |
 | **C2** | Plain Slurm executor | as C1 | as C1 | ☐ not run | |
 | **C3** | Local executor | interactive: 1 MIG, 4 cores, 32 GB | 2 h | ☐ not run | |
 | **C4** | Container output + materialised inputs | as C1 | as C1 | ☐ not run | |
-| **C5** | Local MMseqs2 alignments | venv build on a login node; MSA job 16 cores, 128 GB, **CPU only** | 2–3 h MSA | ◐ in progress | venv built; end-to-end proof pending |
+| **C5** | Local MMseqs2 alignments | venv build on a login node; MSA job 16 cores, 128 GB, **CPU only** | **days, not hours** | ✗ failed | Timed out at 3 h with **zero** alignments written, for 14 sequences. Not broken — moving normally through MMseqs2's stages, just far slower than budgeted. Retry with ≥1 day. ColabFold did 462 sequences in ~8 min |
 | **C6** | AlphaFold2 through a farm | 1 GPU, 8 cores, 64 GB | 4 h | ☐ not run | |
 | **C7** | HADDOCK3 through a farm | 16 cores, 32 GB, **CPU only** | 4 h | ☐ not run | needs an input with an epitope |
 | **C8** | Kill a farm mid-batch | as C1, plus a cancellation | 2 h | ☐ not run | |
 | **C9** | Dependency never satisfied | C7's input, folding farm given a deliberately tiny walltime | 1 h | ☐ not run | |
 | **C10** | Quota guard fires | as C1, threshold set to zero | 1 h | ☐ not run | |
-| **C11** | Scale | a few thousand pairs; 1 GPU × N metajobs | size with `ln3dp-estimate` | ☐ not run | gated on the estimator being trustworthy |
+| **C11** | Scale | a few thousand pairs; 1 GPU × N metajobs | size with `ln3dp-estimate` | ✔ done | **610 pairs, 600 succeeded (98.4 %), 4 h 46 m wall, 15.1 GPU-hours, 2.9 GB, 10,054 inodes.** Median confidence 0.935, ipTM 0.968. 462 array tasks, mean 2.0 min, but **422 finished under 30 s** — META-Farm's dynamic pull means the ~40 that start first drain the table, so array width should track workers, not cases. Every failure was a bare metal ion (see D-81) |
 
 ### Suggested order
 
