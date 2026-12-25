@@ -114,9 +114,20 @@ class DataProcessor:
         columns = columns or self.required_columns
 
         for column in columns:
+            # Absent and blank are different things and both must go: a cell
+            # holding spaces is not missing, but it is just as unusable as a
+            # missing one -- it becomes part of a case filename, or reaches
+            # the YAML generator and stops Stage A without naming the row.
+            #
+            # This used to be guarded by `dtype == 'object'`, which was true
+            # for a column of text under pandas 1 and 2 and is false under
+            # pandas 3, where the same column arrives as StringDtype. The
+            # guard silently switched the blank test off, leaving only the
+            # missing-value test. Nothing here asks what the dtype is any
+            # more; astype("string") gives the same answer for every version.
             blank = self.df[column].isna()
-            if self.df[column].dtype == 'object':
-                blank = blank | ~self.df[column].fillna('').astype(str).str.strip().astype(bool)
+            as_text = self.df[column].astype("string").fillna("").str.strip()
+            blank = blank | as_text.eq("")
             for _, row in self.df[blank].iterrows():
                 self.dropped_log.append({
                     "row": row.to_dict(),

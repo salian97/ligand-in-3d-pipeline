@@ -164,11 +164,23 @@ where the cache is written.
 
 ### Input
 
-### D-08 · Blank-required-cell filter is a no-op under pandas 3 · `OPEN` · [reproduced]
+### D-08 · Blank-required-cell filter is a no-op under pandas 3 · `FIXED` · [reproduced]
 
 `ln3d_pipeline/framework/data_processor.py` tests `dtype == 'object'`, which is False for
 `StringDtype`. A blank target id then yields an unparseable filename, and a
 blank sequence stops Stage A without naming the row.
+
+Reproduced on pandas 3.0.0: a text column reports dtype `str`, the guard is
+false, the blank-string test never runs, and only the *missing*-value test
+survives. Of two unusable rows — one empty cell, one holding spaces — exactly
+one was caught.
+
+**Fixed** by not asking what the dtype is. `astype("string")` gives the same
+answer on every pandas version, so absent and blank are both caught without a
+version-dependent branch. `tests/test_blank_required_cells.py` asserts
+behaviour and never a dtype, so it keeps its meaning when pandas renames
+things again; it also pins the two edges that a wider filter would get wrong —
+a padded but real value is kept, and the identifier `0` is not blank.
 
 ### D-09 · Bad CSV lines are skipped silently · `OPEN` · [read]
 
