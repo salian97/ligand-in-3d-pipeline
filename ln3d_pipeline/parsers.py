@@ -359,7 +359,16 @@ def _canonicalise(frame: pd.DataFrame, source) -> pd.DataFrame:
     `source` is only ever used to say where a problem came from, so a
     redacted connection string is as acceptable here as a path.
     """
-    frame = frame.rename(columns=canonicalize_headings(frame.columns))
+    # canonicalize_headings refuses a file where two headings fold to one
+    # column. It cannot name the file, so it raises a plain ValueError and
+    # the source is attached here.
+    try:
+        renames = canonicalize_headings(frame.columns)
+    except ValueError as error:
+        raise InputFormatError(
+            f"{source} is not a usable ligand/target database:\n  - {error}"
+        ) from error
+    frame = frame.rename(columns=renames)
     frame = _rename_extras(frame, source)
     frame = _normalise_values(frame)
     frame = order_columns(frame)
