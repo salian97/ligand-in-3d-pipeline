@@ -633,6 +633,28 @@ So the documented derived name silently does nothing.
 
 Leaking a password tail.
 
+### D-82 · A bad setting leaves every CLI but the doctor in a traceback · `OPEN` · [reproduced]
+
+`ln3dp-check` and `ln3dp-estimate` end in an uncaught `ConfigError` and a
+full traceback where `ln3dp-doctor`, given the same variable, prints the
+message and says what to do. Reproduced with `LN3DP_DEFAULT_MAX_ROUNDS=lots`
+against all three.
+
+The catch has to wrap the import, as the doctor's does: the value is read
+while `cluster_settings` is imported, so nothing inside `main()` is reached.
+
+D-68 makes this much easier to meet. A mistyped boolean now raises where it
+used to pass silently, and a boolean is far easier to mistype than an
+integer -- `y` was the spelling that started it.
+
+### D-83 · A bad environment variable is reported as a bad file · `OPEN` · [reproduced]
+
+`ln3dp-doctor` answers `LN3DP_GENERATE_CONFORMERS=maybe` with "The config
+file cannot be used as written", then "Fix the file, or point LN3DP_CONFIG
+at a different one". There may be no file at all, and editing one will not
+help: the value came from the environment. `Resolved` already carries which
+layer a value came from, so the message can say so rather than guess.
+
 ---
 
 ## S6 — Performance and scale
