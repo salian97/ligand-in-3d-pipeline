@@ -168,10 +168,6 @@ class ReasonCodeTest(unittest.TestCase):
                 self.assertIn(reason, REASON_DECISIONS)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 HADDOCK3_VENV = Path(
     __import__("ln3d_pipeline.config.cluster_settings", fromlist=["x"]).HADDOCK3_VENV
 ).expanduser()
@@ -295,3 +291,7 @@ class ModelLookupTest(unittest.TestCase):
         with self.assertRaises(R.CaseFailure) as caught:
             R.find_best_model(self.run)
         self.assertEqual(caught.exception.reason, "NO_OUTPUT")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -166,10 +166,6 @@ class PlanningTest(unittest.TestCase):
             self.assertEqual(S.structure_key(chains), key)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class IngestTest(unittest.TestCase):
     """Moving a folding farm's output into the cache the docking step reads."""
 
@@ -469,3 +465,7 @@ class ProvisionStageTest(unittest.TestCase):
                              "P1", self.ANTIGEN, "12-18", str(given)])
         report = S.provision(self.run_dir, retrieve=False)
         self.assertEqual(report["folding"], 1, "only the antibody needs folding")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -98,10 +98,6 @@ class ConsolidationReadinessTest(unittest.TestCase):
             self.assertEqual(len(list(csv.DictReader(f))), 1)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class SourceYamlDeletionTest(unittest.TestCase):
     """cleanup_source_yamls deletes the one input that could regenerate a
     case, so its verification is deliberately paranoid. It must still not
@@ -242,3 +238,7 @@ class StructureFormatTest(unittest.TestCase):
         from ln3d_pipeline.consolidate_and_qa import copy_cifs, copy_structures
 
         self.assertIs(copy_cifs, copy_structures)
+
+
+if __name__ == "__main__":
+    unittest.main()

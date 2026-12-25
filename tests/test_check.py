@@ -243,10 +243,6 @@ def main_with(argv):
         sys.argv = saved
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class OnlineCrossCheckTest(unittest.TestCase):
     """The --online half. Network-free: the PubChem comparison itself is
     covered in tests/test_metadata.py, so what matters here is the wiring."""
@@ -589,3 +585,7 @@ class MsaProviderReportTest(unittest.TestCase):
             any("ln3dp-doctor" in p for p in report.problems),
             f"the problem must name the remedy; got {report.problems}",
         )
+
+
+if __name__ == "__main__":
+    unittest.main()

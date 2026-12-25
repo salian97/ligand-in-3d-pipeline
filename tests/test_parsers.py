@@ -402,10 +402,6 @@ class StageAIntegrationTest(unittest.TestCase):
         self.assertEqual(sorted(written["Ligand ID"]), ["LIG001", "LIG002", "LIG003"])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 @unittest.skipUnless(HAS_SQLALCHEMY, "the [mysql] extra is not installed")
 class SqlSourceTest(unittest.TestCase):
     """Reading a database directly, exercised through SQLite."""
@@ -532,3 +528,7 @@ class SqlSourceTest(unittest.TestCase):
         )
         frame = load_source(dsn, query="SELECT * FROM t")
         self.assertEqual(list(frame["Ligand ID"]), ["LIG001"])
+
+
+if __name__ == "__main__":
+    unittest.main()

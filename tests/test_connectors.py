@@ -430,10 +430,6 @@ class DoctorTest(unittest.TestCase):
         self.assertTrue(callable(getattr(module, attribute)))
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class RoutingTest(unittest.TestCase):
     """Which backend a ligand type goes to, and that the answer is single.
 
@@ -896,3 +892,7 @@ class SubmissionOrderTest(unittest.TestCase):
         self.assertEqual(ordered[-1], "aardvark3",
                          "a structure-consuming backend must sort last "
                          "however its name sorts")
+
+
+if __name__ == "__main__":
+    unittest.main()
