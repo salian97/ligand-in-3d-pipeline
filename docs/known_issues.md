@@ -594,9 +594,24 @@ non-existent.
 
 ### D-66 · `--filtered-out` does not write the full list · `OPEN` · [read]
 
-### D-68 · Boolean parsing never rejects · `OPEN` · [read]
+### D-68 · Boolean parsing never rejects · `FIXED` · [traced]
 
 A value of `y` silently disables a stage.
+
+`as_bool` returned True for four spellings and False for everything else, so
+an unrecognised value was not an error but a third, invisible meaning. With
+`GENERATE_CONFORMERS` defaulting to true, `LN3DP_GENERATE_CONFORMERS=y`
+switched a whole stage off and the run carried on; with `MATERIALIZE_INPUTS`
+defaulting to false, a misspelt attempt to switch it on did nothing at all.
+
+**Fixed** by listing both sets in full and raising on anything else. No extra
+error handling was needed: `_from_text` already converts a `ValueError` from a
+cast into a `ConfigError` naming the setting and quoting the text, so the
+person who mistyped it is told which setting and what they typed.
+
+Promoted from `[read]` to `[traced]`: the call path was followed from the
+environment variable through `_from_text` to both boolean settings, and the
+blast radius is one caller and two settings.
 
 ### D-69 · Five environment short forms replace rather than alias · `OPEN` · [read]
 
