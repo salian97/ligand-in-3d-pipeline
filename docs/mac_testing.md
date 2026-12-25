@@ -15,8 +15,9 @@ below exist specifically to find out whether it is true. **A failure here is a
 useful result, not a mistake on your part** — section 8 lists the ones we
 already expect, so you can tell a known problem from a new one.
 
-**Please work through sections 1–7 in order.** Each says what to run, what
-should happen, and what it would mean if something else happens.
+Sections 1–7 build on each other, so they read most easily in order. Each one
+says what to run, what should happen, and what it would mean if something else
+happens.
 
 ---
 
@@ -40,7 +41,7 @@ account, or any of the external prediction tools.
 ```sh
 # You are reading this from inside the repository, so you already have a
 # clone; start from its root.
-cd ln3d-pipeline
+cd ligand-in-3d-pipeline
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install --upgrade pip
@@ -53,20 +54,22 @@ pip install -e ".[rdkit,validation]"
 Linux` in its metadata but claims workstation support in its documentation.
 This is the first check of whether its dependencies — pandas, numpy, RDKit,
 openpyxl, and the validation extra — all have macOS wheels, including on
-Apple Silicon. If anything tries to build from source, note which package.
+Apple Silicon. If anything tries to build from source, which package it was
+is the useful detail.
 
 ```sh
 python -c "import ln3d_pipeline, rdkit, pandas; print('ok')"
 ```
 
-**Report:** your Python version, your chip (Apple Silicon or Intel), whether
-anything compiled from source, and anything pip warned about.
+**Worth recording:** your Python version, your chip (Apple Silicon or Intel),
+whether anything compiled from source, and anything pip warned about.
 
 ---
 
 ## 2. The test suite — the single most valuable thing here
 
-There are two ways to run it and **they are not equivalent**. Please run both.
+There are two ways to run it and **they are not equivalent**, so both are
+worth a turn.
 
 ### 2a. As the cluster runs it
 
@@ -74,7 +77,13 @@ There are two ways to run it and **they are not equivalent**. Please run both.
 python -m unittest discover -s tests -t .
 ```
 
-**Expected:** `OK`, around 1001 tests, about 12 skipped, two to three minutes.
+**Expected:** `OK`, around 1052 tests, two to three minutes.
+
+The skip count is not a fixed number and is not worth worrying about: it
+depends on which optional tools you happen to have. Roughly 23 with GNU
+parallel installed, about seven more without it, and more again if HADDOCK3
+or apptainer are absent, which on your Mac they will be. **`OK` is the
+result; the skip total is not.**
 
 ### 2b. As CI runs it — no Boltz, no cluster
 
@@ -82,32 +91,41 @@ python -m unittest discover -s tests -t .
 python scripts/run_tests_without_boltz.py
 ```
 
-**Expected:** `OK`, around 1001 tests, about 31 skipped.
+**Expected:** `OK`, the same count as 2a, and on your Mac **the same number
+of skips** — not more.
 
-This is the more interesting one for you. It hides the scheduler and blocks
-the `boltz` import at the finder level, deliberately simulating a machine like
-yours. More tests skip because more things are genuinely absent.
+It hides the scheduler and blocks the `boltz` import at the finder level, to
+simulate a machine like yours. On the cluster that raises the skip count,
+because Boltz-2 is installed there and hiding it takes tests away. Your Mac
+has none to hide, so the two runs should agree. **If 2a and 2b disagree on
+your machine, that is the interesting result** — it means a test is reaching
+something a workstation should not have.
 
 **Why both.** A test that quietly assumes a cluster passes on the cluster and
 fails everywhere else. That has happened twice in this project's history, both
 times discovered only after the code was public. **You are the first person to
 run this on macOS, so a failure here is exactly what we are looking for.**
 
-**If something fails:** send the full output of the failing test, not just the
-last line. `python -m unittest tests.test_<name> -v` reruns one file.
+**If something fails:** the full output of the failing test says more than
+the last line alone. `python -m unittest tests.test_<name> -v` reruns one
+file.
 
-### 2c. A measurement we would like from you
+### 2c. One more check worth doing
 
 ```sh
-python -m unittest discover -s tests -t . 2>&1 | tail -3
+python -m unittest tests.test_parsers 2>&1 | tail -3
 python -m tests.test_parsers 2>&1 | tail -3
 ```
 
-The second number will be **lower** than the number of tests that file
-actually contains. That is a known defect (T-01): ten test files call
-`unittest.main()` part-way down, so anything defined below that line never
-runs when the file is run as a module. On Linux it hides 181 of 374 tests.
-We would like to know whether macOS behaves the same way.
+**Expected: the same number both times.**
+
+Until recently it was not. Ten test files called `unittest.main()` part-way
+down, so when one was run as a module everything below that line was never
+reached — not skipped, never constructed. Across those ten it hid 181 of 374
+tests. That was defect T-01, now fixed, and the two routes were made to agree
+on Linux. Whether they agree on macOS is worth a minute of your time, because
+the person the defect misled was always someone narrowing in on a single file
+while debugging it.
 
 ---
 
@@ -139,9 +157,10 @@ ln3dp-init --help
   directory.
 - `ln3dp-estimate` reports projected file counts and cost.
 
-**Report:** the full output of `ln3dp-doctor`, and whether any command
-produced a traceback rather than a message. **A Python traceback from a CLI is
-a defect** regardless of what caused it: these are user-facing.
+**Worth recording:** the full output of `ln3dp-doctor`, and whether any
+command produced a traceback rather than a message. **A Python traceback
+from a CLI is a defect** regardless of what caused it: these are
+user-facing.
 
 ---
 
@@ -163,7 +182,7 @@ python -m ln3d_pipeline.generate_yamls \
 `subdirectory_key.csv`, a `filtered_out.csv` naming every dropped row with a
 reason, and a `stage_a_stats.json`.
 
-**Check by hand:**
+**Worth checking by hand:**
 
 1. Does `filtered_out.csv` give a *reason* for every dropped row, and does
    each reason name the row?
@@ -204,7 +223,7 @@ notices it exists (defect D-23 says it reads only the first, silently).
 **Expected:** every format reports the **same** number of rows modelled and
 the same number dropped. A format that disagrees with the others is a defect.
 
-**Please also try deliberately broken input.** Make small CSVs by hand:
+**Deliberately broken input is worth a look too.** Small CSVs made by hand:
 
 | Try | What should happen |
 |---|---|
@@ -212,12 +231,17 @@ the same number dropped. A format that disagrees with the others is a defect.
 | A row with a blank target sequence | Dropped, with a reason |
 | A ligand ID of exactly `NA` or `NULL` | **Kept.** These are real identifiers, not missing values |
 | A SMILES string that is nonsense | Dropped, with a reason — not a crash |
-| Two columns whose headings mean the same thing | Should not silently discard one |
+| Two columns whose headings mean the same thing | The **file** refused, naming both headings and what they fold to |
 | A protein sequence of 2,000 residues | Dropped for length, with a reason |
 
-The `NA` case is defect D-19 and the duplicate-heading case is D-20; both are
-expected to misbehave in at least one format. Confirming *which* formats, on
-macOS, is useful.
+The `NA` row was defect D-19 and the duplicate-heading row D-20. Both were
+fixed after this guide was written and neither fix has run on macOS, so these
+two are now confirmations rather than hunts — and a fix that fails to hold is
+worth as much to us as the original defect was.
+
+The `NA` case is worth trying in **every** format, XML especially. That is
+where it failed, and the fix walks the XML tree by hand instead of letting
+pandas re-interpret the text, so it is the newest code in the reader.
 
 ---
 
@@ -243,16 +267,15 @@ LN3DP_EXECUTOR=metafarm ln3dp-doctor --strict ; echo "exit: $?"
 
 **What we suspect happens (defect D-62):** it reports the executor as usable
 anyway, because only automatic selection can report none. If `--strict`
-returns 0 here, that is the defect reproducing on macOS — please note it.
+returns 0 here, that is the defect reproducing on macOS.
 
 ---
 
 ## 7. macOS-specific hazards
 
 This section is the reason we want a Mac specifically. Each item is a place
-the code assumes Linux. **All three are already known** — we are asking you to
-confirm they behave as predicted on a real Mac, and to tell us if they are
-worse than expected.
+the code assumes Linux. **All three are already known.** What is not known is
+whether they behave on a real Mac as predicted, or worse than that.
 
 ### 7a. The shell stages cannot find their working directory
 
@@ -267,7 +290,8 @@ Five of the six stage scripts run `cd "$SLURM_SUBMIT_DIR"` under `set -u`.
 Slurm sets that variable; your Mac does not, so the script dies immediately.
 Only `stage_a_generate_yamls.sh` was given a fallback. This is defect **D-52**
 and it means **Stage E cannot run at all on a workstation**, on a project that
-claims workstation support. Please confirm which scripts fail and how.
+claims workstation support. Which scripts fail, and how, is the part worth
+recording.
 
 ### 7b. The quota guard uses a GNU-only flag
 
@@ -280,8 +304,8 @@ df --output=ipcent . ; echo "exit: $?"
 The pipeline uses exactly that to decide whether it is about to exhaust the
 filesystem's inode budget, and it **fails open**: if the command errors, the
 guard silently passes and the protection is simply absent. Defect **D-54**.
-Please confirm `df --output=ipcent` fails on your Mac, and tell us what
-`df -i .` prints instead — we need to know what a portable version could use.
+Whether `df --output=ipcent` really fails on your Mac, and what `df -i .`
+prints instead, is what a portable replacement would have to be built on.
 
 ### 7c. The case-insensitive filesystem
 
@@ -295,8 +319,8 @@ cd /tmp/ln3d-test && ls yamls/ | sort | uniq -di
 diskutil info / | grep -i "File System Personality"
 ```
 
-**Report:** whether your volume is case-sensitive, and whether any two
-generated filenames differ only in case. If the suite passes on Linux and
+**Worth recording:** whether your volume is case-sensitive, and whether any
+two generated filenames differ only in case. If the suite passes on Linux and
 fails here with a "file exists" or "file not found" that looks impossible,
 this is the first thing to suspect.
 
@@ -311,7 +335,7 @@ real and we want it.
 
 ## 8. What a Mac genuinely cannot test
 
-Please do not spend time on these; they need hardware you do not have.
+These need hardware a Mac does not have, so they are not worth any time.
 
 | | Why |
 |---|---|
@@ -329,11 +353,11 @@ to, which is why sections 2–6 work at all.
 
 ## 9. Reporting back
 
-For each section, please say: **ran it / expected result / what you actually
-got.** A one-line "section 4 behaved as described" is a complete and useful
-answer.
+For each section, the useful shape is **ran it / expected result / what
+actually happened**. A one-line "section 4 behaved as described" is a complete
+and useful answer.
 
-For anything unexpected, we need:
+For anything unexpected, the details that help most:
 
 1. The exact command.
 2. The complete output, including the traceback if there is one.
