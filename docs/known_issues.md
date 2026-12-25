@@ -72,8 +72,10 @@ sibling temporary file, `fsync`ed, then `os.replace`d, which is atomic within
 a filesystem. A failure now leaves the previous file untouched and removes the
 temporary.
 
-**Still open** for `ln3d_pipeline/orchestration_state.py` and
-`ln3d_pipeline/uploader/upload_stage.py`, which write the same way. The underlying
+**Still open** for `ln3d_pipeline/uploader/upload_stage.py`, which writes the
+same way -- and only there: `ln3d_pipeline/orchestration_state.py` was listed
+here too and has since been fixed, writing through `atomic.write_text_atomic`
+(`orchestration_state.py:77`). The underlying
 design question — two concurrent Stage Ds still race, because there is no
 lock — is deliberately deferred: atomic writes first, a lock protocol is a
 larger decision.
@@ -97,6 +99,35 @@ uploads them all again.
 
 *Fix sketch:* record each upload as it completes, with the atomic write D-02
 now provides.
+
+### D-84 · A recomputed alignment is deleted while the stale one is kept · `OPEN` · [reproduced]
+
+`msa_store.pack` moves a computed MSA into the container and then deletes the
+loose file, guarded by a read-back -- "the loose file is the only copy until
+the container has verifiably taken it". The guard compares lengths only,
+`len(store.read(...)) != stored.bytes`, although the `Stored` it is holding
+carries a `sha256` it never consults.
+
+Under the zip container that guard does not hold, because `ZipAggregator.write`
+silently keeps the entry already present (D-26). Packing a second alignment
+for a key already in the container, same byte length and different content:
+
+| Container | Raised | Loose file deleted | Container then holds |
+|---|---|---|---|
+| `zip` | no | yes | **the old alignment** |
+| `sqlite` | no | yes | the new alignment |
+
+The recomputed alignment is gone from disk and absent from the container, and
+nothing raised. It is recomputable in principle, at the cost of another
+ColabFold or MMseqs2 search, but nothing records that it needs recomputing and
+`msa_store.have()` reports the key as present -- so the next run skips it and
+uses the stale one.
+
+Same-length alignments are the narrow case; the wider point is that the check
+licensing an irreversible delete is weaker than the digest already in hand.
+
+*Fix sketch:* compare `sha256`, not length, before unlinking. Fixing D-26
+removes this instance; checking the digest removes the class.
 
 ---
 
@@ -332,7 +363,36 @@ Containers keep the *first* structure while the CSV keeps the *last* row.
 
 So a HADDOCK3 PDB is stored under a `.cif` name.
 
-### D-26 · Two cases mapping to one pair: the second overwrites · `OPEN` · [read]
+### D-26 · Two cases mapping to one pair: which structure survives depends on the container · `OPEN` · [reproduced]
+
+Nothing stops two cases resolving to the same (ligand, target), and when they
+do the three container formats disagree about which structure is kept.
+Measured by writing one pair twice, a different structure each time:
+
+| Container | Structure kept | `Stored` record returned |
+|---|---|---|
+| `sqlite` | the second | the second |
+| `files` | the second | the second |
+| `zip` | **the first** | **the second** |
+
+`SqliteAggregator.write` uses `INSERT OR REPLACE` and `FileAggregator.write`
+overwrites the file, so both take the later structure. `ZipAggregator.write`
+skips its `writestr` when the name is already present -- and then returns a
+`Stored` carrying the *new* structure's `bytes` and `sha256` regardless. The
+caller records a size and a checksum for content the archive does not hold,
+which is the one thing `sha256` was stored to prevent: `SqliteAggregator.read`
+verifies the digest on the way out, so for sqlite the guarantee is real and
+for zip it is decorative.
+
+The same run, retried or re-run, therefore yields a different structure
+according only to `STRUCTURE_CONTAINER`. D-84 is the data loss this causes in
+`msa_store.pack`.
+
+*Fix sketch:* make the three agree -- last write wins, as sqlite and files
+already do -- and return a `Stored` describing what was actually stored. A zip
+entry cannot be replaced in place, so either rewrite the archive or refuse the
+second write loudly rather than silently.
+
 
 ### D-28 · One failed case condemns its whole batch · `OPEN` · [read]
 
@@ -353,6 +413,32 @@ By any executor, in any round.
 ### D-31 · A failed batch takes its last case's reason · `OPEN` · [read]
 
 So one permanent failure condemns the retryable rest, or the reverse.
+
+### D-85 · The settled-pair filter empties the frame's columns, not just its rows · `OPEN` · [reproduced]
+
+`filtering._drop_already_settled` ends with
+
+```python
+data_processor.df = df[~mask].reset_index(drop=True)
+```
+
+Its two sibling helpers in the same file, `_drop_without_ligand_representation`
+and `_drop_unparseable_smiles`, both open with `if df.empty: return`. This one
+does not. On an empty frame `df.apply(..., axis=1)` returns an empty Series,
+and `df[~mask]` then yields a frame of shape (0, 0) -- the rows were already
+gone, and now the column names are too.
+
+Reached whenever every row is dropped by an earlier rule, which is an ordinary
+outcome for a malformed input rather than an edge case.
+
+The consequence today is latent, not live: `ln3dp-check` reads survivors
+through `frame.get(column, [])`, and Stage A raises its own "every input row
+was dropped" before anything touches the columns. Both were verified against a
+file whose every row fails. But any consumer that indexes a column by name
+gets `KeyError` where it should get an empty result, and the asymmetry with
+the two helpers beside it means the guard was meant to be there.
+
+*Fix sketch:* the `if df.empty: return` the other two already have.
 
 ---
 
@@ -420,7 +506,32 @@ stages.
 
 Against a fixed short walltime. Killed, nothing is chained.
 
-### D-37 · The login-node path swallows "no usable provider" · `OPEN` · [read]
+### D-37 · The login-node path swallows "no usable provider" · `OPEN` · [traced]
+
+`bin/submit_pipeline.sh` runs MSA precompute as
+
+```sh
+python -m ln3d_pipeline.framework.precompute_msas "$RUN_DIR" ... || \
+  echo "[submit_pipeline] some proteins' MSA precompute failed -- affected
+  cases will be excluded from round 1 ..." >&2
+```
+
+The `||` catches every non-zero exit, including the one that is not a
+per-protein failure at all. `msa.resolve_provider` raises `MsaError` when the
+configured provider cannot run here -- "MSA provider 'mmseqs2' was requested
+but is not usable here", followed by the remedy that says how to install it.
+No alignment is computed for any protein. The script reports that as *some*
+proteins failing, and carries on to submit a round from which every case is
+excluded.
+
+The remedy text, which is the actionable half, never reaches the user. Earlier
+in the same script a missing executor does stop the run, so the asymmetry sits
+within one file.
+
+*Fix sketch:* separate the exit codes -- a provider that cannot run at all is
+fatal, a protein that failed is not -- or resolve the provider before
+precompute, with the call `ln3dp-doctor` already makes.
+
 
 ### D-38 · One bad token stops everything · `OPEN` · [read]
 
@@ -516,6 +627,35 @@ Regression inputs when that work is done — **must be dropped**: `DB01592`,
 `DB09130`, `DB06757`, `DB00515`. **Must survive**: `DB01593` (zinc), and any
 metal centre inside an organic ligand such as haem.
 
+### D-86 · Scheduler calls have no timeout, though every probe does · `OPEN` · [traced]
+
+Four `subprocess.run` calls that talk to Slurm pass no `timeout`:
+
+| Call site | Command |
+|---|---|
+| `executors/base.py:188` | `squeue --jobs=...`, asking whether a round has finished |
+| `executors/base.py:201` | `scancel`, cancelling a run's jobs |
+| `executors/slurm.py:163` | `sbatch`, submitting a farm |
+| `slurm_utils.py:72` | `sbatch`, submitting a stage |
+
+Each blocks indefinitely if `slurmctld` is slow to answer, which is an
+ordinary condition on a busy cluster rather than a fault. The orchestrator
+then holds its allocation, makes no progress and prints nothing until its own
+walltime ends the job: budget spent, no diagnosis, which is what S3 is for.
+
+The asymmetry is the evidence that this is an oversight rather than a
+judgement. Every *probe* in the codebase is bounded -- `executors/local.py:81`
+(`smi -L`, 20 s), `executors/parallel.py:98` (`--version`, 20 s),
+`initialize.py:208` (quota, 60 s), `estimate.py:409` (20 s) -- while the four
+calls a long run actually depends on are not. The other untimed calls are
+correctly untimed and are not part of this entry: `initialize.py:628` and
+`:848` run installers and the doctor interactively, and the case-running calls
+in `local.py`, `parallel.py` and `metafarm.py` legitimately run for hours.
+
+*Fix sketch:* a timeout on the four, and a bounded retry on the two queries --
+a scheduler that is briefly busy is not a failed run, so timing out must not
+become its own way to abandon one.
+
 ---
 
 ## S4 — Shell, injection, portability
@@ -563,11 +703,58 @@ And a stale success marker then masks a failure.
 Thousands of messages per farm, after which the relay drops exactly the
 failure mails that are the only signal for D-33 and D-35.
 
-### D-58 · An inherited worker id makes metajobs share a status file · `OPEN` · [read]
+### D-58 · An inherited worker id makes metajobs share a status file · `OPEN` · [traced]
+
+Every generated runner resolves its identity the same way:
+
+```sh
+METAJOB_ID=${LN3DP_WORKER_ID:-${SLURM_ARRAY_JOB_ID}_${SLURM_ARRAY_TASK_ID}}
+```
+
+and writes each case's outcome to `STATUSES/status.$METAJOB_ID`.
+`LN3DP_WORKER_ID` is how the local and parallel executors give each worker its
+own status file; under a scheduler the array ids are meant to do that instead.
+But `sbatch` exports the submitting environment by default, so a value left in
+the shell reaches every task, every task resolves the same `METAJOB_ID`, and
+they all append to one file.
+
+`ln3d_pipeline/executors/slurm.py` defends against exactly this: its runner
+begins `unset LN3DP_WORKER_ID`, with a comment giving the reason. It is the
+only place that does. The runner generated by
+`framework/meta_farm_integration.py` does not, and neither do the AlphaFold2
+and antibody runners in `connectors/`. Concurrent appends to one status file
+is the precondition for D-29, where a torn line reads as success; it also
+collapses the per-metajob distinction `farm_status.read_statuses` relies on
+when it resolves a case that appears more than once.
+
+*Fix sketch:* `unset LN3DP_WORKER_ID` at the head of every generated runner
+that can run under a scheduler, not only the Slurm executor's -- or derive the
+id in one helper instead of repeating the expansion in five places.
+
 
 ### D-59 · A submission failure bypasses the friendly diagnostic · `OPEN` · [read]
 
 On the one path where it is most needed.
+
+### D-87 · 122 text file operations take the platform's default encoding · `OPEN` · [reproduced]
+
+Counted with an AST pass over `ln3d_pipeline/`: 122 calls to `open`,
+`read_text` or `write_text` in text mode pass no `encoding=`, spread over more
+than thirty modules. The heaviest are `connectors/haddock3_runner.py` (13),
+`connectors/af2_runner.py` (12), `structure_provision.py` (11) and
+`consolidate_and_qa.py` (9).
+
+Python then uses the platform default: UTF-8 on Linux and macOS, but the ANSI
+code page on Windows. There, a non-ASCII character in a ligand name, an InChI,
+a HADDOCK3 log or a curator's comment raises `UnicodeDecodeError` on the way
+in, or is silently mangled on the way out. It costs nothing on the cluster and
+breaks a workstation -- which is why it sits in S4 beside D-52 and D-54 rather
+than in S6: the project claims workstation support, and this is a third way
+that claim does not hold.
+
+*Fix sketch:* `encoding="utf-8"` on all 122. Mechanical, and worth doing in
+one pass together with a lint rule so it stays done -- ruff's `PLW1514`
+(`unspecified-encoding`) is exactly this check.
 
 ---
 
@@ -641,7 +828,32 @@ dataset, and it is the one quoting GPU-hours.
 Including the one that makes the estimator's entire calibration half
 non-existent.
 
-### D-66 · `--filtered-out` does not write the full list · `OPEN` · [read]
+### D-66 · `--filtered-out` does not write the full list · `OPEN` · [reproduced]
+
+`ln3dp-check --filtered-out <path>` prints `Full list of dropped rows:
+<path>`. The file holds a summary keyed by reason, not a list of rows:
+`_write_dropped` writes one line per distinct reason, carrying a count and at
+most `EXAMPLES_PER_REASON = 3` pair ids.
+
+Run against `examples/mini_databases/example_database.csv`, which drops one
+row, the file is complete at two lines:
+
+```csv
+reason,count,examples
+protein sequence longer than 1000 residues,1,CID5291/P00519
+```
+
+With one dropped row the difference is invisible. With 50,000 dropped rows
+across six reasons the file is six lines carrying eighteen examples, under a
+message calling it the full list -- and the whole point of asking for it is to
+see which rows to fix. The per-row list does exist: Stage A writes
+`filtered_out.csv`. But `ln3dp-check` writes nothing there and nothing points
+at it.
+
+*Fix sketch:* either write the rows, as the message promises, or rename the
+message to call it a summary and point at Stage A's `filtered_out.csv` for the
+rest. The first is the one that matches the flag's name.
+
 
 ### D-68 · Boolean parsing never rejects · `FIXED` · [traced]
 
@@ -697,14 +909,32 @@ layer a value came from, so the message can say so rather than guess.
 ## S6 — Performance and scale
 
 All of these concern a run at database scale — hundreds of thousands of cases.
-None has been measured against a real large dataset; that is gated on the
-scale run in [`docs/test_campaign.md`](test_campaign.md).
+Only D-73 has been measured, and only up to 4,000 pairs; the rest are still
+gated on the scale run in [`docs/test_campaign.md`](test_campaign.md).
 
 - **D-72** Stage D holds every result row in memory, including full
   per-residue confidence arrays, plus two full copies of the input. `OPEN`
 - **D-73** Container membership is a linear scan or a glob per pair, making
   merges quadratic. Only the SQLite backend is usable at scale, but the
-  backend table rates the options only on crash safety. `OPEN`
+  backend table rates the options only on crash safety. `OPEN` [reproduced]
+
+  Measured: wall time to read every pair back out of a container.
+
+  | pairs | `zip` | `sqlite` |
+  |---|---|---|
+  | 500 | 0.009 s | 0.003 s |
+  | 1,000 | 0.027 s | 0.007 s |
+  | 2,000 | 0.099 s | 0.011 s |
+  | 4,000 | 0.373 s | 0.022 s |
+
+  Doubling the pair count roughly quadruples zip's time and roughly doubles
+  sqlite's, which is the quadratic-against-linear the entry predicted.
+  `ZipAggregator._find` scans every name in the archive per lookup and
+  `FileAggregator._find` runs a filesystem glob per lookup, while the sqlite
+  table has `PRIMARY KEY (ligand_id, target_id)`. Extrapolated to 400,000
+  pairs that is on the order of an hour of lookup against a couple of
+  seconds — so `ln3dp-extract` over a zip run is effectively unusable at
+  scale, and the backend table should say so.
 - **D-74** Structure copying is non-atomic and doubles the file count — Stage D
   can hit the quota the container format exists to avoid. `OPEN`
 - **D-75** Whole-frame record conversion, and one conformer file per unique
@@ -743,6 +973,17 @@ scale run in [`docs/test_campaign.md`](test_campaign.md).
 - **T-07** The executor-equivalence test runs every executor in one process
   against a stand-in predictor, so it cannot see thread-count differences or
   anything environmental. `OPEN`
+- **T-08** Seven modules, 938 lines, are named by no test at all:
+  `filtering` (275), `msa/colabfold` (179), `msa/base` (134),
+  `uploader/upload_stage` (119), `uploader/rest` (114), `slurm_utils` (76),
+  `uploader/base` (41). Found by parsing every test's imports with `ast` and
+  matching them against the package, so it is a floor rather than an estimate.
+  Two of them matter more than their size suggests: `filtering` is the whole
+  of the drop rule set and decides what a run models, and the three
+  `uploader` modules are all of Stage E — which D-52 separately says cannot
+  run on a workstation, so it is neither tested nor reachable off the
+  cluster. Narrower and more actionable than T-05, which counts
+  definitions. `OPEN` [reproduced]
 
 ---
 
