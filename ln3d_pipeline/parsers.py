@@ -39,6 +39,7 @@ import os
 import re
 import sys
 from pathlib import Path
+from xml.etree import ElementTree
 from typing import List, Optional
 
 import pandas as pd
@@ -136,6 +137,20 @@ def _read_json(path: Path) -> pd.DataFrame:
     return pd.json_normalize(records)
 
 
+def _local_name(tag: str) -> str:
+    """`{http://example.org/ns}Ligand_ID` -> `Ligand_ID`.
+
+    ElementTree reports a namespaced tag in Clark notation, prefix expanded
+    to the full URI. The URI identifies the vocabulary, not the field, and
+    this project matches on the field, so it is dropped. Which namespace a
+    heading came from is not recorded: two of them carrying the same local
+    name in one record would be a genuine ambiguity, but it is not a shape
+    anything here has met, and the file's own author would have to answer
+    for it.
+    """
+    return tag.rpartition("}")[2] if tag.startswith("{") else tag
+
+
 def _read_xml(path: Path) -> pd.DataFrame:
     """
     Read an XML database shaped as one element per record:
@@ -153,15 +168,58 @@ def _read_xml(path: Path) -> pd.DataFrame:
     standard library, so the pipeline gains no dependency, and it does not
     resolve external entities, so a hostile input file cannot make the
     parser read other files off the machine.
+
+    The elements are walked here rather than handed to `pd.read_xml` because
+    of what that function does to text. Every other reader in this module
+    passes `keep_default_na=False`, so that an identifier spelled `NA`,
+    `NULL` or `None` stays the string somebody wrote. `read_xml` has no such
+    argument -- not in pandas 3, which is what this project runs -- so there
+    was no way to ask, and those identifiers silently became NaN. The row
+    then survived with an empty id, which goes on to form part of a case
+    filename, so one database read as CSV and as XML produced different
+    cases with nothing to say which was right.
+
+    Walking the tree keeps every value exactly as written. A field a record
+    omits becomes an empty string, which is the same answer the other
+    readers give, and is deliberately distinct from NaN.
+
+    Two shapes `pd.read_xml` accepted have to be kept by hand, because a file
+    written by someone else is the whole point and neither shape is exotic.
+    A namespace, which almost any schema-governed export carries, makes
+    ElementTree report every tag as `{uri}Ligand_ID`, matching no heading; the
+    local name is taken instead. Fields written as attributes of the record
+    rather than as child elements are read too, with a child element winning
+    if a record somehow gives both, since that is the shape the error message
+    above asks for.
     """
     try:
-        return pd.read_xml(path, parser="etree", dtype=str)
-    except Exception as error:
+        root = ElementTree.parse(path).getroot()
+    except ElementTree.ParseError as error:
         raise InputFormatError(
             f"{path} could not be read as XML records: {error}\n"
             f"  Expected one element per ligand/target pair, each wrapping the "
             f"field elements, inside a single root element."
         ) from error
+
+    records = []
+    for record in root:
+        row = {_local_name(name): value for name, value in record.attrib.items()}
+        for field in record:
+            row[_local_name(field.tag)] = field.text if field.text is not None else ""
+        if row:
+            records.append(row)
+
+    if not records:
+        raise InputFormatError(
+            f"{path} could not be read as XML records: no record elements "
+            f"with fields were found.\n"
+            f"  Expected one element per ligand/target pair, each wrapping the "
+            f"field elements, inside a single root element."
+        )
+
+    # fillna covers a field some records carry and others omit; every value
+    # that was present is already a string and is left untouched.
+    return pd.DataFrame(records, dtype=str).fillna("")
 
 
 def _read_by_suffix(path: Path) -> pd.DataFrame:
