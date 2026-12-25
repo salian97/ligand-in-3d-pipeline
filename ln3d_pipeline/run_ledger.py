@@ -60,7 +60,18 @@ class PairRegistry:
                 # canonical names on the way in: save() writes only canonical
                 # headings, so without this an older file would silently come
                 # back with both id columns blank.
-                renames = canonicalize_headings(reader.fieldnames or [])
+                # That call refuses a file whose headings fold together, and
+                # it cannot name the file, so the path is attached here. A
+                # registry is identified by its path and nothing else: "two
+                # or more headings mean the same column", with no file named,
+                # cannot be acted on. The collision is as real here as in an
+                # input database -- a ledger decides what is skipped as
+                # already settled, so guessing which column held the
+                # identifier would silently change what a run recomputes.
+                try:
+                    renames = canonicalize_headings(reader.fieldnames or [])
+                except ValueError as error:
+                    raise ValueError(f"{self.path}: {error}") from error
                 for row in reader:
                     self._rows[row["pair_key"]] = {
                         renames.get(key, key): value for key, value in row.items()

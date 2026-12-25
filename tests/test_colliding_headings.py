@@ -99,5 +99,53 @@ class CollidingHeadingsInAFileTest(unittest.TestCase):
         self.assertEqual(len(frame), 1)
 
 
+class CollidingHeadingsInARegistryTest(unittest.TestCase):
+    """The other caller of `canonicalize_headings`.
+
+    A run ledger is read with the same folding, so the same collision can
+    happen there -- a legacy file carrying `DrugBank ID` alongside a
+    canonical `Ligand ID`, say. Refusing is right: a ledger decides which
+    pairs a run skips as already settled, so picking a column at random
+    would silently change what gets recomputed. But the refusal has to name
+    the file, because a path is all that identifies a registry.
+    """
+
+    def setUp(self):
+        self._tmp = TemporaryDirectory()
+        self.work = Path(self._tmp.name)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def write(self, header, row):
+        path = self.work / "run_ledger.csv"
+        with open(path, "w", newline="") as f:
+            csv.writer(f).writerows([header, row])
+        return path
+
+    def test_a_colliding_registry_is_refused_by_name(self):
+        from ln3d_pipeline.run_ledger import PairRegistry
+
+        path = self.write(
+            ["pair_key", "DrugBank ID", "Ligand ID", "Target ID", "status"],
+            ["DB1_P1", "DB1", "DB1", "P1", "SUCCESS"])
+        with self.assertRaises(ValueError) as caught:
+            PairRegistry(path, ["status"])
+        message = str(caught.exception)
+        self.assertIn(str(path), message, "the refusal must name the file")
+        self.assertIn("same column", message, "and say what is wrong with it")
+
+    def test_a_legacy_registry_still_folds(self):
+        """The reason the folding is there at all: an older file spelling
+        the columns the DrugBank way must keep loading."""
+        from ln3d_pipeline.run_ledger import PairRegistry
+
+        path = self.write(
+            ["pair_key", "DrugBank ID", "UniProt ID", "status"],
+            ["DB1_P1", "DB1", "P1", "SUCCESS"])
+        registry = PairRegistry(path, ["status"])
+        self.assertEqual(registry.get("DB1", "P1")["Ligand ID"], "DB1")
+
+
 if __name__ == "__main__":
     unittest.main()

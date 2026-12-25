@@ -74,7 +74,14 @@ def _error_column(frame: pd.DataFrame) -> str:
 def read_run_log(path: Path) -> dict:
     """{(ligand_id, target_id): (status, reason)} from one run-log xlsx."""
     frame = pd.read_excel(path)
-    frame = frame.rename(columns=canonicalize_headings(frame.columns))
+    # Refused rather than guessed at when two headings fold to one column,
+    # and named, like the mismatch reported just below: this reads a file
+    # the operator chose off disk, so the path is the useful part.
+    try:
+        renames = canonicalize_headings(frame.columns)
+    except ValueError as error:
+        raise SystemExit(f"{path}: {error}") from error
+    frame = frame.rename(columns=renames)
 
     missing = [c for c in (LIGAND_ID_COLUMN, TARGET_ID_COLUMN) if c not in frame.columns]
     if missing or "Status" not in frame.columns:
