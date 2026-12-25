@@ -133,5 +133,96 @@ class XmlNaLikeIdentifierTest(unittest.TestCase):
             load_table(path)
 
 
+class XmlShapeTest(unittest.TestCase):
+    """Shapes `pd.read_xml` used to absorb, which a hand-written walk has to
+    keep deliberately.
+
+    Reading a database written by somebody else, without editing it first, is
+    what this reader is for, so what counts is the shapes such a file arrives
+    in -- not the subset the shipped example happens to use. Both of these
+    were read correctly before the reader was replaced.
+    """
+
+    def setUp(self):
+        self._tmp = TemporaryDirectory()
+        self.work = Path(self._tmp.name)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def write(self, text):
+        path = self.work / "db.xml"
+        path.write_text(text)
+        return path
+
+    def test_a_default_namespace_does_not_hide_every_heading(self):
+        """Almost any schema-governed export carries one. ElementTree reports
+        a namespaced tag as `{uri}Ligand_ID`, which matches no heading, so the
+        whole file read as a table of unrecognised columns."""
+        path = self.write(
+            '<database xmlns="http://example.org/ln3dp"><record>'
+            "<Ligand_ID>DB1</Ligand_ID><Target_ID>P1</Target_ID>"
+            "<Target_Sequence>MKT</Target_Sequence>"
+            "</record></database>"
+        )
+        frame = load_table(path)
+        self.assertEqual(frame["Ligand ID"].tolist(), ["DB1"])
+        self.assertEqual(frame["Target ID"].tolist(), ["P1"])
+
+    def test_a_prefixed_namespace_is_handled_the_same_way(self):
+        path = self.write(
+            '<db:database xmlns:db="http://example.org/ln3dp"><db:record>'
+            "<db:Ligand_ID>DB1</db:Ligand_ID><db:Target_ID>P1</db:Target_ID>"
+            "<db:Target_Sequence>MKT</db:Target_Sequence>"
+            "</db:record></db:database>"
+        )
+        self.assertEqual(load_table(path)["Ligand ID"].tolist(), ["DB1"])
+
+    def test_fields_written_as_attributes_are_read(self):
+        """A perfectly ordinary way to write a record, and one the previous
+        reader accepted."""
+        path = self.write(
+            '<database><record Ligand_ID="DB1" Target_ID="P1" '
+            'Target_Sequence="MKT"/></database>'
+        )
+        frame = load_table(path)
+        self.assertEqual(frame["Ligand ID"].tolist(), ["DB1"])
+        self.assertEqual(frame["Target Sequence"].tolist(), ["MKT"])
+
+    def test_attributes_and_elements_in_one_record(self):
+        path = self.write(
+            '<database><record Ligand_ID="DB1">'
+            "<Target_ID>P1</Target_ID><Target_Sequence>MKT</Target_Sequence>"
+            "</record></database>"
+        )
+        frame = load_table(path)
+        self.assertEqual(frame["Ligand ID"].tolist(), ["DB1"])
+        self.assertEqual(frame["Target ID"].tolist(), ["P1"])
+
+    def test_an_element_wins_over_an_attribute_of_the_same_name(self):
+        """Nothing sensible writes both. The error message asks for elements,
+        so elements are what is believed."""
+        path = self.write(
+            '<database><record Ligand_ID="ATTRIB">'
+            "<Ligand_ID>ELEM</Ligand_ID><Target_ID>P1</Target_ID>"
+            "<Target_Sequence>MKT</Target_Sequence>"
+            "</record></database>"
+        )
+        self.assertEqual(load_table(path)["Ligand ID"].tolist(), ["ELEM"])
+
+    def test_a_namespaced_identifier_still_keeps_its_na_spelling(self):
+        """The two fixes must hold at once: the namespace is dropped from the
+        heading, and `NA` in the value is left alone."""
+        path = self.write(
+            '<database xmlns="http://example.org/ln3dp"><record>'
+            "<Ligand_ID>NA</Ligand_ID><Target_ID>P1</Target_ID>"
+            "<Target_Sequence>MKT</Target_Sequence>"
+            "</record></database>"
+        )
+        frame = load_table(path)
+        self.assertEqual(frame["Ligand ID"].tolist(), ["NA"])
+        self.assertFalse(frame.isna().any().any())
+
+
 if __name__ == "__main__":
     unittest.main()

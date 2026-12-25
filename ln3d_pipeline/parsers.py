@@ -137,6 +137,20 @@ def _read_json(path: Path) -> pd.DataFrame:
     return pd.json_normalize(records)
 
 
+def _local_name(tag: str) -> str:
+    """`{http://example.org/ns}Ligand_ID` -> `Ligand_ID`.
+
+    ElementTree reports a namespaced tag in Clark notation, prefix expanded
+    to the full URI. The URI identifies the vocabulary, not the field, and
+    this project matches on the field, so it is dropped. Which namespace a
+    heading came from is not recorded: two of them carrying the same local
+    name in one record would be a genuine ambiguity, but it is not a shape
+    anything here has met, and the file's own author would have to answer
+    for it.
+    """
+    return tag.rpartition("}")[2] if tag.startswith("{") else tag
+
+
 def _read_xml(path: Path) -> pd.DataFrame:
     """
     Read an XML database shaped as one element per record:
@@ -168,6 +182,15 @@ def _read_xml(path: Path) -> pd.DataFrame:
     Walking the tree keeps every value exactly as written. A field a record
     omits becomes an empty string, which is the same answer the other
     readers give, and is deliberately distinct from NaN.
+
+    Two shapes `pd.read_xml` accepted have to be kept by hand, because a file
+    written by someone else is the whole point and neither shape is exotic.
+    A namespace, which almost any schema-governed export carries, makes
+    ElementTree report every tag as `{uri}Ligand_ID`, matching no heading; the
+    local name is taken instead. Fields written as attributes of the record
+    rather than as child elements are read too, with a child element winning
+    if a record somehow gives both, since that is the shape the error message
+    above asks for.
     """
     try:
         root = ElementTree.parse(path).getroot()
@@ -180,10 +203,9 @@ def _read_xml(path: Path) -> pd.DataFrame:
 
     records = []
     for record in root:
-        row = {
-            field.tag: (field.text if field.text is not None else "")
-            for field in record
-        }
+        row = {_local_name(name): value for name, value in record.attrib.items()}
+        for field in record:
+            row[_local_name(field.tag)] = field.text if field.text is not None else ""
         if row:
             records.append(row)
 
