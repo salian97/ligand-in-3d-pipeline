@@ -217,10 +217,29 @@ def _looks_like_nucleic_acid(sequence: str) -> Optional[LigandType]:
     Deliberately strict: a short protein sequence of alanine, cysteine,
     glycine and threonine would otherwise be mistaken for DNA, so a sequence
     must be long enough for the coincidence to be implausible.
+
+    The chains are joined before the alphabet is checked. A multi-chain
+    sequence carries CHAIN_SEPARATOR between its chains -- double-stranded
+    DNA is the ordinary case, not an exotic one -- and the separator is not a
+    nucleotide letter, so testing the raw string failed on every nucleic acid
+    with more than one chain and let it fall through to protein. Nothing
+    reported that, because inference has no way to be unsure; it just returns
+    the fallback.
+
+    The length rule applies to the chains together. It is about how much
+    evidence there is in total, not how it happens to be divided up, so two
+    chains of eight bases satisfy it exactly as one of sixteen does.
+
+    Letters are pooled across chains rather than decided per chain, which
+    gives a hybrid the right answer for free: DNA beside RNA yields
+    {A,C,G,T,U}, a subset of neither alphabet, so nothing is inferred and the
+    molecule has to be declared instead of guessed at.
     """
-    letters = set(str(sequence).strip().upper())
-    if not letters or len(str(sequence).strip()) < 12:
+    chains = [c.strip() for c in str(sequence).split(CHAIN_SEPARATOR)]
+    joined = "".join(c for c in chains if c)
+    if len(joined) < 12:
         return None
+    letters = set(joined.upper())
     if letters <= set("ACGTN"):
         return LigandType.DNA
     if letters <= set("ACGUN"):
